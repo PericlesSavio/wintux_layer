@@ -1,14 +1,24 @@
 //! Memory in whole pages.
 
+use std::fs;
+
+use wintux_core::regions::{self, PAGE};
+
 use crate::api::error::{Error, success, value_or};
+use crate::api::kernel32::mapping;
 use crate::api::{Export, export};
+use crate::guest::Address;
 use crate::linux::Access;
 use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("IsBadCodePtr", 4, is_bad_code_ptr as extern "stdcall" fn(_) -> _),
+        export("IsBadReadPtr", 8, is_bad_read_ptr as extern "stdcall" fn(_, _) -> _),
+        export("IsBadWritePtr", 8, is_bad_write_ptr as extern "stdcall" fn(_, _) -> _),
         export("VirtualAlloc", 16, virtual_alloc as extern "stdcall" fn(_, _, _, _) -> _),
         export("VirtualFree", 12, virtual_free as extern "stdcall" fn(_, _, _) -> _),
+        export("VirtualQuery", 12, virtual_query as extern "stdcall" fn(_, _, _) -> _),
     ]
 }
 
@@ -56,10 +66,84 @@ fn access(protection: u32) -> Option<Access> {
 }
 
 extern "stdcall" fn virtual_free(address: u32, size: u32, kind: u32) -> i32 {
+    // Age of Empires asks it of pieces of its data files, which Windows refuses.
+    if mapping::is_in_view(address) {
+        return success(Err(Error::INVALID_PARAMETER));
+    }
     let mut memory = state::get().memory();
     success(match (kind, size) {
         (MEM_DECOMMIT, _) => memory.decommit(address, size).map_err(Error::from),
         (MEM_RELEASE, 0) => memory.release(address).map_err(Error::from),
         _ => Err(Error::INVALID_PARAMETER),
     })
+}
+
+/// Fills `MEMORY_BASIC_INFORMATION` for the pages from `address` that are alike. Linux says how each page can be used:
+/// pages of a region that nothing can use are only reserved, as `VirtualAlloc` leaves them. Returns the size written.
+/// Whether some bytes cannot be used in this way: read (0), written (1) or run (2).
+fn is_bad(address: u32, size: u32, what: usize) -> i32 {
+    let maps = fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    (!regions::allows(&maps, address, size, what)).into()
+}
+
+extern "stdcall" fn is_bad_read_ptr(address: u32, size: u32) -> i32 {
+    is_bad(address, size, 0)
+}
+
+extern "stdcall" fn is_bad_write_ptr(address: u32, size: u32) -> i32 {
+    is_bad(address, size, 1)
+}
+
+/// Memory that can be read can run, as in the Windows of the time.
+extern "stdcall" fn is_bad_code_ptr(address: u32) -> i32 {
+    is_bad(address, 1, 0)
+}
+
+extern "stdcall" fn virtual_query(address: u32, to: Address, size: u32) -> u32 {
+    const INFORMATION: u32 = 28;
+    const MEM_FREE: u32 = 0x1_0000;
+    const MEM_PRIVATE: u32 = 0x2_0000;
+    const MEM_MAPPED: u32 = 0x4_0000;
+    let query = || {
+        if size < INFORMATION {
+            return Err(Error::BAD_LENGTH);
+        }
+        let maps = fs::read_to_string("/proc/self/maps")?;
+        let page = address - address % PAGE;
+        let region = state::get().memory().region_of(address);
+        let information = match (regions::mapped_around(&maps, address), region) {
+            (Ok(mapped), region) => {
+                let (start, end) = region.map_or((mapped.start, mapped.end), |region| {
+                    (mapped.start.max(region.base), mapped.end.min(region.base + region.size))
+                });
+                let protection = protection(mapped.access);
+                let is_reserved = region.is_some() && mapped.access == [false; 3];
+                let (state, protection) = if is_reserved { (MEM_RESERVE, 0) } else { (MEM_COMMIT, protection) };
+                [
+                    page,
+                    region.map_or(start, |region| region.base),
+                    protection,
+                    end - page,
+                    state,
+                    protection,
+                    if mapping::is_in_view(address) { MEM_MAPPED } else { MEM_PRIVATE },
+                ]
+            }
+            (Err(next), _) => [page, 0, 0, next.wrapping_sub(page), MEM_FREE, 0, 0],
+        };
+        Ok(to.write_numbers(&information)?)
+    };
+    value_or(0, query().map(|()| INFORMATION))
+}
+
+/// The `PAGE_` constant of what can be done with a page: read, write and execute. Memory that can be written can
+/// always run, as in the Windows of the time, so it is only said to be for reading and writing.
+fn protection(access: [bool; 3]) -> u32 {
+    match access {
+        [false, false, false] => 0x01,
+        [true, false, false] => 0x02,
+        [true, true, _] => 0x04,
+        [true, false, true] => 0x20,
+        [false, ..] => 0x10,
+    }
 }

@@ -139,14 +139,31 @@ unsafe extern "C" {
     static etext: u8;
 }
 
+/// Whether a signal stopped a thread in the code of the game, and not in ours nor in Linux.
+pub fn is_in_game(context: *mut c_void) -> bool {
+    /// Windows gives programs the addresses below this one; Linux has its own code above.
+    const GAME_END: u32 = 0x8000_0000;
+    // SAFETY: Linux gives a `ucontext_t`, where the registers are in this place, and it is ours until we return.
+    let registers = unsafe { &*context.cast::<u32>().add(WORDS_BEFORE_REGISTERS).cast::<Registers>() };
+    registers.fs & 0xFFFF == teb::game_selector() && registers.eip < GAME_END && !is_ours(registers.eip)
+}
+
 fn is_ours(instruction: u32) -> bool {
     let instruction = instruction as usize;
     (&raw const __executable_start).addr() <= instruction && instruction < (&raw const etext).addr()
 }
 
 extern "C" fn on_signal(_signal: i32, _information: *const c_void, context: *mut c_void) {
+    const ALIGNMENT_CHECK: u32 = 17;
+    const ALIGNMENT_FLAG: u32 = 0x4_0000;
     // SAFETY: Linux gives a `ucontext_t`, where the registers are in this place, and it is ours until we return.
     let registers = unsafe { &mut *context.cast::<u32>().add(WORDS_BEFORE_REGISTERS).cast::<Registers>() };
+    if registers.trap == ALIGNMENT_CHECK && registers.flags & ALIGNMENT_FLAG != 0 {
+        // Some games turn the flag on to tell a 486 from a 386, and leave it. Windows never checks the alignment, and
+        // Linux does: without the flag, the same instruction runs again.
+        registers.flags &= !ALIGNMENT_FLAG;
+        return;
+    }
     if let Some(instruction) = guest::recovery(registers.eip) {
         registers.eip = instruction;
         return;

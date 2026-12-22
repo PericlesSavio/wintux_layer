@@ -58,6 +58,8 @@ pub struct Options {
     pub volume: Option<u8>,
     /// The fix of that name, when it is turned on or off in the menu.
     pub disc_in_registry: Option<bool>,
+    /// Whether the pointer is hidden over the game, as chosen in the menu.
+    pub hide_pointer: Option<bool>,
     /// Only together with something that can be saved.
     pub save: bool,
     pub capture: Option<Capture>,

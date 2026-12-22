@@ -21,6 +21,7 @@ impl Error {
     pub const WRITE_PROTECT: Self = Self(19);
     pub const NO_MORE_FILES: Self = Self(18);
     pub const GEN_FAILURE: Self = Self(31);
+    pub const BAD_LENGTH: Self = Self(24);
     pub const FILE_EXISTS: Self = Self(80);
     pub const INVALID_PARAMETER: Self = Self(87);
     pub const DISK_FULL: Self = Self(112);

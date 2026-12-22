@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use wintux_core::path::WindowsPath;
 use wintux_core::registry::Registry;
 
-use crate::api::Palettes;
+use crate::api::Gdi;
 use crate::capture::Capture;
 use crate::display::Display;
 use crate::file::OpenFile;
@@ -21,7 +21,9 @@ use crate::heaps::Heaps;
 use crate::memory::Memory;
 use crate::messages::Windows;
 use crate::modules::Modules;
+use crate::music::Player;
 use crate::report::{self, Report};
+use crate::sequencer::Sequencer;
 use crate::signal::{Lock, Signal};
 use crate::sound::Sound;
 use crate::teb;
@@ -42,8 +44,10 @@ pub struct State {
     /// Held while waiting for `display`. A game that draws without a pause would otherwise take it again before anyone.
     display_turn: Mutex<()>,
     display: Mutex<Display>,
-    palettes: Mutex<Palettes>,
+    gdi: Mutex<Gdi>,
     sound: Mutex<Sound>,
+    music: Mutex<Player>,
+    sequencer: Mutex<Sequencer>,
     timers: Mutex<Timers>,
     heaps: Mutex<Heaps>,
     memory: Mutex<Memory>,
@@ -93,8 +97,10 @@ pub fn start(program: Program, folder: GameFolder, report: Report, capture: Opti
         windows: Mutex::default(),
         display_turn: Mutex::default(),
         display: Mutex::default(),
-        palettes: Mutex::default(),
+        gdi: Mutex::default(),
         sound: Mutex::default(),
+        music: Mutex::default(),
+        sequencer: Mutex::default(),
         timers: Mutex::default(),
         heaps: Mutex::default(),
         memory: Mutex::default(),
@@ -130,6 +136,11 @@ impl State {
         lock(&self.windows)
     }
 
+    /// The windows, unless they are in use, as when the program ends in the middle of using them.
+    pub fn try_windows(&self) -> Option<MutexGuard<'_, Windows>> {
+        report::attempt(|| self.windows.try_lock().ok())
+    }
+
     pub fn display(&self) -> MutexGuard<'_, Display> {
         let _turn = lock(&self.display_turn);
         lock(&self.display)
@@ -141,8 +152,8 @@ impl State {
         report::attempt(|| self.display.try_lock().ok())
     }
 
-    pub fn palettes(&self) -> MutexGuard<'_, Palettes> {
-        lock(&self.palettes)
+    pub fn gdi(&self) -> MutexGuard<'_, Gdi> {
+        lock(&self.gdi)
     }
 
     pub fn sound(&self) -> MutexGuard<'_, Sound> {
@@ -152,6 +163,14 @@ impl State {
     /// `None` when it is in use.
     pub fn try_sound(&self) -> Option<MutexGuard<'_, Sound>> {
         self.sound.try_lock().ok()
+    }
+
+    pub fn sequencer(&self) -> MutexGuard<'_, Sequencer> {
+        self.sequencer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn music(&self) -> MutexGuard<'_, Player> {
+        lock(&self.music)
     }
 
     pub fn timers(&self) -> MutexGuard<'_, Timers> {
@@ -205,6 +224,7 @@ pub enum Object {
     /// The path of a key of the registry.
     Key(Arc<str>),
     Thread(Arc<Thread>),
+    Mapping(Arc<crate::file::Mapping>),
 }
 
 /// The files that a search found and the game has not received yet.

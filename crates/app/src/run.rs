@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use wintux_core::path::WindowsPath;
-use wintux_core::settings::{CD, DISC_IN_REGISTRY, VOLUME, Value, WINDOW, yes_or_no};
+use wintux_core::settings::{CD, DISC_IN_REGISTRY, HIDE_POINTER, VOLUME, Value, WINDOW, yes_or_no};
 use wintux_core::sound::Volume;
 use wintux_core::{command_line, text};
 
@@ -34,7 +34,8 @@ pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<I
     let known = arguments.iter().map(|argument| known_text(argument)).collect::<Result<Vec<_>, _>>()?;
     let line = command_line::join(&path.to_string(), known.iter().map(String::as_str));
 
-    let (disc, in_window, volume, disc_in_registry) = choose(&options, &file, folder)?;
+    let (disc, in_window, volume, disc_in_registry, hide_pointer) = choose(&options, &file, folder)?;
+    window::set_hides_pointer(hide_pointer);
     let program = Program {
         path,
         file: file.clone(),
@@ -49,10 +50,14 @@ pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<I
     state::start(program, folder, Report::new(options.with_report), options.capture);
     state::get().sound().volume = volume;
     crate::api::advapi32::decide_disc_in_registry(disc_in_registry);
+    if let Some(folder) = file.parent() {
+        crate::api::advapi32::load(folder);
+    }
     if let Some(capture) = &state::get().capture {
         capture::start(capture, options.script).map_err(|error| error.to_string())?;
     }
     exception::install().map_err(|error| error.to_string())?;
+    thread::install_suspension().map_err(|error| error.to_string())?;
     // Before anything else takes memory: the program may need a fixed address.
     let loaded = modules::load_program(&file)?;
     let program = &state::get().program;
@@ -70,8 +75,9 @@ pub fn choose_game() -> io::Result<Infallible> {
     window::run()
 }
 
-/// The disc with its path, whether the game is in a window, its volume and what the user decided of the fix of the disc.
-type Chosen = (Option<(Disc, PathBuf)>, bool, Volume, Option<bool>);
+/// The disc with its path, whether the game is in a window, its volume, what the user decided of the fix of the disc
+/// and whether the pointer is hidden.
+type Chosen = (Option<(Disc, PathBuf)>, bool, Volume, Option<bool>, bool);
 
 /// The disc of the game, whether it is in a window and its volume: what was asked for or, without that, what is saved.
 fn choose(options: &Options, program: &Path, folder: &Path) -> Result<Chosen, String> {
@@ -90,7 +96,7 @@ fn choose(options: &Options, program: &Path, folder: &Path) -> Result<Chosen, St
     };
     let in_window = options.window.or(saved.window).unwrap_or(true);
     let volume = options.volume.or(saved.volume).map(Volume::new).unwrap_or_default();
-    Ok((disc, in_window, volume, saved.disc_in_registry))
+    Ok((disc, in_window, volume, saved.disc_in_registry, saved.hide_pointer.unwrap_or(false)))
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, String> {
@@ -117,18 +123,22 @@ fn save(options: &Options, program: &Path) -> Result<(), String> {
     if let Some(is_on) = options.disc_in_registry {
         file.set(&program, DISC_IN_REGISTRY, yes_or_no(is_on).as_ref())?;
     }
+    if let Some(is_hidden) = options.hide_pointer {
+        file.set(&program, HIDE_POINTER, yes_or_no(is_hidden).as_ref())?;
+    }
     file.save()?;
     eprintln!("wintux: saved for this game in {}", file.path.display());
     Ok(())
 }
 
-/// Saves how the game is now: its volume, its window and, if it was asked for, its disc.
-pub fn save_current(in_window: bool) -> Result<(), String> {
+/// Saves how the game is now: its volume, its window, its pointer and, if it was asked for, its disc.
+pub fn save_current() -> Result<(), String> {
     let state = state::get();
     let options = Options {
         disc: state.program.asked_disc.clone(),
-        window: Some(in_window),
+        window: Some(!window::is_full()),
         volume: Some(state.sound().volume.percent()),
+        hide_pointer: Some(window::hides_pointer()),
         ..Options::default()
     };
     save(&options, &state.program.file)

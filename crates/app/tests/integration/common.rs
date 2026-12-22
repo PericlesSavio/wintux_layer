@@ -75,12 +75,21 @@ pub fn reports_folder() -> PathBuf {
 
 /// Runs `wintux`, for 20 seconds at most: a program that never ends must not stay behind.
 pub fn wintux(arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Output {
+    wintux_with_data(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("data"), arguments)
+}
+
+/// Runs `wintux` with a folder of data of its own, where it looks for a bank of instruments.
+pub fn wintux_with_data(data: &Path, arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Output {
     let mut command = Command::new("timeout");
+    // Nor the instruments of the computer.
+    command.env("XDG_DATA_HOME", data).env("XDG_DATA_DIRS", data.join("system"));
     // No test may open a window on the screen of who runs it.
     command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     // Nor use the settings of who runs it.
     command.env("XDG_CONFIG_HOME", settings_folder());
     command.env("XDG_STATE_HOME", reports_folder());
+    // Portuguese of Brazil, whatever the computer uses.
+    command.env("LC_ALL", "pt_BR.UTF-8");
     // Three hours behind the universal time, whatever the computer uses.
     command.env("TZ", "TEST3");
     command.args(["20", env!("CARGO_BIN_EXE_wintux")]).args(arguments).output().expect("timeout is part of every Linux")

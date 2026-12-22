@@ -60,9 +60,111 @@ pub fn pages(address: u32, size: u32) -> Option<Region> {
     Some(Region { base, size: end - base })
 }
 
+/// Pages next to each other with the same access, as Linux lists them in `/proc/self/maps`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mapped {
+    pub start: u32,
+    pub end: u32,
+    /// Read, write and execute.
+    pub access: [bool; 3],
+}
+
+/// Where `address` is, from the text of `/proc/self/maps`: the pages with the same access around it, or, when nothing
+/// is there, `Err` with where the next pages start.
+pub fn mapped_around(maps: &str, address: u32) -> Result<Mapped, u32> {
+    let all: Vec<Mapped> = maps.lines().filter_map(read_mapped).collect();
+    let Some(at) = all.iter().position(|mapped| (mapped.start..mapped.end).contains(&address)) else {
+        let next = all.iter().map(|mapped| mapped.start).filter(|&start| start > address).min();
+        return Err(next.unwrap_or(0));
+    };
+    let mut found = all[at];
+    // Linux may list one piece in several lines.
+    for next in &all[at + 1..] {
+        if next.start != found.end || next.access != found.access {
+            break;
+        }
+        found.end = next.end;
+    }
+    for before in all[..at].iter().rev() {
+        if before.end != found.start || before.access != found.access {
+            break;
+        }
+        found.start = before.start;
+    }
+    Ok(found)
+}
+
+/// Whether every byte from `address`, for `size` bytes, can be read (0), written (1) or run (2), from the text of
+/// `/proc/self/maps`. Nothing to check is allowed; a range past the end of the memory is not.
+pub fn allows(maps: &str, address: u32, size: u32, what: usize) -> bool {
+    let Some(last) = size.checked_sub(1) else { return true };
+    let Some(end) = address.checked_add(last) else { return false };
+    let mut at = address;
+    loop {
+        match mapped_around(maps, at) {
+            Ok(mapped) if mapped.access.get(what) == Some(&true) => match mapped.end.checked_sub(1) {
+                Some(last_byte) if last_byte >= end => return true,
+                _ => at = mapped.end,
+            },
+            _ => return false,
+        }
+        if at == 0 {
+            return false;
+        }
+    }
+}
+
+/// A line such as `00400000-00401000 r-xp ...`. Addresses beyond 32 bits are not for the game.
+fn read_mapped(line: &str) -> Option<Mapped> {
+    let (range, rest) = line.split_once(' ')?;
+    let (start, end) = range.split_once('-')?;
+    let address = |text| u64::from_str_radix(text, 16).ok().and_then(|number| u32::try_from(number).ok());
+    let end = address(end).or_else(|| (address(start).is_some()).then_some(u32::MAX))?;
+    let flags = rest.as_bytes();
+    let access = [(b'r', 0), (b'w', 1), (b'x', 2)].map(|(flag, at)| flags.get(at) == Some(&flag));
+    Some(Mapped { start: address(start)?, end, access })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapped_pages_are_found_with_their_neighbours() {
+        let maps = "00400000-00401000 r--p 00000000 00:00 0 /game.exe\n\
+                    00401000-00500000 r-xp 00001000 00:00 0 /game.exe\n\
+                    00800000-00810000 ---p 00000000 00:00 0\n\
+                    00810000-00840000 ---p 00000000 00:00 0\n\
+                    00840000-00850000 rw-p 00000000 00:00 0\n\
+                    7fff00000000-7fff00001000 rw-p 00000000 00:00 0 [stack]";
+        let code = Mapped { start: 0x0040_1000, end: 0x0050_0000, access: [true, false, true] };
+        assert_eq!(mapped_around(maps, 0x0045_0000), Ok(code));
+        let reserved = Mapped { start: 0x0080_0000, end: 0x0084_0000, access: [false; 3] };
+        assert_eq!(mapped_around(maps, 0x0083_FFFF), Ok(reserved));
+        assert_eq!(mapped_around(maps, 0x0084_0000).map(|mapped| mapped.access), Ok([true, true, false]));
+        assert_eq!(mapped_around(maps, 0x0060_0000), Err(0x0080_0000));
+        assert_eq!(mapped_around(maps, 0x0090_0000), Err(0));
+    }
+
+    #[test]
+    fn access_is_checked_over_every_page() {
+        let maps = "00400000-00401000 r--p 00000000 00:00 0 /game.exe\n\
+                    00401000-00500000 r-xp 00001000 00:00 0 /game.exe\n\
+                    00800000-00840000 ---p 00000000 00:00 0\n\
+                    00840000-00850000 rw-p 00000000 00:00 0";
+        let [read, write, run] = [0, 1, 2];
+        assert!(allows(maps, 0x0040_0FF0, 0x100, read), "across two pieces");
+        assert!(!allows(maps, 0x0040_0FF0, 0x100, run), "the first one cannot run");
+        assert!(allows(maps, 0x0045_0000, 4, run));
+        assert!(!allows(maps, 0x0045_0000, 4, write));
+        assert!(!allows(maps, 0x004F_FFFF, 2, read), "past the end of the program");
+        assert!(!allows(maps, 0x0080_0000, 1, read), "reserved");
+        assert!(allows(maps, 0x0084_0000, 0x1_0000, write));
+        assert!(!allows(maps, 0x0084_0000, 0x1_0001, write));
+        assert!(!allows(maps, 0, 1, read));
+        assert!(allows(maps, 0, 0, read), "nothing to check");
+        assert!(!allows(maps, 0xFFFF_FFFF, 2, read), "beyond 4 GB");
+    }
     use crate::random::for_each_seed;
 
     const START: u32 = 0x10_0000;

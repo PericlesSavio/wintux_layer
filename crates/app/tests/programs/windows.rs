@@ -9,6 +9,7 @@ unsafe extern "stdcall" {
     pub fn CloseHandle(object: u32) -> i32;
     pub fn CreateDirectoryA(path: *const i8, security: u32) -> i32;
     pub fn CreateEventA(security: u32, stays_set: i32, is_set: i32, name: u32) -> u32;
+    pub fn CreateFileMappingA(file: u32, security: u32, protection: u32, high: u32, low: u32, name: u32) -> u32;
     pub fn CreateFileA(
         path: *const i8,
         access: u32,
@@ -41,6 +42,7 @@ unsafe extern "stdcall" {
     pub fn GetCurrentThreadId() -> u32;
     pub fn GetExitCodeThread(thread: u32, code: *mut u32) -> i32;
     pub fn GetFileAttributesA(path: *const i8) -> u32;
+    pub fn SetFileAttributesA(path: *const i8, attributes: u32) -> i32;
     pub fn GetFileSize(file: u32, high: *mut u32) -> u32;
     pub fn GetLastError() -> u32;
     pub fn GetModuleFileNameA(module: u32, buffer: *mut u8, size: u32) -> u32;
@@ -57,6 +59,7 @@ unsafe extern "stdcall" {
     pub fn InitializeCriticalSection(section: *mut [u32; 6]);
     pub fn LeaveCriticalSection(section: *mut [u32; 6]);
     pub fn LoadLibraryA(name: *const i8) -> u32;
+    pub fn MapViewOfFile(mapping: u32, access: u32, high: u32, low: u32, size: u32) -> u32;
     pub fn RaiseException(code: u32, flags: u32, count: u32, parameters: *const u32);
     pub fn ReadFile(file: u32, data: *mut u8, size: u32, count: *mut u32, overlapped: u32) -> i32;
     pub fn ResetEvent(event: u32) -> i32;
@@ -71,8 +74,10 @@ unsafe extern "stdcall" {
     pub fn TlsFree(index: u32) -> i32;
     pub fn TlsGetValue(index: u32) -> u32;
     pub fn TlsSetValue(index: u32, value: u32) -> i32;
+    pub fn UnmapViewOfFile(base: u32) -> i32;
     pub fn VirtualAlloc(address: u32, size: u32, kind: u32, protection: u32) -> u32;
     pub fn VirtualFree(address: u32, size: u32, kind: u32) -> i32;
+    pub fn VirtualQuery(address: u32, to: *mut [u32; 7], size: u32) -> u32;
     pub fn WaitForSingleObject(object: u32, milliseconds: u32) -> u32;
     pub fn WriteFile(file: u32, data: *const u8, size: u32, count: *mut u32, overlapped: u32) -> i32;
 }
@@ -97,6 +102,7 @@ unsafe extern "stdcall" {
     pub fn DestroyWindow(window: u32) -> i32;
     pub fn DispatchMessageA(message: *const [u32; 7]) -> u32;
     pub fn GetClientRect(window: u32, rect: *mut [i32; 4]) -> i32;
+    pub fn ClientToScreen(window: u32, point: *mut [i32; 2]) -> i32;
     pub fn GetMessageA(message: *mut [u32; 7], window: u32, first: u32, last: u32) -> i32;
     pub fn GetWindowLongA(window: u32, index: i32) -> u32;
     pub fn PeekMessageA(message: *mut [u32; 7], window: u32, first: u32, last: u32, flags: u32) -> i32;

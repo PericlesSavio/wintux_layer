@@ -16,6 +16,7 @@ unsafe extern "stdcall" {
     fn GetCursorPos(to: *mut [i32; 2]) -> i32;
     fn GetMessageTime() -> u32;
     fn GetSystemMetrics(index: i32) -> i32;
+    fn SystemParametersInfoA(action: u32, number: u32, data: *mut [u32; 4], change: u32) -> i32;
     fn GetTopWindow(parent: u32) -> u32;
     fn GetWindow(window: u32, relation: u32) -> u32;
     fn GetWindowThreadProcessId(window: u32, process: *mut u32) -> u32;
@@ -60,6 +61,8 @@ extern "C" fn start() -> ! {
         let class = [0, procedure as *const () as u32, 0, 0, 0, 0, arrow, 0, 0, c"Game".as_ptr() as u32];
         RegisterClassA(&class);
         check("screen", GetSystemMetrics(0) == 800 && GetSystemMetrics(1) == 600);
+        let mut area = [1; 4];
+        check("work area", SystemParametersInfoA(0x30, 0, &mut area, 0) == 1 && area == [0, 0, 800, 600]);
         let create = || CreateWindowExA(0, c"Game".as_ptr(), null(), 0x9000_0000, 0, 0, 640, 480, 0, 0, 0, 0);
         let other = create();
         let window = create();

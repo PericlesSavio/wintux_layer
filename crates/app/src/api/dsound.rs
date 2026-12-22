@@ -2,10 +2,11 @@
 //!
 //! The order of the functions, the structures and the constants are the ones of `dsound.h`.
 
-use wintux_core::sound::{SILENCE, Voice, WAVE_FORMAT_SIZE, WaveFormat, is_valid_rate};
+use wintux_core::sound::{RATES, SILENCE, Voice, WAVE_FORMAT_SIZE, WaveFormat, is_valid_rate};
 
 use crate::api::com::{Failure, code, count, free, new_object, query_interface, unsupported};
 use crate::api::{Export, Interface, export};
+use crate::call::call_game;
 use crate::guest::Address;
 use crate::sound::{self, Buffer, Primary, Sound};
 use crate::state;
@@ -17,7 +18,24 @@ const INVALID_CALL: Failure = of_direct_sound(50);
 const BAD_FORMAT: Failure = of_direct_sound(100);
 
 pub fn exports() -> Vec<Export> {
-    vec![export("DirectSoundCreate", 12, direct_sound_create as extern "stdcall" fn(_, _, _) -> _)]
+    vec![
+        export("DirectSoundCreate", 12, direct_sound_create as extern "stdcall" fn(_, _, _) -> _),
+        export("DirectSoundEnumerateA", 8, enumerate as extern "stdcall" fn(_, _) -> _),
+    ]
+}
+
+/// Tells the game about the only card, which is the one that Windows lists first: without a number (`GUID`), and
+/// named so, with no module.
+extern "stdcall" fn enumerate(callback: u32, context: u32) -> u32 {
+    const NAME: &[u8] = b"Primary Sound Driver\0";
+    let size = u32::try_from(NAME.len()).unwrap_or(u32::MAX);
+    let Ok(place) = state::get().heaps().take(size) else { return Failure::OUT_OF_MEMORY.0 };
+    let result = Address(place).write(NAME).map_err(Failure::from).map(|()| {
+        // The module is the empty end of the name.
+        call_game(callback, [0, place, place + size - 1, context]);
+    });
+    state::get().heaps().give_back(place);
+    code(result)
 }
 
 const DEVICE: Interface = Interface {
@@ -41,6 +59,7 @@ const DEVICE: Interface = Interface {
             export("AddRef", 4, device_add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, device_release as extern "stdcall" fn(_) -> _),
             export("CreateSoundBuffer", 16, create_sound_buffer as extern "stdcall" fn(_, _, _, _) -> _),
+            export("GetCaps", 8, get_caps as extern "stdcall" fn(_, _) -> _),
             export("DuplicateSoundBuffer", 12, duplicate_sound_buffer as extern "stdcall" fn(_, _, _) -> _),
             export("SetCooperativeLevel", 12, set_cooperative_level as extern "stdcall" fn(_, _, _) -> _),
         ]
@@ -116,6 +135,29 @@ extern "stdcall" fn device_release(device: u32) -> u32 {
     left
 }
 
+/// `DSCAPS`: buffers of 8 and 16 bits, mono and stereo, at any rate, all of them mixed by us. No hardware: the rest is
+/// zero.
+extern "stdcall" fn get_caps(_device: u32, to: Address) -> u32 {
+    const SIZE: u32 = 96;
+    const ALL_FORMATS: u32 = 0x0F;
+    const CONTINUOUS_RATE: u32 = 0x10;
+    const ALL_SECONDARY_FORMATS: u32 = 0x0F00;
+    let describe = || {
+        if to == Address(0) || to.read_u32()? != SIZE {
+            return Err(Failure::INVALID_PARAMETERS);
+        }
+        let mut caps = [0; SIZE as usize / 4];
+        caps[..4].copy_from_slice(&[
+            SIZE,
+            ALL_FORMATS | CONTINUOUS_RATE | ALL_SECONDARY_FORMATS,
+            *RATES.start(),
+            *RATES.end(),
+        ]);
+        Ok(to.write_numbers(&caps)?)
+    };
+    code(describe())
+}
+
 /// Says how much the game may change the output, which here is only ours.
 extern "stdcall" fn set_cooperative_level(_device: u32, _window: u32, _level: u32) -> u32 {
     0
@@ -160,7 +202,7 @@ fn primary() -> Result<u32, Failure> {
         return Ok(primary.object);
     }
     let object = new_object(&BUFFER)?;
-    state::get().sound().primary = Some(Primary { object, users: 1, format: WaveFormat::DEFAULT });
+    state::get().sound().primary = Some(Primary { object, users: 1, format: WaveFormat::DEFAULT, volume: 0 });
     Ok(object)
 }
 
@@ -214,12 +256,12 @@ extern "stdcall" fn buffer_release(buffer: u32) -> u32 {
 }
 
 /// Uses a buffer that is not the primary one, which has no sound of its own.
-fn with_buffer(buffer: u32, action: impl FnOnce(&mut Buffer) -> Result<(), Failure>) -> u32 {
+fn with_buffer(buffer: u32, method: &str, action: impl FnOnce(&mut Buffer) -> Result<(), Failure>) -> u32 {
     let mut sound = state::get().sound();
     let is_primary = sound.is_primary(buffer);
     code(match sound.buffers.get_mut(&buffer) {
         Some(buffer) => action(buffer),
-        None if is_primary => Err(unsupported("sound written directly to the primary buffer")),
+        None if is_primary => Err(unsupported(&format!("IDirectSoundBuffer: {method}, on the primary buffer"))),
         None => Err(Failure::INVALID_PARAMETERS),
     })
 }
@@ -232,7 +274,7 @@ fn write_unless_null(to: Address, value: u32) -> Result<(), Failure> {
 }
 
 extern "stdcall" fn get_current_position(buffer: u32, playing: Address, writing: Address) -> u32 {
-    with_buffer(buffer, |buffer| {
+    with_buffer(buffer, "GetCurrentPosition", |buffer| {
         let voice = &buffer.voice;
         write_unless_null(playing, voice.position())?;
         let ahead = if voice.is_playing { voice.position_after(AHEAD) } else { voice.position() };
@@ -260,7 +302,7 @@ extern "stdcall" fn get_format(buffer: u32, to: Address, size: u32, written: Add
 extern "stdcall" fn get_status(buffer: u32, to: Address) -> u32 {
     const PLAYING: u32 = 0x01;
     const LOOPING: u32 = 0x04;
-    with_buffer(buffer, |buffer| {
+    with_buffer(buffer, "GetStatus", |buffer| {
         Ok(to.write_u32(match (buffer.voice.is_playing, buffer.voice.is_looping) {
             (false, _) => 0,
             (true, false) => PLAYING,
@@ -282,7 +324,7 @@ extern "stdcall" fn lock(
 ) -> u32 {
     const FROM_WRITE_POSITION: u32 = 0x01;
     const ENTIRE: u32 = 0x02;
-    with_buffer(buffer, |buffer| {
+    with_buffer(buffer, "Lock", |buffer| {
         let offset = if flags & FROM_WRITE_POSITION == 0 { offset } else { buffer.voice.position_after(AHEAD) };
         let size = if flags & ENTIRE == 0 { size } else { buffer.size };
         if offset >= buffer.size || size == 0 || size > buffer.size {
@@ -299,7 +341,7 @@ extern "stdcall" fn lock(
 
 /// The game wrote straight to the memory that is played.
 extern "stdcall" fn unlock(buffer: u32, _first: u32, _first_size: u32, _second: u32, _second_size: u32) -> u32 {
-    with_buffer(buffer, |_| Ok(()))
+    with_buffer(buffer, "Unlock", |_| Ok(()))
 }
 
 extern "stdcall" fn play(buffer: u32, _reserved: u32, _priority: u32, flags: u32) -> u32 {
@@ -308,7 +350,7 @@ extern "stdcall" fn play(buffer: u32, _reserved: u32, _priority: u32, flags: u32
         // It is always playing.
         return 0;
     }
-    with_buffer(buffer, |buffer| {
+    with_buffer(buffer, "Play", |buffer| {
         buffer.voice.is_playing = true;
         buffer.voice.is_looping = flags & LOOPING != 0;
         Ok(())
@@ -319,14 +361,14 @@ extern "stdcall" fn stop(buffer: u32) -> u32 {
     if state::get().sound().is_primary(buffer) {
         return 0;
     }
-    with_buffer(buffer, |buffer| {
+    with_buffer(buffer, "Stop", |buffer| {
         buffer.voice.is_playing = false;
         Ok(())
     })
 }
 
 extern "stdcall" fn set_current_position(buffer: u32, position: u32) -> u32 {
-    with_buffer(buffer, |buffer| {
+    with_buffer(buffer, "SetCurrentPosition", |buffer| {
         if position >= buffer.size {
             return Err(Failure::INVALID_PARAMETERS);
         }
@@ -346,18 +388,23 @@ extern "stdcall" fn set_format(buffer: u32, format: Address) -> u32 {
     }))
 }
 
+/// The volume of the primary buffer is the one of all the sounds together.
 extern "stdcall" fn set_volume(buffer: u32, volume: i32) -> u32 {
-    with_buffer(buffer, |buffer| {
-        if !(SILENCE..=0).contains(&volume) {
-            return Err(Failure::INVALID_PARAMETERS);
-        }
+    if !(SILENCE..=0).contains(&volume) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    if let Some(primary) = state::get().sound().primary.as_mut().filter(|primary| primary.object == buffer) {
+        primary.volume = volume;
+        return 0;
+    }
+    with_buffer(buffer, "SetVolume", |buffer| {
         buffer.voice.volume = volume;
         Ok(())
     })
 }
 
 extern "stdcall" fn set_pan(buffer: u32, pan: i32) -> u32 {
-    with_buffer(buffer, |buffer| {
+    with_buffer(buffer, "SetPan", |buffer| {
         if !(SILENCE..=-SILENCE).contains(&pan) {
             return Err(Failure::INVALID_PARAMETERS);
         }
@@ -367,12 +414,12 @@ extern "stdcall" fn set_pan(buffer: u32, pan: i32) -> u32 {
 }
 
 extern "stdcall" fn get_frequency(buffer: u32, to: Address) -> u32 {
-    with_buffer(buffer, |buffer| Ok(to.write_u32(buffer.voice.frequency)?))
+    with_buffer(buffer, "GetFrequency", |buffer| Ok(to.write_u32(buffer.voice.frequency)?))
 }
 
 /// Zero goes back to the frequency of the format.
 extern "stdcall" fn set_frequency(buffer: u32, frequency: u32) -> u32 {
-    with_buffer(buffer, |buffer| {
+    with_buffer(buffer, "SetFrequency", |buffer| {
         if frequency != 0 && !is_valid_rate(frequency) {
             return Err(Failure::INVALID_PARAMETERS);
         }

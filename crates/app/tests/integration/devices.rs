@@ -1,9 +1,9 @@
 //! What is around the program: the computer, the keyboard, the mouse, the sound and the timers.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::common::{compile_exe, compile_exe_with, empty_folder, settings_folder, wintux};
+use crate::common::{compile_exe, compile_exe_with, empty_folder, settings_folder, wintux, wintux_with_data};
 use crate::iso_writer;
 
 /// Runs a program that ends with "ok", and returns what it left in the error output.
@@ -51,14 +51,7 @@ fn image_of_a_disc_is_the_same_as_the_disc() {
         assert!(output.status.success() && output.stdout == b"GAME 1ok" && error.is_empty(), "{output:?}");
     }
     // The same disc as a copy with whole sectors, alone and through its sheet, which writes its name in another case.
-    let mut whole = Vec::new();
-    for (number, sector) in iso_writer::write("GAME 1", &[("DATA/INSTALL.EXE", b"disc")], true).chunks(2048).enumerate()
-    {
-        let start = whole.len();
-        whole.extend([&[0][..], &[255; 10], &[0, 0, 2, u8::try_from(number).unwrap(), 1]].concat());
-        whole.extend(sector);
-        whole.resize(start + 2352, 0);
-    }
+    let whole = whole_sectors(&iso_writer::write("GAME 1", &[("DATA/INSTALL.EXE", b"disc")], true));
     std::fs::write(folder.join("Game.BIN"), whole).unwrap();
     let sheet = folder.join("game.cue");
     std::fs::write(&sheet, "FILE \"GAME.bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n").unwrap();
@@ -77,6 +70,268 @@ fn image_of_a_disc_is_the_same_as_the_disc() {
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success() && error.contains(disc) && error.contains(reason), "{error}");
     }
+}
+
+/// The sectors of an image with what a drive reads around them.
+fn whole_sectors(image: &[u8]) -> Vec<u8> {
+    let mut whole = Vec::new();
+    for (number, sector) in image.chunks(2048).enumerate() {
+        let start = whole.len();
+        whole.extend([&[0][..], &[255; 10], &[0, 0, 2, u8::try_from(number).expect("a small image"), 1]].concat());
+        whole.extend(sector);
+        whole.resize(start + 2352, 0);
+    }
+    whole
+}
+
+/// A disc with data, and music in two tracks: one after the data in the same file, and one in another file.
+fn disc_with_music(folder: &Path) -> (PathBuf, Vec<[i16; 2]>, Vec<[i16; 2]>) {
+    const SECOND: usize = 44_100;
+    let mut whole = whole_sectors(&iso_writer::write("MUSIC", &[("A.TXT", b"a")], false));
+    let sectors = whole.len() / 2352;
+    let second: Vec<[i16; 2]> = (0..SECOND)
+        .map(|index| i16::try_from(index % 20_000 + 1).expect("small"))
+        .map(|value| [value, -value])
+        .collect();
+    let third = vec![[2222, 1111]; SECOND];
+    let bytes = |sound: &[[i16; 2]]| sound.iter().flatten().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>();
+    whole.extend(bytes(&second));
+    std::fs::write(folder.join("game.bin"), whole).expect("written");
+    std::fs::write(folder.join("MUSIC.BIN"), bytes(&third)).expect("written");
+    let sheet = folder.join("game.cue");
+    let index = format!("{:02}:{:02}:{:02}", sectors / 75 / 60, sectors / 75 % 60, sectors % 75);
+    std::fs::write(
+        &sheet,
+        format!(
+            "FILE \"game.bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n TRACK 02 AUDIO\n  PREGAP 00:02:00\n  \
+             INDEX 01 {index}\nFILE \"music.bin\" BINARY\n TRACK 03 AUDIO\n  INDEX 01 00:00:00\n"
+        ),
+    )
+    .expect("written");
+    (sheet, second, third)
+}
+
+#[test]
+fn music_of_the_disc_is_played_until_it_ends_or_stops() {
+    const SECTOR: usize = 588;
+    let folder = empty_folder("devices_music");
+    let program = compile_exe("cd_music", &folder);
+    let (sheet, second, third) = disc_with_music(&folder);
+    let file = folder.join("sound.wav");
+    run(&["--cd", sheet.to_str().unwrap(), "--capture", "15", file.to_str().unwrap()], &program);
+    let file = std::fs::read(file).expect("the sound was saved");
+    let sound: Vec<[i16; 2]> = file[44..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| [i16::from_le_bytes([b[0], b[1]]), i16::from_le_bytes([b[2], b[3]])])
+        .collect();
+    let start = sound.iter().position(|&moment| moment != [0; 2]).expect("some music");
+    // From 45 sectors into the second track, through its end, to 30 sectors into the third.
+    let first = [&second[45 * SECTOR..], &third[..30 * SECTOR]].concat();
+    assert_eq!(sound[start..start + first.len()], first[..]);
+    // Then from the start of the second, until it was stopped.
+    let rest = &sound[start + first.len()..];
+    let again = rest.iter().position(|&moment| moment != [0; 2]).expect("the music again");
+    let length = rest[again..].iter().position(|&moment| moment == [0; 2]).expect("an end");
+    assert!(length > SECTOR && rest[again..again + length] == second[..length], "{length}");
+    assert!(rest[again + length..].iter().all(|&moment| moment == [0; 2]));
+}
+
+#[test]
+fn music_of_the_disc_is_played_with_commands_of_text() {
+    const SECTOR: usize = 588;
+    let folder = empty_folder("devices_music_text");
+    let program = compile_exe("cd_music_text", &folder);
+    let (sheet, second, third) = disc_with_music(&folder);
+    let file = folder.join("sound.wav");
+    run(&["--cd", sheet.to_str().unwrap(), "--capture", "15", file.to_str().unwrap()], &program);
+    let file = std::fs::read(file).expect("the sound was saved");
+    let sound: Vec<[i16; 2]> = file[44..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| [i16::from_le_bytes([b[0], b[1]]), i16::from_le_bytes([b[2], b[3]])])
+        .collect();
+    let start = sound.iter().position(|&moment| moment != [0; 2]).expect("some music");
+    let played = [&second[45 * SECTOR..], &third[..30 * SECTOR]].concat();
+    assert_eq!(sound[start..start + played.len()], played[..]);
+}
+
+fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&id[..], &u32::try_from(body.len()).expect("small").to_le_bytes(), body].concat()
+}
+
+/// A SoundFont bank with one instrument: a square wave of 20 samples at 44100 a second, on the left, that loops,
+/// and sounds as recorded at the key 69.
+fn square_bank() -> Vec<u8> {
+    let named = |name: &[u8], size: usize, rest: &[u8]| {
+        let mut record = name.to_vec();
+        record.resize(size - rest.len(), 0);
+        record.extend(rest);
+        record
+    };
+    let numbers = |values: &[u16]| values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<_>>();
+    let presets =
+        [named(b"Square", 38, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), named(b"EOP", 38, &[0; 18])]
+            .concat();
+    let mut presets = presets;
+    presets[38 + 24] = 1;
+    let mut sample = b"Square".to_vec();
+    sample.resize(20, 0);
+    for number in [0u32, 200, 0, 200, 44_100] {
+        sample.extend(number.to_le_bytes());
+    }
+    sample.extend([69, 0, 0, 0, 1, 0]);
+    let tables = [
+        chunk(b"phdr", &presets),
+        chunk(b"pbag", &numbers(&[0, 0, 1, 0])),
+        chunk(b"pmod", &[0; 10]),
+        chunk(b"pgen", &numbers(&[41, 0, 0, 0])),
+        chunk(b"inst", &[named(b"Square", 22, &[0, 0]), named(b"EOI", 22, &[1, 0])].concat()),
+        chunk(b"ibag", &numbers(&[0, 0, 3, 0])),
+        chunk(b"imod", &[0; 10]),
+        chunk(b"igen", &numbers(&[17, (-500i16).cast_unsigned(), 54, 1, 53, 0, 0, 0])),
+        chunk(b"shdr", &[sample, vec![0; 46]].concat()),
+    ]
+    .concat();
+    let samples: Vec<u8> =
+        (0..246).flat_map(|index| if index % 20 < 10 { 8000i16 } else { -8000 }.to_le_bytes()).collect();
+    let lists = [
+        chunk(b"LIST", &[&b"sdta"[..], &chunk(b"smpl", &samples)].concat()),
+        chunk(b"LIST", &[&b"pdta"[..], &tables].concat()),
+    ]
+    .concat();
+    chunk(b"RIFF", &[&b"sfbk"[..], &lists].concat())
+}
+
+/// A song of 300 milliseconds with a note of 200 at its start, at a second for each of its 100 ticks.
+fn song() -> Vec<u8> {
+    let track = [
+        0x00, 0xFF, 0x51, 0x03, 0x0F, 0x42, 0x40, // a second for each beat
+        0x00, 0xB0, 0x07, 0x7F, // the whole volume
+        0x00, 0x90, 0x45, 0x7F, 0x14, 0x80, 0x45, 0x00, // the note
+        0x0A, 0xFF, 0x2F, 0x00,
+    ];
+    let mut data = b"MThd\0\0\0\x06\0\0\0\x01\0\x64MTrk".to_vec();
+    data.extend(u32::try_from(track.len()).expect("small").to_be_bytes());
+    data.extend(track);
+    data
+}
+
+#[test]
+fn midi_songs_are_played_with_a_bank_of_instruments() {
+    let folder = empty_folder("devices_midi");
+    let program = compile_exe("midi_music", &folder);
+    std::fs::write(folder.join("song.mid"), song()).unwrap();
+    let data = folder.join("data");
+    std::fs::create_dir_all(data.join("soundfonts")).unwrap();
+    std::fs::write(data.join("soundfonts/default.sf2"), square_bank()).unwrap();
+    let file = folder.join("sound.wav");
+    let output =
+        wintux_with_data(&data, [OsString::from("--capture"), "15".into(), file.clone().into(), program.into()]);
+    let (answer, error) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && answer == "ok", "{answer} {error}");
+    let file = std::fs::read(file).expect("the sound was saved");
+    let sound: Vec<[i16; 2]> = file[44..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| [i16::from_le_bytes([b[0], b[1]]), i16::from_le_bytes([b[2], b[3]])])
+        .collect();
+    let start = sound.iter().position(|&moment| moment != [0; 2]).expect("some music");
+    // The note, on the left: 200 milliseconds of a square of 2205 a second, then silence.
+    let length = sound[start..].iter().position(|&moment| moment == [0; 2]).expect("an end");
+    assert!((8800..8900).contains(&length), "{length}");
+    let note = &sound[start..start + length];
+    assert!(note.iter().all(|moment| moment[1] == 0) && note.iter().any(|moment| moment[0] > 2000));
+    let crossings = note.windows(2).filter(|pair| (pair[0][0] > 0) != (pair[1][0] > 0)).count();
+    assert!((875..=890).contains(&crossings), "{crossings}");
+    // Again, until it was stopped, which is a part of the note.
+    let rest = &sound[start + length..];
+    let again = rest.iter().position(|&moment| moment != [0; 2]).expect("the song again");
+    let second = rest[again..].iter().position(|&moment| moment == [0; 2]).expect("an end");
+    assert!(second < 4410, "{second}");
+}
+
+#[test]
+fn midi_streams_play_their_parts_and_tell_the_program() {
+    let folder = empty_folder("devices_midi_stream");
+    let program = compile_exe("midi_stream", &folder);
+    let data = folder.join("data");
+    std::fs::create_dir_all(data.join("soundfonts")).unwrap();
+    std::fs::write(data.join("soundfonts/default.sf2"), square_bank()).unwrap();
+    let file = folder.join("sound.wav");
+    let output =
+        wintux_with_data(&data, [OsString::from("--capture"), "15".into(), file.clone().into(), program.into()]);
+    let (answer, error) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && answer == "ok", "{answer} {error}");
+    let file = std::fs::read(file).expect("the sound was saved");
+    let left: Vec<i16> = file[44..].as_chunks::<4>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    // The note of the stream: 100 milliseconds, and its short release.
+    let start = left.iter().position(|&value| value != 0).expect("some music");
+    let length = left[start..].iter().position(|&value| value == 0).expect("an end");
+    assert!((4350..4500).contains(&length), "{length}");
+    assert!(left[start..start + length].iter().any(|&value| value > 1000));
+    // Then the note sent at once, until the pause; the note that was taken back is never heard.
+    let rest = &left[start + length..];
+    let again = rest.iter().position(|&value| value != 0).expect("the second note");
+    let second = rest[again..].iter().position(|&value| value == 0).expect("an end");
+    assert!((3000..6000).contains(&second), "{second}");
+    assert!(rest[again + second..].iter().all(|&value| value == 0));
+}
+
+#[test]
+fn registry_is_kept_beside_the_game() {
+    let folder = empty_folder("devices_registry");
+    let program = compile_exe("registry", &folder);
+    let session = || {
+        let output = wintux([program.as_os_str()]);
+        (String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    assert_eq!(session(), ("1".to_owned(), String::new()));
+    assert_eq!(session(), ("2".to_owned(), String::new()));
+    let file = folder.join("wintux.reg");
+    let text = std::fs::read_to_string(&file).expect("kept");
+    assert!(text.ends_with("[HKEY_LOCAL_MACHINE\\software\\maker\\game]\n\"sessions\"=dword:00000002\n"), "{text}");
+    assert!(!folder.join("wintux.reg.new").exists());
+    // A file that the user changed, and one that is not a registry, which stays as it is.
+    std::fs::write(&file, text.replace("dword:00000002", "dword:00000006")).unwrap();
+    assert_eq!(session().0, "7");
+    std::fs::write(&file, "not a registry").unwrap();
+    let (answer, error) = session();
+    assert!(answer == "1" && error.contains("wintux.reg, line 1: not a registry"), "{answer} {error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "not a registry");
+}
+
+#[test]
+fn lobby_of_direct_play_says_that_it_did_not_start_the_game() {
+    let program = compile_exe("lobby", &empty_folder("devices_lobby"));
+    let report = run(&["--report"], &program);
+    assert!(report.contains("  COM class 805a6c6c7a3ecf119cbb00805f5e5bb0\n"), "{report}");
+}
+
+#[test]
+fn direct3d_makes_what_a_game_that_draws_by_itself_needs() {
+    run(&[], &compile_exe("direct3d", &empty_folder("devices_direct3d")));
+}
+
+#[test]
+fn the_c_library_of_visual_cpp_2013_has_what_ogg_vorbis_needs() {
+    run(&[], &compile_exe("c_library", &empty_folder("devices_c_library")));
+}
+
+#[test]
+fn choices_are_kept_in_ini_files() {
+    let folder = empty_folder("devices_profiles");
+    let program = compile_exe("profiles", &folder);
+    let file = folder.join("Game.ini");
+    std::fs::write(&file, "; Game\r\n[Display]\r\nWidth = 640\r\n\r\n[Paths]\r\nMovies=\".\\Movies\"\r\n").unwrap();
+    let report = run(&["--report"], &program);
+    assert!(report.contains("  WIN.INI: [Game] Mode\n"), "{report}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "; Game\r\n[Display]\r\nWidth = 640\r\nHeight=480\r\n\r\n");
+    // A name alone is in the folder of Windows.
+    assert_eq!(std::fs::read_to_string(folder.join("WINDOWS/Alone.ini")).unwrap(), "[Sound]\r\nVolume=0x10\r\n");
 }
 
 #[test]
@@ -121,6 +376,8 @@ fn saved_disc_is_there_the_next_time() {
     assert_eq!(play(&[], &program).0, "SAVEDok");
 
     // The fix turns on by itself when a game asks for its disc after looking for its path, but not if the user said no.
+    // The programs of a folder share its registry, where the other one wrote: this one starts as a new game.
+    std::fs::remove_file(folder.join("wintux.reg")).unwrap();
     let asks = compile_exe("asks_disc", &folder);
     let disc = ["--cd", image.to_str().unwrap()];
     assert_eq!(play(&[], &asks).0, "gave up");
@@ -181,8 +438,23 @@ fn program_uses_what_it_carries_and_its_window() {
         version[at..at + 4].copy_from_slice(&number.to_le_bytes());
     }
     let file = folder.join("carries.res");
-    let resources: [(&str, u16, &[u8]); 4] =
-        [("6", 2, &units(&group)), ("9", 7, &shortcuts), ("16", 1, &version), ("CODE", 202, b"data!")];
+    // A menu that opens with two commands, the second one checked, and a command that is grayed.
+    let text = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let menu = units(
+        &[
+            &[0, 0, 0x10][..],
+            &text("File"),
+            &[0, 101],
+            &text("New"),
+            &[0x88, 102],
+            &text("Sound"),
+            &[0x81, 200],
+            &text("Exit"),
+        ]
+        .concat(),
+    );
+    let resources: [(&str, u16, &[u8]); 5] =
+        [("6", 2, &units(&group)), ("9", 7, &shortcuts), ("16", 1, &version), ("4", 5, &menu), ("CODE", 202, b"data!")];
     write_resources(&file, &resources);
     let program = compile_exe_with(file.to_str().expect("plain name"), "carries", &folder);
     let picture = folder.join("picture.png");
@@ -238,6 +510,75 @@ fn keyboard_and_mouse_reach_the_window() {
     assert!(answer == "ok" && error.contains("the program says: Game: No disc"), "{answer} {error}");
 }
 
+#[test]
+fn keyboard_is_read_as_a_list_of_changes() {
+    let folder = empty_folder("devices_keyboard");
+    let program = compile_exe("keyboard", &folder);
+    let picture = folder.join("picture.png");
+    let options =
+        ["--report", "--capture", "15", picture.to_str().expect("plain name"), "--input", "0.5:a 0.7:left-arrow"];
+    let output = wintux(options.iter().map(OsString::from).chain([program.into()]));
+    let (answer, error) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(answer == "ok" && error.contains("input property 2, with 0"), "{answer} {error}");
+}
+
+/// A piece of a `RIFF` file, or a `LIST` of pieces.
+fn piece(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut all = id.to_vec();
+    all.extend(u32::try_from(data.len()).expect("small").to_le_bytes());
+    all.extend(data);
+    if data.len() % 2 == 1 {
+        all.push(0);
+    }
+    all
+}
+
+fn pieces(kind: &[u8; 4], inside: &[Vec<u8>]) -> Vec<u8> {
+    piece(b"LIST", &[kind.to_vec(), inside.concat()].concat())
+}
+
+#[test]
+fn videos_are_read_and_decompressed() {
+    let folder = empty_folder("devices_video");
+    let program = compile_exe("video", &folder);
+    let mut pictures = b"vidsCRAM".to_vec();
+    pictures.resize(56, 0);
+    let mut sound = b"auds".to_vec();
+    sound.resize(56, 0);
+    // 8 by 4 points of 8 bits, with 256 colors, the sixth one 1, 2, 3.
+    let mut format: Vec<u8> = [40, 8, 4, 1 | 8 << 16, u32::from_le_bytes(*b"CRAM"), 0, 0, 0, 256, 0]
+        .iter()
+        .flat_map(|number: &u32| number.to_le_bytes())
+        .collect();
+    let mut colors = vec![0; 1024];
+    colors[20..23].copy_from_slice(&[1, 2, 3]);
+    format.extend(colors);
+    let wave = [1, 0, 1, 0, 0x22, 0x56, 0, 0, 0x22, 0x56, 0, 0, 1, 0, 8, 0];
+    let headers = pieces(
+        b"hdrl",
+        &[
+            piece(b"avih", &[0; 56]),
+            pieces(b"strl", &[piece(b"strh", &pictures), piece(b"strf", &format)]),
+            pieces(b"strl", &[piece(b"strh", &sound), piece(b"strf", &wave)]),
+        ],
+    );
+    // A block of color 5 and one of color 6; then the first block stays, and the second becomes 7.
+    let movie = pieces(
+        b"movi",
+        &[
+            piece(b"00dc", &[5, 0x80, 6, 0x80]),
+            piece(b"01wb", b"ab"),
+            piece(b"00dc", &[1, 0x84, 7, 0x80]),
+            piece(b"01wb", b"c"),
+        ],
+    );
+    let file = piece(b"RIFF", &[b"AVI ".to_vec(), headers, movie].concat());
+    std::fs::write(folder.join("movie.avi"), file).unwrap();
+    let output = wintux([program]);
+    let (answer, error) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(answer == "ok" && output.status.success(), "{answer} {error}");
+}
+
 /// The first position where `count` moments have this value, and how many do after it.
 fn find(sound: &[[i16; 2]], value: [i16; 2], count: usize) -> Option<(usize, usize)> {
     let start = sound.windows(count).position(|moments| moments.iter().all(|&moment| moment == value))?;
@@ -285,7 +626,36 @@ fn sounds_play_together_and_timers_call_the_program() {
     let end = sound.iter().rposition(|&moment| moment == [1000; 2]).expect("one sound again");
     let length = sound[..=end].iter().rev().take_while(|&&moment| moment == [1000; 2]).count();
     assert!((3990..=4000 + SECOND / 5).contains(&length), "{length}");
-    assert!(sound[end + 5..].iter().all(|&moment| moment == [0; 2]));
+    // Then the same, with all the sounds ten times lower.
+    let quiet = &sound[end + 5..];
+    let start = quiet.iter().position(|&moment| moment != [0; 2]).expect("the quiet one");
+    let length =
+        quiet[start..].iter().take_while(|moment| (99..=101).contains(&moment[0]) && moment[0] == moment[1]).count();
+    assert!((3990..=4005).contains(&length), "{length} {:?}", &quiet[start..start + 3]);
+    assert!(quiet[start + length + 5..].iter().all(|&moment| moment == [0; 2]));
+}
+
+#[test]
+fn blocks_of_wave_out_play_one_after_the_other() {
+    let folder = empty_folder("devices_wave_out");
+    let program = compile_exe("wave_out", &folder);
+    let file = folder.join("sound.wav");
+    run(&["--capture", "5", file.to_str().expect("plain name")], &program);
+    let file = std::fs::read(file).expect("the sound was saved");
+    let sound: Vec<[i16; 2]> = file[44..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| [i16::from_le_bytes([bytes[0], bytes[1]]), i16::from_le_bytes([bytes[2], bytes[3]])])
+        .collect();
+    // 2000 frames of each, at twice the rate: 4000 moments, and one between the two.
+    let (first, length) = find(&sound, [500; 2], 100).expect("the first block");
+    assert!((3998..=4000).contains(&length), "{length}");
+    let (second, length) = find(&sound, [-700; 2], 100).expect("the second block");
+    assert!(second - first - 4000 <= 2 && (3998..=4000).contains(&length), "{first} {second} {length}");
+    // The long one is stopped after about 50 milliseconds, far before its end.
+    let (_, length) = find(&sound, [300; 2], 100).expect("the long block");
+    assert!((2000..20_000).contains(&length), "{length}");
 }
 
 #[test]

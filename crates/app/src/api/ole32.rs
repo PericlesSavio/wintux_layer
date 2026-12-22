@@ -1,9 +1,10 @@
-//! `ole32.dll`: COM, by which programs ask Windows for its objects by number. None is registered yet.
+//! `ole32.dll`: COM, by which programs ask Windows for its objects by number. Only DirectPlay and its lobby
+//! are registered.
 
 #![deny(unsafe_code)]
 
 use crate::api::com::{Failure, code, unsupported};
-use crate::api::{Export, export};
+use crate::api::{Export, dplayx, export};
 use crate::guest::Address;
 
 pub fn exports() -> Vec<Export> {
@@ -33,6 +34,11 @@ extern "stdcall" fn co_create_instance(
 ) -> u32 {
     let mut id = [0; 16];
     code(class.read(&mut id).and_then(|()| to.write_u32(0)).map_err(Failure::from).and_then(|()| {
+        match id {
+            dplayx::LOBBY_CLASS => return dplayx::new_lobby(to),
+            dplayx::PLAY_CLASS => return dplayx::new_play(to),
+            _ => {}
+        }
         let name: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
         unsupported(&format!("COM class {name}"));
         Err(CLASS_NOT_REGISTERED)

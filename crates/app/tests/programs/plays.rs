@@ -12,10 +12,15 @@ use windows::*;
 #[link(name = "dsound", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
     fn DirectSoundCreate(card: u32, to: *mut Object, outer: u32) -> u32;
+    fn DirectSoundEnumerateA(callback: extern "stdcall" fn(u32, *const u8, *const u8, u32) -> i32, context: u32)
+    -> u32;
 }
 
 #[link(name = "winmm", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn auxSetVolume(device: u32, volume: u32) -> u32;
+    fn mixerGetNumDevs() -> u32;
+    fn joyGetNumDevs() -> u32;
     fn timeGetTime() -> u32;
     fn timeKillEvent(timer: u32) -> u32;
     fn timeSetEvent(
@@ -80,14 +85,38 @@ unsafe fn timers() {
     }
 }
 
+static CARDS: AtomicU32 = AtomicU32::new(0);
+
+/// The card that Windows lists first, which has no number.
+extern "stdcall" fn card(number: u32, name: *const u8, module: *const u8, context: u32) -> i32 {
+    // SAFETY: both texts end with a zero, and are valid during the call.
+    let is_primary = unsafe {
+        let named = (0..20).all(|at| *name.add(at) == b"Primary Sound Driver"[at]) && *name.add(20) == 0;
+        named && *module == 0
+    };
+    check("the primary card", number == 0 && is_primary && context == 9);
+    CARDS.fetch_add(1, Relaxed);
+    1
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn start() -> ! {
     // SAFETY: the positions and the types are the ones of `dsound.h`, and every pointer is valid during its call.
     unsafe {
         timers();
+        check("cards", DirectSoundEnumerateA(card, 9) == 0 && CARDS.load(Relaxed) == 1);
         let mut device = null();
         done("create", DirectSoundCreate(0, &mut device, 0));
         done("level", call!(device, 6, 0 => u32, 3 => u32));
+        let mut caps = [0u32; 24];
+        caps[0] = 96;
+        done("caps", call!(device, 4, &mut caps => *mut [u32; 24]));
+        check("mixes all", caps[1] == 0x0F1F && caps[2..4] == [100, 200_000] && caps[4..].iter().all(|&n| n == 0));
+        caps[0] = 20;
+        check("caps of another size", call!(device, 4, &mut caps => *mut [u32; 24]) == 0x8007_0057);
+        check("no mixer", mixerGetNumDevs() == 0);
+        check("no volume of the disc", auxSetVolume(0, 0xFFFF_FFFF) == 2);
+        check("no driver of joysticks", joyGetNumDevs() == 0);
         let create = |flags: u32, size: u32, format: *const [u32; 5], to: &mut Object| call!(device, 3, &[20, flags, size, 0, format as u32] => *const [u32; 5], to => *mut Object, 0 => u32);
 
         let (mut primary, mut same) = (null(), null());
@@ -150,6 +179,11 @@ extern "C" fn start() -> ! {
         check("ended", status == 0);
         done("position", call!(low, 4, &mut playing => *mut u32, null() => *const u32));
         check("back to the start", playing == 0);
+        // All the sounds 20 decibels lower: ten times less.
+        done("all quieter", call!(primary, 15, -2000 => i32));
+        check("all too loud", call!(primary, 15, 1 => i32) == INVALID);
+        done("once more", call!(low, 12, 0 => u32, 0 => u32, 0 => u32));
+        Sleep(400);
         check("release", call!(low, 2) == 0 && call!(primary, 2) == 0 && call!(device, 2) == 0);
     }
     print(b"ok");

@@ -2,9 +2,12 @@
 
 use std::ffi::OsString;
 use std::io;
+use std::path::PathBuf;
 
-use wintux_core::input::{Action, Button, Input};
+use wintux_core::input::{Action, Button, Input, Key, Modifiers};
+use wintux_core::keys::{self, Combo, Keys, Name};
 use wintux_core::menu::{Click, Place, Texts};
+use wintux_core::png;
 
 use super::open::Wanted;
 use super::{Part, Window};
@@ -110,7 +113,9 @@ impl Window {
                     sound.volume.percent()
                 };
                 eprintln!("wintux: volume {percent}%");
-                self.set_title(&format!(" - volume {percent}%"))?;
+                // Seen over the game, also in the full screen.
+                const SHOWN_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
+                self.volume_until = Some(std::time::Instant::now() + SHOWN_FOR);
                 self.draw_menu()
             }
             Action::FullScreen => self.change_screen(),
@@ -133,8 +138,15 @@ impl Window {
                 let mark = if is_on { "[x]" } else { "[ ]" };
                 self.set_title(&format!(" - {mark} {}", Texts::of(&language()).disc_in_registry))
             }
+            Action::HidePointer => {
+                let is_hidden = !super::hides_pointer();
+                super::set_hides_pointer(is_hidden);
+                self.menu.hide_pointer = is_hidden;
+                let mark = if is_hidden { "[x]" } else { "[ ]" };
+                self.set_title(&format!(" - {mark} {}", Texts::of(&language()).hide_pointer))
+            }
             Action::Save => {
-                let result = run::save_current(!self.is_full);
+                let result = run::save_current();
                 if let Err(error) = &result {
                     eprintln!("wintux: {error}");
                 }
@@ -142,13 +154,121 @@ impl Window {
                 self.set_title(&format!(" - {}", if result.is_ok() { texts.saved } else { texts.not_saved }))
             }
             Action::Quit => report::end(0),
+            Action::OpenRecent(index) => self.open_recent(index),
+            Action::ChangeShortcut(name) => {
+                self.changing = Some(name);
+                let texts = self.menu.texts;
+                let more = format!(" - {} {} ({})", texts.press_keys, self.menu.shortcut_name(name), texts.esc_cancels);
+                self.set_title(&more)
+            }
+            Action::DefaultShortcuts => self.set_keys(Keys::default()),
+            Action::Capture => {
+                let texts = Texts::of(&language());
+                let more = match capture() {
+                    Ok(file) => {
+                        eprintln!("wintux: picture saved in {}", file.display());
+                        format!(" - {} {}", texts.captured, file.display())
+                    }
+                    Err(error) => {
+                        eprintln!("wintux: the picture was not saved: {error}");
+                        format!(" - {}", texts.not_captured)
+                    }
+                };
+                self.set_title(&more)
+            }
+        }
+    }
+
+    /// Takes the keys that the user presses for a shortcut, until one that is not Ctrl or Alt. Esc gives up.
+    pub(super) fn choose_keys(&mut self, name: Name, key: &Key, is_down: bool, modifiers: Modifiers) -> io::Result<()> {
+        if !is_down || keys::is_modifier(key.code) {
+            return Ok(());
+        }
+        // Its release is not for the game either.
+        self.shortcuts.hold(key);
+        self.changing = None;
+        if key.code == keys::ESCAPE {
+            return self.set_title("");
+        }
+        let mut chosen = self.shortcuts.keys;
+        chosen.change(name, Combo { control: modifiers.control, alt: modifiers.alt, code: key.code });
+        self.set_keys(chosen)
+    }
+
+    /// Uses these keys for the shortcuts, and saves them for all the games.
+    fn set_keys(&mut self, chosen: Keys) -> io::Result<()> {
+        self.shortcuts.keys = chosen;
+        self.menu.keys = chosen;
+        self.draw_menu()?;
+        let texts = self.menu.texts;
+        match save_keys(&chosen) {
+            Ok(()) => self.set_title(&format!(" - {}", texts.saved)),
+            Err(error) => {
+                eprintln!("wintux: {error}");
+                self.set_title(&format!(" - {}", texts.not_saved))
+            }
         }
     }
 
     /// Goes to the full screen, or to the window again.
     fn change_screen(&mut self) -> io::Result<()> {
         self.is_full = !self.is_full;
+        super::IS_FULL.store(self.is_full, std::sync::atomic::Ordering::Relaxed);
         self.screen.set_full(self.is_full)?;
         self.show_bar()
     }
+}
+
+/// Saves the picture of the game, with its cursor, in the folder of pictures of the user.
+fn capture() -> Result<PathBuf, String> {
+    let state = state::get();
+    let mut picture = state.display().picture().ok_or("nothing is on the screen")?;
+    let drawn = state.windows().drawn_cursor().filter(|_| !super::hides_pointer());
+    if let Some((cursor, position)) = drawn {
+        cursor.draw(&mut picture, position);
+    }
+    let folder = pictures_folder().ok_or("no folder for pictures")?.join("wintux");
+    let file = folder.join(report::dated_name(&state.program.file, "png").ok_or("no date")?);
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&file, png::encode(&picture)))
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    Ok(file)
+}
+
+/// The folder of pictures that the desktop gives, such as `~/Pictures`, in the language of the user.
+fn pictures_folder() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let config = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+    let text = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    let line = text.lines().find_map(|line| line.trim().strip_prefix("XDG_PICTURES_DIR="));
+    let folder = line.map(|value| value.trim_matches('"')).map(|value| match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    });
+    Some(folder.filter(|folder| folder.is_absolute()).unwrap_or_else(|| home.join("Pictures")))
+}
+
+/// The file of the keys of the shortcuts, for all the games: `~/.config/wintux/shortcuts.conf`.
+fn keys_file() -> Option<PathBuf> {
+    let variable = |name| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    let folder = variable("XDG_CONFIG_HOME").or_else(|| Some(variable("HOME")?.join(".config")))?;
+    Some(folder.join("wintux/shortcuts.conf"))
+}
+
+/// The keys that the user chose, and the first ones for what the file does not have.
+pub fn read_keys() -> Keys {
+    let Some(file) = keys_file() else { return Keys::default() };
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let (keys, wrong) = Keys::read(&text);
+    for wrong in wrong {
+        eprintln!("wintux: {}: {wrong}", file.display());
+    }
+    keys
+}
+
+fn save_keys(chosen: &Keys) -> Result<(), String> {
+    let file = keys_file().ok_or("no folder for settings")?;
+    let result =
+        file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, chosen.write()));
+    result.map_err(|error| format!("{}: {error}", file.display()))
 }

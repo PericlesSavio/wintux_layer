@@ -10,9 +10,22 @@ use windows::*;
 
 #[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn GetCurrentThread() -> u32;
+    fn DuplicateHandle(
+        from_process: u32,
+        handle: u32,
+        to_process: u32,
+        to: *mut u32,
+        access: u32,
+        inherited: i32,
+        options: u32,
+    ) -> u32;
     fn InterlockedDecrement(number: *mut i32) -> i32;
     fn InterlockedIncrement(number: *mut i32) -> i32;
+    fn SetThreadPriority(thread: u32, priority: i32) -> i32;
     fn TerminateThread(thread: u32, code: u32) -> i32;
+    fn SuspendThread(thread: u32) -> u32;
+    fn ResumeThread(thread: u32) -> u32;
     fn WaitForMultipleObjects(count: u32, objects: *const u32, needs_all: i32, milliseconds: u32) -> u32;
 }
 
@@ -25,6 +38,10 @@ static mut COUNTER: u32 = 0;
 static mut SLOT: u32 = 0;
 static mut EVENT: u32 = 0;
 static mut LEAF: u32 = 0;
+/// Counted by threads that are suspended: one that only counts, and one that also sleeps.
+static mut BUSY: u32 = 0;
+static mut SLEEPY: u32 = 0;
+static mut STOP_COUNTING: u32 = 0;
 /// How many times the thread that is ended by another one went round.
 static mut ROUNDS_LEFT: u32 = 0;
 
@@ -93,6 +110,50 @@ extern "stdcall" fn nest(depth: u32) -> u32 {
     0
 }
 
+/// Counts without calling Windows, until it is told to stop.
+extern "stdcall" fn count_busily(_: u32) -> u32 {
+    // SAFETY: only this thread writes it, and the other one only reads.
+    unsafe {
+        while read_volatile(&raw const STOP_COUNTING) == 0 {
+            write_volatile(&raw mut BUSY, read_volatile(&raw const BUSY) + 1);
+        }
+    }
+    0
+}
+
+/// Counts, and sleeps between counts.
+extern "stdcall" fn count_sleepily(_: u32) -> u32 {
+    // SAFETY: as in `count_busily`.
+    unsafe {
+        while read_volatile(&raw const STOP_COUNTING) == 0 {
+            write_volatile(&raw mut SLEEPY, read_volatile(&raw const SLEEPY) + 1);
+            Sleep(1);
+        }
+    }
+    0
+}
+
+/// Suspends a thread that counts, and checks that it does not count until it is resumed.
+unsafe fn suspend_counting(name: &str, function: extern "stdcall" fn(u32) -> u32, counter: *const u32) {
+    // SAFETY: the counter is a static, which the other thread writes.
+    unsafe {
+        let thread = CreateThread(0, 0, function, 0, 0, null_mut());
+        while read_volatile(counter) < 3 {
+            Sleep(1);
+        }
+        check(name, SuspendThread(thread) == 0 && SuspendThread(thread) == 1);
+        let stopped = read_volatile(counter);
+        Sleep(30);
+        check("does not count", read_volatile(counter) == stopped);
+        check("still suspended", ResumeThread(thread) == 2 && ResumeThread(thread) == 1);
+        Sleep(30);
+        check("counts again", read_volatile(counter) > stopped && ResumeThread(thread) == 0);
+        write_volatile(&raw mut STOP_COUNTING, 1);
+        check("stops", WaitForSingleObject(thread, INFINITE) == 0);
+        write_volatile(&raw mut STOP_COUNTING, 0);
+    }
+}
+
 extern "stdcall" fn signal_later(_: u32) -> u32 {
     // SAFETY: the event was created before the thread.
     unsafe {
@@ -134,11 +195,15 @@ extern "C" fn start() -> ! {
             CloseHandle(thread);
         }
         check("no increment was lost", read_volatile(&raw const COUNTER) == 4 * ROUNDS);
+        check("this thread", GetCurrentThread() == 0xFFFF_FFFE && SetThreadPriority(GetCurrentThread(), 1) != 0);
+        check_error("no thread", SetThreadPriority(0x1234, 1) == 0, 6);
         DeleteCriticalSection(&raw mut SECTION);
 
-        let nested = CreateThread(0, 0, nest, 5, 0, null_mut());
+        // With a flag that Windows does not look at, as the library of C of Revenant gives.
+        let nested = CreateThread(0, 0, nest, 5, 1, null_mut());
         check("nested threads", WaitForSingleObject(nested, INFINITE) == 0 && read_volatile(&raw const LEAF) == 1);
         let mut code = 0;
+        check_error("suspended", CreateThread(0, 0, nest, 1, 4, null_mut()) == 0, 87);
         check("code of ExitThread", GetExitCodeThread(nested, &mut code) != 0 && code == 5);
 
         EVENT = CreateEventA(0, 0, 0, 0);
@@ -152,6 +217,21 @@ extern "C" fn start() -> ! {
         ResetEvent(manual);
         check("until it is reset", WaitForSingleObject(manual, 0) == TIMEOUT);
         check_error("not an event", SetEvent(thread) == 0, 6);
+        // Another handle of the same event, which stays when the first one is closed.
+        const PROCESS: u32 = u32::MAX;
+        let mut copy = 0;
+        check("copy", DuplicateHandle(PROCESS, manual, PROCESS, &mut copy, 0, 0, 2) == 1 && copy != manual);
+        SetEvent(copy);
+        check("same event", CloseHandle(manual) == 1 && WaitForSingleObject(copy, 0) == 0);
+        let mut moved = 0;
+        check("moved", DuplicateHandle(PROCESS, copy, PROCESS, &mut moved, 0, 0, 3) == 1 && CloseHandle(copy) == 0);
+        let manual = moved;
+        ResetEvent(manual);
+        // The handle of this thread is one of this thread for other threads too.
+        let mut this = 0;
+        check("this thread", DuplicateHandle(PROCESS, GetCurrentThread(), PROCESS, &mut this, 0, 0, 2) == 1);
+        check("running too", this != GetCurrentThread() && GetExitCodeThread(this, &mut code) != 0 && code == 259);
+        check_error("other process", DuplicateHandle(PROCESS, manual, 0x44, &mut moved, 0, 0, 2) == 0, 6);
 
         // One of them, and then both.
         let events = [EVENT, manual];
@@ -167,6 +247,11 @@ extern "C" fn start() -> ! {
             "one more",
             InterlockedIncrement(&mut number) == 2 && InterlockedDecrement(&mut number) == 1 && number == 1,
         );
+
+        // Suspended in the code of the game, and when it leaves Windows.
+        suspend_counting("suspended busy", count_busily, &raw const BUSY);
+        suspend_counting("suspended sleeping", count_sleepily, &raw const SLEEPY);
+        check_error("no thread to suspend", SuspendThread(0x1234) == u32::MAX, 6);
 
         // A thread that waits forever, as the ones that games end when they close.
         let forever = CreateThread(0, 0, go_round, 0, 0, null_mut());

@@ -1,11 +1,11 @@
 //! The drives: the folder of the game, as a hard disk, and its disc, as a CD-ROM.
 
+use wintux_core::known;
 use wintux_core::path::Drive;
 use wintux_core::text;
 
 use crate::api::error::{Error, success, value_or};
-use crate::api::{Export, export};
-use crate::folder::Disc;
+use crate::api::{Export, export, version};
 use crate::guest::Address;
 use crate::state;
 
@@ -92,7 +92,10 @@ fn write_wanted(numbers: impl Iterator<Item = (Address, u32)>) -> Result<(), Err
     Ok(())
 }
 
-/// The hard disk has no name. The one of a disc is in its image.
+/// The serial number of every drive.
+pub const SERIAL: u32 = 0x1998_0331;
+
+/// The hard disk has no name. The one of a disc is in its image; a folder has the one that its game expects, if known.
 extern "stdcall" fn get_volume_information(
     root: Address,
     name: Address,
@@ -105,10 +108,19 @@ extern "stdcall" fn get_volume_information(
 ) -> i32 {
     /// Names keep their case.
     const CASE_IS_PRESERVED: u32 = 2;
-    const SERIAL: u32 = 0x1998_0331;
     success(drive_of(root).ok_or(Error::PATH_NOT_FOUND).and_then(|drive| {
         let disc = state::get().folder.disc().filter(|_| drive == Drive::Disc);
-        let volume = disc.as_deref().and_then(Disc::name);
+        let volume = disc.as_deref().and_then(|disc| {
+            disc.name().or_else(|| {
+                let known = version::product_name().as_deref().and_then(known::disc_name);
+                if let Some(name) = known {
+                    state::get()
+                        .report
+                        .add_debug(format!("fix: the disc, a folder, is named {name}, as the game expects"));
+                }
+                known
+            })
+        });
         if name != Address(0) && disc.is_some() && volume.is_none() {
             state::get().report.add_not_found("the name of the disc".to_owned());
         }

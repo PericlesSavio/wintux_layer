@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use wintux_core::font::Font;
+
 use crate::common::{compile_exe, empty_folder, read_picture, wintux};
 
 #[test]
@@ -38,6 +40,53 @@ fn drawing_in_8_bits_appears_on_the_screen() {
             _ => 7,
         };
         assert_eq!(color, palette(value), "at {x}, {y}");
+    }
+}
+
+#[test]
+fn text_and_lines_of_gdi_are_drawn_on_the_screen() {
+    let folder = empty_folder("screen_gdi");
+    let picture = folder.join("picture.png");
+    let program = compile_exe("writes", &folder);
+    let output = wintux([Path::new("--capture"), Path::new("15"), &picture, &program]);
+    let answer = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && answer == "ok", "{answer} {}", String::from_utf8_lossy(&output.stderr));
+
+    // The numbers of the colors, as the program drew them, and then the colors.
+    let (width, height) = (640, 480);
+    let mut expected = vec![5; width * height];
+    let mut set = |x: u32, y: u32, color| expected[y as usize * width + x as usize] = color;
+    (0..40).for_each(|x| (0..20).for_each(|y| set(x, y, 0)));
+    for (letter, left) in [(b'A', 100), (b'g', 108)] {
+        Font::default().dots(letter).for_each(|(x, y)| set(left + x, 100 + y, 1));
+    }
+    // Centered at 290 and moved by the viewport (10, 5).
+    for (letter, left) in [(b'H', 292), (b'i', 300)] {
+        Font::default().dots(letter).for_each(|(x, y)| set(left + x, 400 + y, 1));
+    }
+    // "Hi" in the middle of its rectangle, and "Hello" cut at the right side of its one.
+    for (letter, left, top, right) in [(b'H', 512, 18, 640), (b'i', 520, 18, 640)]
+        .into_iter()
+        .chain(b"Hello".iter().copied().zip((490..).step_by(8)).map(|(letter, left)| (letter, left, 10, 520)))
+    {
+        Font::default().dots(letter).filter(|&(x, _)| left + x < right).for_each(|(x, y)| set(left + x, top + y, 1));
+    }
+    (100..117).for_each(|x| (200..232).for_each(|y| set(x, y, 4)));
+    Font::asked(32, 0, 700).dots(b'W').for_each(|(x, y)| set(100 + x, 200 + y, 1));
+    (50..110).for_each(|x| set(x, 300, 2));
+    // The box to write in: white, its black letters one dot from the left and in the middle, and the caret after
+    // them, which turns white into the color 254.
+    (300..400).for_each(|x| (150..170).for_each(|y| set(x, y, 1)));
+    for (letter, left) in [(b'J', 301), (b'a', 309)] {
+        Font::default().dots(letter).for_each(|(x, y)| set(left + x, 152 + y, 0));
+    }
+    (152..168).for_each(|y| set(317, y, 5));
+    let colors = [[0, 0, 0], [255, 255, 255], [255, 0, 0], [0, 255, 0], [0, 0, 255], [100, 100, 100]];
+
+    let (found_width, found_height, found) = read_picture(&picture);
+    assert_eq!((found_width, found_height), (width, height));
+    for (position, (found, expected)) in found.into_iter().zip(expected).enumerate() {
+        assert_eq!(found, colors[expected], "at {}, {}", position % width, position / width);
     }
 }
 

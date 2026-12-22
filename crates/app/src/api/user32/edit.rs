@@ -1,0 +1,154 @@
+//! The box where a line of text is written, of the class `edit` that Windows has for every program. It draws itself
+//! on the screen, over what the game draws.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+use wintux_core::edit::Edit;
+use wintux_core::text::same_name;
+
+use super::{def_window_proc, send};
+use crate::api::gdi32;
+use crate::guest::Address;
+use crate::messages::{Class, ClassName, WM_COMMAND, WM_KILLFOCUS, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, pair};
+use crate::state;
+
+const WM_SETFONT: u32 = 0x30;
+const WM_GETFONT: u32 = 0x31;
+const WM_CHAR: u32 = 0x102;
+const EM_GETSEL: u32 = 0xB0;
+const EM_SETSEL: u32 = 0xB1;
+const EM_LIMITTEXT: u32 = 0xC5;
+
+/// How a box is, besides its text, which is the one of its window.
+#[derive(Clone, Copy, Default)]
+struct Box {
+    edit: Edit,
+    font: u32,
+}
+
+static BOXES: Mutex<BTreeMap<u32, Box>> = Mutex::new(BTreeMap::new());
+
+/// The class, when it is the one asked for.
+pub fn class(name: &ClassName) -> Option<Class> {
+    let ClassName::Text(name) = name else { return None };
+    same_name(name, "edit").then(|| Class {
+        name: "edit".to_owned(),
+        procedure: procedure as *const () as u32,
+        cursor: 0,
+        window_bytes: 0,
+        has_double_clicks: false,
+    })
+}
+
+fn with_box<T>(window: u32, action: impl FnOnce(&mut Box) -> T) -> T {
+    let mut boxes = BOXES.lock().unwrap_or_else(PoisonError::into_inner);
+    action(boxes.entry(window).or_default())
+}
+
+fn text_length(window: u32) -> usize {
+    state::get().windows().get(window).map_or(0, |window| window.text.len())
+}
+
+extern "stdcall" fn procedure(window: u32, number: u32, first: u32, second: u32) -> u32 {
+    match number {
+        WM_CHAR => {
+            write(window, u8::try_from(first).unwrap_or(b'?'));
+            0
+        }
+        WM_PAINT => {
+            paint(window);
+            def_window_proc(window, number, first, second)
+        }
+        // The caret comes and goes.
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            needs_paint(window);
+            0
+        }
+        WM_SETFONT => {
+            with_box(window, |found| found.font = first);
+            if second != 0 {
+                needs_paint(window);
+            }
+            0
+        }
+        WM_GETFONT => with_box(window, |found| found.font),
+        EM_LIMITTEXT => {
+            let usual = Edit::default().limit;
+            with_box(window, |found| found.edit.limit = if first == 0 { usual } else { first as usize });
+            0
+        }
+        // Where the selection starts and ends. Writing is always at the end.
+        EM_GETSEL => {
+            let length = text_length(window);
+            let start = if with_box(window, |found| found.edit.is_all_selected) { 0 } else { length };
+            let [start, end] = [start, length].map(|place| u32::try_from(place).unwrap_or(u32::MAX));
+            for (place, value) in [(first, start), (second, end)] {
+                if place != 0 {
+                    let _ = Address(place).write_u32(value);
+                }
+            }
+            if end > 0xFFFF { u32::MAX } else { start | end << 16 }
+        }
+        // From the first character to the end, or to -1, is all of it.
+        EM_SETSEL => {
+            let is_all = first == 0 && (second == u32::MAX || second as usize >= text_length(window));
+            with_box(window, |found| found.edit.is_all_selected = is_all);
+            needs_paint(window);
+            1
+        }
+        WM_NCDESTROY => {
+            BOXES.lock().unwrap_or_else(PoisonError::into_inner).remove(&window);
+            def_window_proc(window, number, first, second)
+        }
+        _ => def_window_proc(window, number, first, second),
+    }
+}
+
+fn needs_paint(window: u32) {
+    if let Some(window) = state::get().windows().get(window) {
+        window.needs_paint = true;
+    }
+}
+
+/// Writes a character, and the window that the box is in learns of it.
+fn write(window: u32, character: u8) {
+    const EN_CHANGE: i32 = 0x300;
+    let mut edit = with_box(window, |found| found.edit);
+    let changed = state::get().windows().get(window).and_then(|found| {
+        let is_changed = edit.write(&mut found.text, character);
+        found.needs_paint |= is_changed;
+        is_changed.then_some((found.parent, found.id))
+    });
+    with_box(window, |found| found.edit = edit);
+    if let Some((parent, id)) = changed {
+        send(parent, WM_COMMAND, pair(id.cast_signed(), EN_CHANGE), window);
+    }
+}
+
+/// Paints the background, which the program may do, and then the text, with the colors that the window that the box
+/// is in chooses.
+fn paint(window: u32) {
+    const WM_ERASEBKGND: u32 = 0x14;
+    const WM_CTLCOLOREDIT: u32 = 0x133;
+    let found = {
+        let mut windows = state::get().windows();
+        let has_focus = windows.focus == Some(window);
+        let found = windows
+            .get(window)
+            .map(|found| (found.x, found.y, found.width, found.height, found.parent, found.text.clone()));
+        found.map(|(x, y, width, height, parent, text)| {
+            let corner = windows.get(parent).map_or((0, 0), |parent| (parent.x, parent.y));
+            ([corner.0 + x, corner.1 + y, width, height], parent, text, has_focus)
+        })
+    };
+    let Some(([x, y, width, height], parent, text, has_focus)) = found else { return };
+    let context = gdi32::window_context([x, y, x + width, y + height]);
+    let brush = send(parent, WM_CTLCOLOREDIT, context, window);
+    if send(window, WM_ERASEBKGND, context, 0) == 0 && brush != 0 {
+        let _ = gdi32::fill_rect(context, [0, 0, width, height], brush);
+    }
+    let font = with_box(window, |found| found.font);
+    let _ = gdi32::draw_box(context, font, [width, height], &text, has_focus);
+    gdi32::release_context(context);
+}

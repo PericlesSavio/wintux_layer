@@ -2,7 +2,7 @@
 
 #![deny(unsafe_code)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,9 @@ pub struct Signal {
     is_set: AtomicBool,
     /// Whether it stays set after a thread stops waiting for it.
     stays_set: bool,
+    /// How many times it was set and reset at once, which ends the waits that were going on. Only used with
+    /// `CHANGES` locked.
+    pulses: AtomicU32,
 }
 
 /// One lock for every signal. It lets a thread wait for several of them at once, and old games have few threads.
@@ -23,7 +26,16 @@ fn lock() -> MutexGuard<'static, ()> {
 
 impl Signal {
     pub fn new(is_set: bool, stays_set: bool) -> Self {
-        Self { is_set: AtomicBool::new(is_set), stays_set }
+        Self { is_set: AtomicBool::new(is_set), stays_set, pulses: AtomicU32::new(0) }
+    }
+
+    /// Ends the waits that are going on, and stays reset (`PulseEvent`). Every thread that waits is woken, also for a
+    /// signal that does not stay set, where Windows would wake only one.
+    pub fn pulse(&self) {
+        let _changes = lock();
+        self.is_set.store(false, Ordering::Relaxed);
+        self.pulses.fetch_add(1, Ordering::Relaxed);
+        CHANGED.notify_all();
     }
 
     pub fn set(&self) {
@@ -42,9 +54,12 @@ impl Signal {
         Self::wait_for(&[self], false, limit).is_some()
     }
 
-    /// Whether the wait is over, and which signal ended it: zero when it had to be all of them.
-    fn find_set(signals: &[&Self], needs_all: bool) -> Option<usize> {
-        let mut are_set = signals.iter().map(|signal| signal.is_set.load(Ordering::Relaxed));
+    /// Whether the wait is over, and which signal ended it: zero when it had to be all of them. A signal that was
+    /// pulsed since the wait began counts as set.
+    fn find_set(signals: &[&Self], pulses: &[u32], needs_all: bool) -> Option<usize> {
+        let mut are_set = signals.iter().zip(pulses).map(|(signal, &pulses)| {
+            signal.is_set.load(Ordering::Relaxed) || signal.pulses.load(Ordering::Relaxed) != pulses
+        });
         if needs_all { are_set.all(|is_set| is_set).then_some(0) } else { are_set.position(|is_set| is_set) }
     }
 
@@ -52,8 +67,9 @@ impl Signal {
     pub fn wait_for(signals: &[&Self], needs_all: bool, limit: Option<Duration>) -> Option<usize> {
         let end = limit.and_then(|limit| Instant::now().checked_add(limit));
         let mut changes = lock();
+        let pulses: Vec<u32> = signals.iter().map(|signal| signal.pulses.load(Ordering::Relaxed)).collect();
         let found = loop {
-            if let Some(found) = Self::find_set(signals, needs_all) {
+            if let Some(found) = Self::find_set(signals, &pulses, needs_all) {
                 break found;
             }
             changes = match end {
@@ -136,5 +152,22 @@ mod tests {
         second.set();
         assert_eq!(Signal::wait_for(&[&first, &second], true, now), Some(0));
         assert!(!first.wait(now) && !second.wait(now));
+    }
+
+    #[test]
+    fn pulse_wakes_the_waits_going_on_and_stays_reset() {
+        let signal = std::sync::Arc::new(Signal::new(true, true));
+        let waiting = std::sync::Arc::clone(&signal);
+        signal.pulse();
+        assert!(!signal.wait(Some(Duration::ZERO)));
+        signal.reset();
+        let waiter = std::thread::spawn(move || waiting.wait(Some(Duration::from_secs(10))));
+        // The other thread waits before the pulse, or the pulse comes first and it waits for nothing.
+        while !waiter.is_finished() {
+            std::thread::sleep(Duration::from_millis(20));
+            signal.pulse();
+        }
+        assert!(waiter.join().unwrap());
+        assert!(!signal.wait(Some(Duration::ZERO)));
     }
 }

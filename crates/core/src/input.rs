@@ -3,7 +3,66 @@
 //! Codes from Microsoft's metadata, as published in the `windows-sys` crate. The positions of the keys are the ones
 //! that Linux uses (`input-event-codes.h`): up to 88 they are also the scan codes of the keyboards of the time.
 
+use crate::keys::{Combo, Keys, Name};
+use std::collections::VecDeque;
 use std::time::Duration;
+
+/// A key that went down or up, as DirectInput tells it to the games that read the keyboard as a list of changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The scan code, with 0x80 added for the keys that came later.
+    pub place: u8,
+    pub is_down: bool,
+    /// Milliseconds, as `GetTickCount` counts them.
+    pub time: u32,
+    /// Counts the changes from 1.
+    pub sequence: u32,
+}
+
+/// The last changes of the keys, for every reader, each one with what it has already read.
+#[derive(Default)]
+pub struct Changes {
+    kept: VecDeque<Change>,
+    last: u32,
+}
+
+/// What a reader receives.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Read {
+    pub changes: Vec<Change>,
+    /// What the reader has read up to, for the next time.
+    pub seen: u32,
+    /// More changes came than the reader keeps: the newest were lost.
+    pub overflowed: bool,
+}
+
+impl Changes {
+    /// Enough for a game that stops reading for a while; older changes are forgotten.
+    const KEPT: usize = 1024;
+
+    pub fn add(&mut self, key: &Key, is_down: bool, time: u32) {
+        if self.kept.len() == Self::KEPT {
+            self.kept.pop_front();
+        }
+        self.last = self.last.wrapping_add(1);
+        let place = key.scan | if key.is_extended { 0x80 } else { 0 };
+        self.kept.push_back(Change { place, is_down, time, sequence: self.last });
+    }
+
+    /// The number of the last change: a reader that starts now has seen it.
+    pub fn last(&self) -> u32 {
+        self.last
+    }
+
+    /// Up to `wanted` changes after `seen`, of the first `room` that came: a reader keeps no more than that.
+    pub fn read(&self, seen: u32, room: usize, wanted: usize) -> Read {
+        let new = self.kept.iter().filter(|change| change.sequence.wrapping_sub(seen).cast_signed() > 0);
+        let new: Vec<Change> = new.copied().collect();
+        let changes: Vec<Change> = new.iter().take(room.min(wanted)).copied().collect();
+        let seen = changes.last().map_or(seen, |change| change.sequence);
+        Read { overflowed: new.len() > room, seen, changes }
+    }
+}
 
 /// One thing that the user did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,8 +342,32 @@ pub enum Action {
     About,
     /// Turns on or off the fix that gives the path of the disc to games that look for it in the registry.
     DiscInRegistry,
+    /// Hides the pointer of the mouse over the game, or lets the game show it.
+    HidePointer,
     Save,
     Quit,
+    /// Saves the picture of the game, as it is shown, in a file.
+    Capture,
+    /// Opens one of the games that were played last, by its place in that list.
+    OpenRecent(usize),
+    /// Waits for the key that the user wants for a shortcut.
+    ChangeShortcut(Name),
+    /// Gives each shortcut its first key again.
+    DefaultShortcuts,
+}
+
+impl Action {
+    /// What a shortcut does.
+    #[must_use]
+    pub fn of(name: Name) -> Self {
+        match name {
+            Name::Louder => Self::Volume(VolumeChange::Louder),
+            Name::Quieter => Self::Volume(VolumeChange::Quieter),
+            Name::Mute => Self::Volume(VolumeChange::Mute),
+            Name::FullScreen => Self::FullScreen,
+            Name::Capture => Self::Capture,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +389,8 @@ pub struct Modifiers {
 pub struct Shortcuts {
     /// The keys that the game does not know that are pressed, by their scan code.
     held: Vec<(u8, bool)>,
+    /// The keys of each shortcut.
+    pub keys: Keys,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -326,13 +411,8 @@ impl Shortcuts {
                 Owner::Ours(None)
             });
         }
-        let action = match (modifiers, key.code) {
-            (Modifiers { control: true, alt: true }, 0x26) => Some(Action::Volume(VolumeChange::Louder)),
-            (Modifiers { control: true, alt: true }, 0x28) => Some(Action::Volume(VolumeChange::Quieter)),
-            (Modifiers { control: true, alt: true }, b'M') => Some(Action::Volume(VolumeChange::Mute)),
-            (Modifiers { control: false, alt: true }, 0x0D) => Some(Action::FullScreen),
-            _ => None,
-        };
+        let combo = Combo { control: modifiers.control, alt: modifiers.alt, code: key.code };
+        let action = self.keys.name(combo).map(Action::of);
         let can_repeat = matches!(action, Some(Action::Volume(VolumeChange::Louder | VolumeChange::Quieter)));
         match (held, action) {
             (None, None) => Owner::Game,
@@ -407,6 +487,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changes_are_read_once_by_each_reader() {
+        let key = |scan, is_extended| Key { code: 0, scan, is_extended, written: written(None, None) };
+        let mut changes = Changes::default();
+        changes.add(&key(0x1E, false), true, 10);
+        let late = changes.last();
+        changes.add(&key(0x48, true), true, 20);
+        changes.add(&key(0x1E, false), false, 30);
+        let all = changes.read(0, 100, 100);
+        assert_eq!(
+            all.changes.iter().map(|change| (change.place, change.is_down)).collect::<Vec<_>>(),
+            [(0x1E, true), (0xC8, true), (0x1E, false)]
+        );
+        assert_eq!((all.seen, all.overflowed, all.changes[1].time), (3, false, 20));
+        assert!(changes.read(all.seen, 100, 100).changes.is_empty());
+        assert_eq!(changes.read(late, 100, 100).changes.len(), 2, "a reader that started later");
+        let few = changes.read(0, 100, 2);
+        assert_eq!((few.changes.len(), few.seen, few.overflowed), (2, 2, false));
+        let small = changes.read(0, 1, 100);
+        assert_eq!((small.changes.len(), small.overflowed), (1, true), "the reader keeps one");
+        for time in 0..2000 {
+            changes.add(&key(2, false), time % 2 == 0, time);
+        }
+        let old = changes.read(0, 5000, 5000);
+        assert_eq!((old.changes.len(), old.seen), (1024, 2003), "older changes are forgotten");
+    }
+
+    #[test]
     fn keys_are_mapped_as_in_windows() {
         let map = |number, mapping| map_key(number, mapping);
         assert_eq!([map(0x41, Mapping::Scan), map(0x1B, Mapping::Scan), map(0x26, Mapping::Scan)], [30, 1, 0x48]);
@@ -427,23 +534,32 @@ mod tests {
         const ALT: Modifiers = Modifiers { control: false, alt: true };
         const BOTH: Modifiers = Modifiers { control: true, alt: true };
         let key = |position| key_at(position, [None; 2], false).unwrap();
-        let (up, down, enter) = (key(103), key(108), key(28));
-        let m = key_at(50, [Some(b'm'), Some(b'M')], false).unwrap();
+        let (up, page_up, page_down, enter, delete, f12) = (key(103), key(104), key(109), key(28), key(111), key(88));
         let mut shortcuts = Shortcuts::default();
-        assert_eq!(shortcuts.take(&up, true, NONE), Owner::Game);
+        assert_eq!(shortcuts.take(&up, true, BOTH), Owner::Game);
         assert_eq!(shortcuts.take(&up, false, BOTH), Owner::Game);
-        // Held: it repeats, and all of it is ours even when Ctrl is released first.
-        for (key, change) in [(up, VolumeChange::Louder), (down, VolumeChange::Quieter)] {
-            assert_eq!(shortcuts.take(&key, true, BOTH), Owner::Ours(Some(Action::Volume(change))));
-            assert_eq!(shortcuts.take(&key, true, BOTH), Owner::Ours(Some(Action::Volume(change))));
-            assert_eq!(shortcuts.take(&key, true, NONE), Owner::Ours(None));
-            assert_eq!(shortcuts.take(&key, false, NONE), Owner::Ours(None));
-            assert_eq!(shortcuts.take(&key, true, NONE), Owner::Game);
+        // Held: it repeats, and all of it is ours even when Ctrl is pressed meanwhile.
+        for (key, change) in [(page_up, VolumeChange::Louder), (page_down, VolumeChange::Quieter)] {
+            assert_eq!(shortcuts.take(&key, true, NONE), Owner::Ours(Some(Action::Volume(change))));
+            assert_eq!(shortcuts.take(&key, true, NONE), Owner::Ours(Some(Action::Volume(change))));
+            assert_eq!(shortcuts.take(&key, true, BOTH), Owner::Ours(None));
+            assert_eq!(shortcuts.take(&key, false, BOTH), Owner::Ours(None));
+            assert_eq!(shortcuts.take(&key, true, BOTH), Owner::Game);
+            assert_eq!(shortcuts.take(&key, false, BOTH), Owner::Game);
         }
-        for (key, modifiers, action) in
-            [(m, BOTH, Action::Volume(VolumeChange::Mute)), (enter, ALT, Action::FullScreen)]
-        {
-            assert_eq!(shortcuts.take(&key, true, NONE), Owner::Game);
+        // Keys that the user chose.
+        shortcuts.keys.change(Name::Louder, Combo { control: false, alt: true, code: 0x26 });
+        assert_eq!(shortcuts.take(&up, true, ALT), Owner::Ours(Some(Action::Volume(VolumeChange::Louder))));
+        assert_eq!(shortcuts.take(&page_up, true, NONE), Owner::Game);
+        shortcuts = Shortcuts::default();
+        // With other modifiers, the key is for the game.
+        for (key, modifiers, other, action) in [
+            (delete, NONE, BOTH, Action::Volume(VolumeChange::Mute)),
+            (enter, ALT, NONE, Action::FullScreen),
+            (f12, NONE, ALT, Action::Capture),
+        ] {
+            assert_eq!(shortcuts.take(&key, true, other), Owner::Game);
+            assert_eq!(shortcuts.take(&key, false, other), Owner::Game);
             assert_eq!(shortcuts.take(&key, true, modifiers), Owner::Ours(Some(action)));
             assert_eq!(shortcuts.take(&key, true, modifiers), Owner::Ours(None));
             shortcuts.release_all();

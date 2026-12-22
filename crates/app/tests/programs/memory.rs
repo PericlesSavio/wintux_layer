@@ -6,11 +6,22 @@
 mod windows;
 use windows::*;
 
+#[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "stdcall" {
+    fn IsBadCodePtr(address: u32) -> i32;
+    fn IsBadReadPtr(address: u32, size: u32) -> i32;
+    fn IsBadWritePtr(address: u32, size: u32) -> i32;
+}
+
 const COMMIT: u32 = 0x1000;
 const RESERVE: u32 = 0x2000;
 const DECOMMIT: u32 = 0x4000;
 const RELEASE: u32 = 0x8000;
 const READ_WRITE: u32 = 4;
+const MEM_COMMIT: u32 = 0x1000;
+const MEM_RESERVE: u32 = 0x2000;
+const MEM_FREE: u32 = 0x1_0000;
+const MEM_PRIVATE: u32 = 0x2_0000;
 
 /// Whether `size` bytes are zeros and then keep `value`.
 unsafe fn usable(address: u32, size: u32, value: u8) -> bool {
@@ -44,6 +55,12 @@ extern "C" fn start() -> ! {
         check_error("reserved is not usable", region != 0 && written == 0, 998);
         check("part of it", VirtualAlloc(region + 0x5123, 0x1000, COMMIT, READ_WRITE) == region + 0x5000);
         check("two pages", usable(region + 0x5000, 0x2000, 0x77));
+        let mut information = [0; 7];
+        VirtualQuery(region + 0x6123, &mut information, 28);
+        check("query committed", information == [region + 0x6000, region, 4, 0x1000, MEM_COMMIT, 4, MEM_PRIVATE]);
+        VirtualQuery(region + 0x8000, &mut information, 28);
+        check("query reserved", information[..5] == [region + 0x8000, region, 0, 0xF_8000, MEM_RESERVE]);
+        check_error("query too small", VirtualQuery(region, &mut information, 27) == 0, 24);
         check("commit again", VirtualAlloc(region + 0x5000, 0x2000, COMMIT, READ_WRITE) != 0);
         check("what was there stays", (region as *const u8).add(0x6FFF).read_volatile() == 0x77);
         check("decommit", VirtualFree(region + 0x5000, 0x1000, DECOMMIT) != 0);
@@ -53,6 +70,9 @@ extern "C" fn start() -> ! {
         check_error("past the end", VirtualAlloc(region + 0xF_F000, 0x2000, COMMIT, READ_WRITE) == 0, 487);
         check_error("release with a size", VirtualFree(region, 0x1000, RELEASE) == 0, 87);
         check_error("release the middle", VirtualFree(region + 0x1_0000, 0, RELEASE) == 0, 487);
+        check("release all", VirtualFree(region, 0, RELEASE) != 0);
+        VirtualQuery(region + 0x6000, &mut information, 28);
+        check("query free", information[0] == region + 0x6000 && information[4] == MEM_FREE);
 
         let chosen = VirtualAlloc(0x3000_1234, 0x1000, COMMIT | RESERVE, READ_WRITE);
         check("chosen address", chosen == 0x3000_0000 && usable(chosen, 0x3000, 1));
@@ -61,6 +81,13 @@ extern "C" fn start() -> ! {
         check_error("no size", VirtualAlloc(0, 0, COMMIT, READ_WRITE) == 0, 87);
         check_error("too much", VirtualAlloc(0, 0xF000_0000, RESERVE, READ_WRITE) == 0, 8);
         check_error("unknown protection", VirtualAlloc(0, 1, COMMIT, 3) == 0, 87);
+
+        let place = VirtualAlloc(0, 0x2000, COMMIT | RESERVE, READ_WRITE);
+        check("can be read", IsBadReadPtr(place, 0x2000) == 0 && IsBadWritePtr(place + 0x1FFF, 1) == 0);
+        check("not beyond", IsBadReadPtr(place, 0x2001) != 0);
+        check("nothing", IsBadReadPtr(0, 4) != 0 && IsBadReadPtr(0, 0) == 0 && IsBadCodePtr(0) != 0);
+        let code = start as *const () as u32;
+        check("code runs and cannot be written", IsBadCodePtr(code) == 0 && IsBadWritePtr(code, 1) != 0);
 
         SetLastError(1234);
         check_error("last error", true, 1234);

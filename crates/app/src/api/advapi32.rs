@@ -1,9 +1,12 @@
-//! The registry. It starts empty and lasts while the program runs. These functions return the error instead of
-//! leaving it for `GetLastError`.
+//! The registry. Each game has its own, kept beside it in `wintux.reg`, which starts empty. These functions return
+//! the error instead of leaving it for `GetLastError`.
 
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
-use wintux_core::registry::{self, Value};
+use wintux_core::registry::{self, Registry, Value};
 use wintux_core::text;
 
 use crate::api::error::success;
@@ -35,6 +38,46 @@ extern "stdcall" fn get_user_name(to: Address, size: Address) -> i32 {
     let user = std::env::var("USER").ok().filter(|user| !user.is_empty() && user.len() < 64);
     let name = user.as_deref().and_then(text::encode).or_else(|| text::encode(OTHER)).unwrap_or_default();
     success(give_name(&name, to, size, true, Error::INSUFFICIENT_BUFFER))
+}
+
+/// Where the registry of the game is kept, beside it. Unset when the file there cannot be read: then it is left as
+/// it is, and the registry lasts only while the game runs.
+static FILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Reads the registry that the game kept, if there is one.
+pub fn load(folder: &Path) {
+    let file = folder.join("wintux.reg");
+    match std::fs::read(&file) {
+        Ok(bytes) => match Registry::from_text(&String::from_utf8_lossy(&bytes)) {
+            Ok(read) => *state::get().registry() = read,
+            Err(line) => {
+                eprintln!("wintux: {}, line {line}: not a registry; it is left as it is", file.display());
+                return;
+            }
+        },
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            eprintln!("wintux: {}: {error}; the registry is not kept", file.display());
+            return;
+        }
+    }
+    let _ = FILE.set(file);
+}
+
+/// Writes the registry beside the game: first in another file, so that it is never left half written.
+fn keep() {
+    static WRITING: Mutex<()> = Mutex::new(());
+    static HAS_FAILED: AtomicBool = AtomicBool::new(false);
+    let Some(file) = FILE.get() else { return };
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let text = state::get().registry().to_text();
+    let new = file.with_extension("reg.new");
+    let written = std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, file));
+    if let Err(error) = written
+        && !HAS_FAILED.swap(true, Ordering::Relaxed)
+    {
+        eprintln!("wintux: {}: {error}; the registry is not kept", file.display());
+    }
 }
 
 fn code(result: Result<(), Error>) -> u32 {
@@ -144,6 +187,9 @@ extern "stdcall" fn create_key(
     code(path_of(parent).and_then(|parent| {
         let path = registry::join(&parent, &read_name(name)?);
         let is_new = state::get().registry().create(&path);
+        if is_new {
+            keep();
+        }
         if disposition != Address(0) {
             disposition.write_u32(if is_new { CREATED } else { OPENED })?;
         }
@@ -181,7 +227,7 @@ extern "stdcall" fn set_value(key: u32, name: Address, _reserved: u32, kind: u32
         let mut bytes = vec![0; size as usize];
         data.read(&mut bytes)?;
         let stored = state::get().registry().set(&path, &name, Value { kind, data: bytes });
-        stored.then_some(()).ok_or(Error::FILE_NOT_FOUND)
+        stored.then(keep).ok_or(Error::FILE_NOT_FOUND)
     }))
 }
 

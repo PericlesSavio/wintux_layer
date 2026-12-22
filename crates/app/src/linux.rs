@@ -88,12 +88,18 @@ pub unsafe fn protect(address: u32, size: u32, access: Access) -> io::Result<()>
 
 // Threads and signals. Structures from `asm/ldt.h` and `asm/signal.h`; `sigaction` as in musl's `signal.h`.
 
+const SYS_GETTID: c_long = 224;
+const SYS_TGKILL: c_long = 270;
 const SYS_FUTEX: c_long = 240;
 const SYS_SET_THREAD_AREA: c_long = 243;
 const FUTEX_WAIT_PRIVATE: i32 = 128;
 const FUTEX_WAKE_PRIVATE: i32 = 129;
 const SA_SIGINFO: i32 = 0x04;
 const SA_ONSTACK: i32 = 0x0800_0000;
+/// Calls to Linux that the signal interrupts start again.
+const SA_RESTART: i32 = 0x1000_0000;
+/// `SIGUSR1`, which Rust and musl leave alone.
+pub const SUSPEND_SIGNAL: i32 = 10;
 const SS_DISABLE: i32 = 2;
 
 unsafe extern "C" {
@@ -170,6 +176,34 @@ pub unsafe fn handle_faults(handler: SignalHandler) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Calls the handler, on the signal stack, when this signal comes. Calls to Linux that it interrupts start again.
+///
+/// # Safety
+/// The handler must only do what is allowed inside a signal.
+pub unsafe fn handle_signal(signal: i32, handler: SignalHandler) -> io::Result<()> {
+    let action = SignalAction { handler, mask: [0; 32], flags: SA_SIGINFO | SA_ONSTACK | SA_RESTART, restorer: 0 };
+    // SAFETY: the structure is the one of musl, and the caller answers for the handler.
+    if unsafe { sigaction(signal, &raw const action, std::ptr::null_mut()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The number of the current thread for Linux.
+pub fn thread_number() -> u32 {
+    // SAFETY: only asks for a number.
+    let number = unsafe { syscall(SYS_GETTID) };
+    u32::try_from(number).unwrap_or(0)
+}
+
+/// Sends a signal to a thread of this process.
+pub fn send_signal(thread_number: u32, signal: i32) -> io::Result<()> {
+    // SAFETY: only sends a signal, which has a handler.
+    let result = unsafe { syscall(SYS_TGKILL, std::process::id(), thread_number, signal) };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// A stack only for signals, in use by the thread that created it until it is dropped.

@@ -7,6 +7,13 @@ mod windows;
 use core::ptr::null_mut;
 use windows::*;
 
+#[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "stdcall" {
+    fn FlushFileBuffers(file: u32) -> i32;
+    fn GetFileInformationByHandle(file: u32, information: *mut [u32; 13]) -> i32;
+    fn SetEndOfFile(file: u32) -> i32;
+}
+
 const READ: u32 = 0x8000_0000;
 const WRITE: u32 = 0x4000_0000;
 const CREATE_NEW: u32 = 1;
@@ -58,6 +65,10 @@ unsafe fn reading() {
         let file = open(c"DATA\\MAP.DAT", READ, OPEN_EXISTING);
         check("open with another case", file != INVALID);
         check("size", GetFileSize(file, null_mut()) == 10);
+        let mut information = [7; 13];
+        check("information", GetFileInformationByHandle(file, &mut information) != 0);
+        check("attributes, size and links", information[0] == 0x20 && information[8..11] == [0, 10, 1]);
+        check("dates", information[1..7].iter().all(|&half| half != 0) && information[7] != 0);
         check("first bytes", read(file, &mut buffer[..4]) == b"0123");
         check("rest", read(file, &mut buffer) == b"456789");
         check("end of the file", read(file, &mut buffer).is_empty());
@@ -81,7 +92,11 @@ unsafe fn reading() {
         check("close", CloseHandle(file) != 0);
         check_error("closed twice", CloseHandle(file) == 0, 6);
         check_error("size of a closed file", GetFileSize(file, null_mut()) == INVALID, 6);
+        check_error("information of a closed file", GetFileInformationByHandle(file, &mut information) == 0, 6);
         check_error("no file", open(c"none.dat", READ, OPEN_EXISTING) == INVALID, 2);
+        let long = c"Ai\\Sumeria Catapults.ai";
+        check_error("long name copied short", open(long, READ, OPEN_EXISTING) == INVALID, 2);
+        check_error("and again", open(long, READ, OPEN_EXISTING) == INVALID, 2);
         check_error("no folder", open(c"none\\none.dat", READ, OPEN_EXISTING) == INVALID, 3);
         check_error("other drive", open(c"D:\\x.dat", READ, OPEN_EXISTING) == INVALID, 3);
         check_error("folder as a file", open(c"Data", READ, OPEN_EXISTING) == INVALID, 5);
@@ -98,7 +113,16 @@ unsafe fn writing() {
         check("overwrite", write(file, b"XY"));
         SetFilePointer(file, 0, null_mut(), BEGIN);
         check("read back", read(file, &mut buffer) == b"abXYef");
+        SetFilePointer(file, 4, null_mut(), BEGIN);
+        check("shorter", SetEndOfFile(file) == 1 && GetFileSize(file, null_mut()) == 4 && FlushFileBuffers(file) == 1);
+        SetFilePointer(file, 9, null_mut(), BEGIN);
+        check("longer", SetEndOfFile(file) == 1 && GetFileSize(file, null_mut()) == 9);
+        SetFilePointer(file, 0, null_mut(), BEGIN);
+        check("with zeros", read(file, &mut buffer) == b"abXY\0\0\0\0\0");
+        SetFilePointer(file, 6, null_mut(), BEGIN);
+        SetEndOfFile(file);
         CloseHandle(file);
+        check_error("closed", SetEndOfFile(file) == 0 && FlushFileBuffers(file) == 0, 6);
         check_error("create again", open(c"SAVE.DAT", WRITE, CREATE_NEW) == INVALID, 80);
 
         let file = open(c"SAVE.DAT", READ | WRITE, OPEN_ALWAYS);
@@ -114,6 +138,12 @@ unsafe fn writing() {
         check("replaced", GetFileSize(file, null_mut()) == 0);
         CloseHandle(file);
         check("attributes of a file", GetFileAttributesA(c"save.dat".as_ptr()) == 0x20);
+        check("read-only", SetFileAttributesA(c"save.dat".as_ptr(), 0x21) == 1);
+        check("is read-only", GetFileAttributesA(c"save.dat".as_ptr()) == 0x21);
+        check_error("cannot write", open(c"SAVE.DAT", WRITE, OPEN_EXISTING) == INVALID, 5);
+        check("writable", SetFileAttributesA(c"save.dat".as_ptr(), 0x80) == 1);
+        check("is writable", GetFileAttributesA(c"save.dat".as_ptr()) == 0x20);
+        check_error("attributes of no file", SetFileAttributesA(c"none.dat".as_ptr(), 0) == 0, 2);
         check("delete", DeleteFileA(c"save.dat".as_ptr()) != 0);
         check_error("delete again", DeleteFileA(c"save.dat".as_ptr()) == 0, 2);
         check_error("delete a folder", DeleteFileA(c"data".as_ptr()) == 0, 5);

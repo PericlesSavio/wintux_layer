@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use crate::api;
 use crate::call::call_game;
+use crate::exception;
 use crate::guest::Address;
-use crate::linux::{Access, FaultStack};
+use crate::linux::{self, Access, FaultStack};
 use crate::memory::{self, Memory};
 use crate::modules::{self, Reason};
 use crate::report;
@@ -30,7 +31,20 @@ pub struct Thread {
     pub id: u32,
     pub ended: Signal,
     code: AtomicU32,
+    /// Its number for Linux, zero until it starts.
+    number: AtomicU32,
+    /// How many times `SuspendThread` was called more than `ResumeThread`.
+    suspended: AtomicU32,
+    /// Where it is: `RUNNING`, `WAITING` or `STOPPED`.
+    place: AtomicU32,
 }
+
+/// In the game, or in our code but not waiting.
+const RUNNING: u32 = 0;
+/// Waiting for something in our code. It stops, if it was suspended, before going back to the game.
+const WAITING: u32 = 1;
+/// Suspended, and not running.
+const STOPPED: u32 = 2;
 
 impl Thread {
     /// The code that `GetExitCodeThread` gives while the thread runs.
@@ -40,7 +54,14 @@ impl Thread {
         /// Windows uses multiples of four, and zero is never a thread.
         static NEXT_ID: AtomicU32 = AtomicU32::new(0x100);
         let id = NEXT_ID.fetch_add(4, Ordering::Relaxed);
-        Self { id, ended: Signal::new(false, true), code: AtomicU32::new(Self::STILL_ACTIVE) }
+        Self {
+            id,
+            ended: Signal::new(false, true),
+            code: AtomicU32::new(Self::STILL_ACTIVE),
+            number: AtomicU32::new(0),
+            suspended: AtomicU32::new(0),
+            place: AtomicU32::new(RUNNING),
+        }
     }
 
     pub fn code(&self) -> u32 {
@@ -117,7 +138,7 @@ pub fn spawn<E: From<io::Error>>(start: Start, announce: impl FnOnce(u32) -> Res
 pub fn spawn_ours(function: extern "stdcall" fn(&Start)) -> io::Result<()> {
     let start = Start { function: 0, argument: 0, stack_size: MIN_STACK };
     std::thread::Builder::new().stack_size(HOST_STACK).spawn(move || {
-        if let Err(error) = run(&Thread::new(), &start, function) {
+        if let Err(error) = run(&Arc::new(Thread::new()), &start, function) {
             report::fail(&format!("a thread for the program could not start: {error}"));
             report::end(1);
         }
@@ -132,10 +153,25 @@ pub fn use_whole_precision() {
     unsafe { asm!("fninit") }
 }
 
+/// Calculates with the FPU as our threads have it, in a thread of the game: the state that the game chose is kept
+/// aside, and comes back after. Games choose less precision, with which the mathematics of Rust is wrong.
+pub fn with_whole_precision<T>(calculate: impl FnOnce() -> T) -> T {
+    /// The whole state of the FPU, as `fnsave` writes it.
+    #[repr(C, align(4))]
+    struct Kept([u8; 108]);
+    let mut kept = Kept([0; 108]);
+    // SAFETY: `fnsave` writes 108 bytes into `kept`, and leaves the FPU as `fninit` does.
+    unsafe { asm!("fnsave [{}]", in(reg) kept.0.as_mut_ptr(), options(nostack)) }
+    let result = calculate();
+    // SAFETY: `kept` has the state that `fnsave` wrote; the calculation left nothing that we need in the FPU.
+    unsafe { asm!("frstor [{}]", in(reg) kept.0.as_ptr(), options(nostack)) }
+    result
+}
+
 /// Runs the first thread. Returns only if it cannot start.
 pub fn run_first(start: Start) -> Result<std::convert::Infallible, String> {
     state::get().threads().count += 1;
-    run(&Thread::new(), &start, begin_first).map_err(|error| error.to_string())?;
+    run(&Arc::new(Thread::new()), &start, begin_first).map_err(|error| error.to_string())?;
     // Another thread is still running: the last one ends the process.
     loop {
         std::thread::park();
@@ -154,8 +190,19 @@ extern "stdcall" fn begin_first(start: &Start) {
     exit(call_game(start.function, [start.argument]))
 }
 
+std::thread_local! {
+    static CURRENT: std::cell::RefCell<Option<Arc<Thread>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The thread that calls, when it runs the game.
+pub fn current() -> Option<Arc<Thread>> {
+    CURRENT.with_borrow(Clone::clone)
+}
+
 /// Runs the game in this thread, from the given function until `exit`.
-fn run(thread: &Thread, start: &Start, function: extern "stdcall" fn(&Start)) -> io::Result<()> {
+fn run(thread: &Arc<Thread>, start: &Start, function: extern "stdcall" fn(&Start)) -> io::Result<()> {
+    CURRENT.set(Some(Arc::clone(thread)));
+    thread.number.store(linux::thread_number(), Ordering::SeqCst);
     let stack_size = start.stack_size.clamp(MIN_STACK, MAX_STACK).next_multiple_of(PAGE);
     let fault_stack = FaultStack::install()?;
     // From low to high: a page that is never accessible, the stack and the structure of the thread.
@@ -166,6 +213,8 @@ fn run(thread: &Thread, start: &Start, function: extern "stdcall" fn(&Start)) ->
     };
     let teb = Address(stack.end);
     teb::install(teb, stack.clone(), thread.id)?;
+    // The structure lives in `CURRENT` until the thread ends.
+    teb::set(teb::THREAD, u32::try_from(Arc::as_ptr(thread).addr()).unwrap_or(0));
     state::get().threads().tebs.push(teb);
 
     // SAFETY: the stack was just reserved, `fs` points to the structure where the assembly keeps ours, and `start`
@@ -189,6 +238,83 @@ fn reserve(memory: &mut Memory, stack_size: u32) -> Result<(u32, std::ops::Range
     let bottom = region.base + PAGE;
     memory.commit(bottom, stack_size + teb::SIZE, Access::Write)?;
     Ok((region.base, bottom..bottom + stack_size))
+}
+
+// Suspended threads. Linux cannot stop a thread from outside, so a signal asks it to stop itself, when it is in the
+// code of the game. In our code it may have locks taken: there it stops only when it waits, before going back to the
+// game, as a thread of Windows does when it is in Windows.
+
+/// Starts to receive the signal that stops the current thread.
+pub fn install_suspension() -> io::Result<()> {
+    // SAFETY: `on_suspend_signal` only uses atomic numbers and Linux.
+    unsafe { linux::handle_signal(linux::SUSPEND_SIGNAL, on_suspend_signal) }
+}
+
+extern "C" fn on_suspend_signal(_signal: i32, _information: *const std::ffi::c_void, context: *mut std::ffi::c_void) {
+    if !exception::is_in_game(context) {
+        return;
+    }
+    let address = teb::get(teb::THREAD);
+    if address == 0 {
+        return;
+    }
+    // SAFETY: the thread put there its own structure, which lives until it ends, and the signal came to this thread.
+    let thread = unsafe { &*std::ptr::with_exposed_provenance::<Thread>(address as usize) };
+    stop_while_suspended(thread);
+}
+
+/// Stops until no one asks the thread to be suspended.
+fn stop_while_suspended(thread: &Thread) {
+    loop {
+        let count = thread.suspended.load(Ordering::SeqCst);
+        if count == 0 {
+            thread.place.store(RUNNING, Ordering::SeqCst);
+            return;
+        }
+        thread.place.store(STOPPED, Ordering::SeqCst);
+        linux::wait_while_equal(&thread.suspended, count);
+    }
+}
+
+/// Waits for something in our code, where a suspended thread is as good as stopped. Called without any lock.
+pub fn waiting<T>(action: impl FnOnce() -> T) -> T {
+    let Some(thread) = current() else { return action() };
+    thread.place.store(WAITING, Ordering::SeqCst);
+    let result = action();
+    thread.place.store(RUNNING, Ordering::SeqCst);
+    stop_while_suspended(&thread);
+    result
+}
+
+/// Suspends a thread, and returns when it is stopped or waiting. Returns how many times it was suspended before.
+pub fn suspend(thread: &Thread) -> u32 {
+    let before = thread.suspended.fetch_add(1, Ordering::SeqCst);
+    if before != 0 {
+        return before;
+    }
+    if teb::get(teb::THREAD_ID) == thread.id {
+        stop_while_suspended(thread);
+        return before;
+    }
+    while thread.place.load(Ordering::SeqCst) == RUNNING && !thread.ended.wait(Some(Duration::ZERO)) {
+        let number = thread.number.load(Ordering::SeqCst);
+        // One that did not start yet stops at its first instruction.
+        if number != 0 {
+            let _ = linux::send_signal(number, linux::SUSPEND_SIGNAL);
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    before
+}
+
+/// Returns how many times the thread was suspended before; it runs again at zero.
+pub fn resume(thread: &Thread) -> u32 {
+    let before = thread.suspended.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| count.checked_sub(1));
+    let before = before.unwrap_or(0);
+    if before == 1 {
+        linux::wake_one(&thread.suspended);
+    }
+    before
 }
 
 /// The threads that another one asked to end, with their codes. A thread of Linux cannot be stopped from outside

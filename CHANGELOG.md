@@ -1,5 +1,104 @@
 # Changelog
 
+## 0.2.0 - 2026-12-22
+
+- The volume is changed with `PageUp` and `PageDown` and muted with `Delete`, instead of `Ctrl+Alt+Up`, `Ctrl+Alt+Down`
+  and `Ctrl+Alt+M`: the game sees Ctrl before the key that makes it a shortcut, and many games use Ctrl.
+- The keys of the shortcuts can be changed in their own menu, Shortcuts, even to a key alone: it lists them, and the next keys
+  pressed after one is clicked become its own. They are saved for all the games in `~/.config/wintux/shortcuts.conf`.
+- The window shows the volume over the game for a moment when it changes, also in the full screen, instead of in its
+  title.
+- The Game menu lists the games played last, up to 8, by their folders, and opens them with their saved disc. The list
+  is in `~/.local/state/wintux/recent`.
+- `Open...` starts in the folder with the games, the one above the folder of the last game, and choosing a disc starts
+  in the folder of the disc of the game, so that they are not looked for each time.
+- The Screen menu and `F12` save a picture of the game, with its cursor, in `wintux` in the folder of pictures
+  of the desktop (`~/Pictures/wintux`).
+- When a game stops because of an error, the box that tells of it can open the folder of its report or copy its path,
+  with `wl-copy`, `xclip` or `xsel`.
+- The Screen menu can hide the pointer of the mouse over the game (`hide-pointer` in `games.conf`).
+- What was chosen in the window, the full screen, the volume and the pointer, is saved when the game ends, without
+  `Save options`.
+- Closing the window asks the game to close, as Windows does, so that it can save what it keeps: Age of Empires wrote
+  its players only then. Closing it again ends the game at once, for games that do not close.
+- The registry of each game is kept between its sessions, beside its program in `wintux.reg`, in the format of the
+  `.reg` files of Windows. Age of Empires no longer forgets its players and its options.
+- The music tracks of a disc given by its `.cue` are played, through the commands of `mciSendCommandA` that games use:
+  open the drive, times in tracks, play from one place to another, tell the window at the end, pause, stop, close.
+  BHunter plays its music, and no longer says that its CD has a problem.
+- In a window, a game that puts the mouse back in the same place again and again, to read how far it goes, no longer
+  holds the pointer: it reaches the menu, and the game still sees how far it went. In the full screen, nothing changes.
+- Age of Empires starts a match of a campaign. New pieces: files seen in memory, the size and kind of memory
+  (`VirtualQuery`), text, lines, fonts and palettes of GDI drawn on the surfaces of DirectDraw, text in rectangles (`DrawText`), the display modes and the abilities of DirectDraw and DirectSound,
+  comparing texts, temporary files in `C:\WINDOWS\TEMP`, the files and memory of Windows 3.1 (`OpenFile`, `_lread`,
+  `GlobalAlloc`), `.wav` files read with `mmio`, the keyboard at any moment, and more of the system. Its minimap is
+  drawn: a block of `GlobalAlloc` made moveable can grow in another place later.
+- Music of MIDI files is played, through the sequencer of `mciSendCommandA`, by a synthesizer of WinTux with the
+  instruments of a SoundFont bank of the system (FluidR3 GM) or of the user. Age of Empires plays its music.
+- TrueType fonts, such as Arial, are drawn with Liberation Sans, which has the same sizes, read and drawn by WinTux
+  itself, without shades, as Windows 98 draws text in games. Fonts with letters of one width keep Spleen.
+- Boxes to write in (the class `edit`) take the keyboard when they have the focus, and draw their text and caret over
+  the game, as in Windows: the name of a player can be written.
+- A disc that is a folder takes the name that its game expects, for the games that WinTux knows by the name of the
+  product in their program. Age of Empires plays alone only with its disc named `AOE`.
+- Fonts asked with a negative height are as tall as in Windows, so that their letters are no longer cut.
+- When a game does not find a file by its long name, and its folder has a short name of the disc in its place, such as
+  `SUMERI_1.AI` for `Sumeria Catapults.ai`, WinTux tells that the folder was copied from the disc without the installer,
+  which gives the files their long names. Age of Empires copied so stops for good while it starts a game.
+- First pieces asked by the installer of Age of Empires (`AOESETUP.EXE`): the language of the user from the one of
+  Linux (`GetUserDefaultLCID`, `GetSystemDefaultLangID`, the short name of a language with `GetLocaleInfoA`), copying
+  and comparing texts (`lstrcpynA`, `lstrcmpA`, `lstrcmpiA`, `CharNextA`, `CharPrevA`), the memory "local" to a program
+  (`LocalAlloc` and the others), the handle of the current thread and the number of joysticks. The installer still stops
+  when it starts to draw its window.
+- Checking whether memory can be read, written or run (`IsBadReadPtr`, `IsBadWritePtr`, `IsBadCodePtr`), asked by the
+  expansion of Age of Empires, *The Rise of Rome*.
+- For Take No Prisoners:
+  - sheets `.cue` that write the numbers of the indexes with one digit (`INDEX 1`);
+  - the flag of alignment checks, which a game may leave on: Windows never checks the alignment, and Linux stopped
+    WinTux Layer at the first word out of place;
+  - `GetFileInformationByHandle`, and the clock of high precision (`QueryPerformanceCounter`,
+    `QueryPerformanceFrequency`), with the frequency of Windows 9x;
+  - the keyboard of DirectInput read as a list of the keys that went down and up (`SetProperty`, `GetDeviceData`);
+  - the music of the disc: the format of times with a wait, and whether the drive is ready and how many tracks the
+    disc has (`MCI_STATUS`); `auxSetVolume` says that there is no such device;
+  - `DirectPlayEnumerateA`, which lists no way to play over a network;
+  - AVI videos (`avifil32.dll`), decompressed by `msvfw32.dll`: uncompressed, run-length (RLE8) and Microsoft
+    Video 1 frames of 8 bits;
+  - the volume of the primary buffer of DirectSound, which changes all its sounds together;
+  - the music of the disc: whether it plays, where it is and the length of each track (`MCI_STATUS`), and going to a
+    place without playing (`MCI_SEEK`);
+  - MIDI streams (`midiStream*`, `midiOut*`): a song sent in parts and played with the instruments of the
+    sequencer, with the game told of each part when it was played.
+- For Revenant, in its version of GOG:
+  - DirectDraw 4 and the first pieces of Direct3D 3 that a game that draws its 3D by itself asks for: devices,
+    viewports, materials, lights, the states of light, render and texture stages, matrices, scenes and textures of
+    16 bits with 4 bits of alpha (ARGB4444), loaded from a surface. Direct3D still draws nothing;
+  - threads: `DuplicateHandle`, `PulseEvent`, `CreateThread` with flags other than suspended, and `SuspendThread` and
+    `ResumeThread`, which stop a thread in the code of the game, or when it leaves Windows if it waits there. The sound
+    of Miles stops the main thread of the game each time it plays;
+  - `DirectSoundEnumerateA`, without which Miles plays nothing, and `SetPriorityClass`;
+  - `waveOut`: blocks of sound played one after the other, with an event told of each one that ends;
+  - `msvcr120.dll`, the C library of Visual C++ 2013, which Windows does not bring: what the DLLs that decode Ogg
+    Vorbis use. The `_inmm.dll` of GOG is no longer replaced by our `winmm`: it plays the music of the disc from its
+    files;
+  - the `.ini` files of games (`GetPrivateProfileStringA`, `GetPrivateProfileIntA`, `WritePrivateProfileStringA`,
+    `GetProfileStringA`), text with space between its letters (`SetTextCharacterExtra`), and more of the system;
+  - its videos are in `Disk2`, but its file still points to `Resources\FMV`: WinTux gives the folder where they are,
+    only when the other one is missing;
+  - what its screen to save writes with GDI: the origin of the drawings of a context (`SetViewportOrgEx`), texts
+    aligned from the current position (`SetTextAlign`), and how many letters fit in a space
+    (`GetTextExtentExPointA`).
+- For Railroad Tycoon II:
+  - the music of the disc with commands written as text (`mciSendStringA`): open, set, play, stop, close and
+    status, with the answer written as text;
+  - the menus of the program (`LoadMenuA`, `CheckMenuItem`, `EnableMenuItem`, `SetMenu`, `DrawMenuBar`): they are
+    kept, with which entries are checked or grayed, but not shown. Accelerators are also found by name;
+  - the cursors that a game makes from a bitmap (`CreateBitmapIndirect`, `CreateIconIndirect`): WinTux draws them
+    over the picture, and in captures. A window whose class has no cursor keeps the one that the game chose;
+  - `ToAscii`, `AdjustWindowRect(Ex)`, `OffsetRect`, `ScreenToClient`, `IsWindow`, `IsWindowVisible`, `GetParent`,
+    `IsChild`, `MessageBeep`, `GdiSetBatchLimit`, `SetEndOfFile` and `FlushFileBuffers`;
+  - a mixer that does not exist (`mixerOpen` and the others answer that there is no such device).
+
 ## 0.1.0 - 2026-12-21
 
 - Workspace with the executable and the logic crate, pinned Rust version, lints and `make check`.

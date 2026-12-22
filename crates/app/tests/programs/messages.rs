@@ -81,6 +81,15 @@ extern "stdcall" fn posts(window: u32) -> u32 {
     }
 }
 
+#[link(name = "user32", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "stdcall" {
+    fn FindWindowA(class: *const i8, title: *const i8) -> u32;
+    fn GetSysColor(index: u32) -> u32;
+    fn InvalidateRect(window: u32, rect: *const [i32; 4], erase: i32) -> i32;
+    fn SetClassLongA(window: u32, index: i32, value: u32) -> u32;
+    fn ValidateRect(window: u32, rect: *const [i32; 4]) -> i32;
+}
+
 fn class(name: &core::ffi::CStr, procedure: extern "stdcall" fn(u32, u32, u32, u32) -> u32) -> [u32; 10] {
     [0, procedure as *const () as u32, 0, 8, 0, 0, 0, 0, 0, name.as_ptr() as u32]
 }
@@ -112,6 +121,18 @@ extern "C" fn start() -> ! {
         came("painted", b"p");
         check("paint once", UpdateWindow(window) != 0);
         came("not again", b"");
+        check("invalid", InvalidateRect(window, null(), 1) != 0 && UpdateWindow(window) != 0);
+        came("painted again", b"p");
+        check("valid", InvalidateRect(window, &[1, 2, 3, 4], 0) != 0 && ValidateRect(window, null()) != 0);
+        check("no window", InvalidateRect(0x1234, null(), 0) == 0 && GetLastError() == 1400);
+        UpdateWindow(window);
+        came("valid again", b"");
+        check("cursor", SetClassLongA(window, -12, 0x55) == 0 && SetClassLongA(window, -12, 0x66) == 0x55);
+        check(
+            "found",
+            FindWindowA(c"gAmE".as_ptr(), null()) == window && FindWindowA(c"MS_WINHELP".as_ptr(), null()) == 0,
+        );
+        check("colors", GetSysColor(5) == 0xFF_FFFF && GetSysColor(15) == 0xC0_C0C0 && GetSysColor(99) == 0);
         check("answer", SendMessageA(window, 0x400, 30, 12) == 42);
         came("sent", b"!");
 

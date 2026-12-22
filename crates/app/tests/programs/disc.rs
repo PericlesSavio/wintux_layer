@@ -112,6 +112,7 @@ extern "C" fn start() -> ! {
         check_error("folder", CreateDirectoryA(c"D:\\new".as_ptr(), 0) == 0, PROTECTED);
         check_error("delete", DeleteFileA(c"D:\\data\\install.exe".as_ptr()) == 0, PROTECTED);
         check("read-only", GetFileAttributesA(c"D:\\data\\install.exe".as_ptr()) & 1 == 1);
+        check_error("stays read-only", SetFileAttributesA(c"D:\\data\\install.exe".as_ptr(), 0) == 0, PROTECTED);
 
         check("go there", SetCurrentDirectoryA(c"D:\\data".as_ptr()) == 1 && GetDriveTypeA(null()) == 5);
         check("from there", GetFileAttributesA(c"install.exe".as_ptr()) != INVALID);

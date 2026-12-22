@@ -74,6 +74,11 @@ impl Memory {
         unsafe { linux::unmap(region.base, region.size) }.map_err(|error| describe(&error))
     }
 
+    /// The region of `VirtualAlloc` that holds an address.
+    pub fn region_of(&self, address: u32) -> Option<Region> {
+        self.regions.containing(address, 1)
+    }
+
     fn reserved_pages(&self, address: u32, size: u32) -> Result<Region, Error> {
         let pages = pages(address, size).ok_or(Error::InvalidAddress)?;
         self.regions.containing(pages.base, pages.size).ok_or(Error::InvalidAddress)?;

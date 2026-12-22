@@ -5,7 +5,7 @@ use wintux_core::text;
 
 use super::send;
 use crate::api::error::{Error, FALSE, TRUE, value_or};
-use crate::api::kernel32::{find_resource, resource_data};
+use crate::api::kernel32::{find_resource, read_name, resource_data};
 use crate::api::{Export, export};
 use crate::guest::{Address, BadAddress};
 use crate::messages::{WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN};
@@ -50,12 +50,14 @@ extern "stdcall" fn load_string(module: u32, number: u32, to: Address, size: i32
 }
 
 /// The table is known by its address.
-extern "stdcall" fn load_accelerators(module: u32, name: u32) -> u32 {
-    if u16::try_from(name).is_err() {
-        state::get().report.add_not_found("shortcuts known by a text".to_owned());
-        return value_or(0, Err(Error::RESOURCE_NAME_NOT_FOUND));
-    }
-    value_or(0, find(module, resources::ACCELERATOR, name).map(|(place, _)| place.0))
+extern "stdcall" fn load_accelerators(module: u32, name: Address) -> u32 {
+    value_or(0, find_named(module, resources::ACCELERATOR, name).map(|(place, _)| place.0))
+}
+
+/// A resource known by a number or by a text.
+pub(super) fn find_named(module: u32, kind: u32, name: Address) -> Result<(Address, u32), Error> {
+    let name = read_name(name)?;
+    find_resource(module, &Name::Number(kind), &name).and_then(|found| resource_data(module, found))
 }
 
 /// The table is part of the program, which keeps it.

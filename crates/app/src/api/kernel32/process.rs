@@ -22,7 +22,9 @@ pub fn exports() -> Vec<Export> {
         export("GetCommandLineA", 0, get_command_line as extern "stdcall" fn() -> _),
         export("GetCurrentDirectoryA", 8, get_current_directory as extern "stdcall" fn(_, _) -> _),
         export("GetWindowsDirectoryA", 8, get_windows_directory as extern "stdcall" fn(_, _) -> _),
+        export("GetSystemDirectoryA", 8, get_system_directory as extern "stdcall" fn(_, _) -> _),
         export("GetCurrentProcess", 0, get_current_process as extern "stdcall" fn() -> _),
+        export("SetPriorityClass", 8, set_priority_class as extern "stdcall" fn(_, _) -> _),
         export("TerminateProcess", 8, terminate_process as extern "stdcall" fn(_, _) -> _),
         export("GetCurrentProcessId", 0, get_current_process_id as extern "stdcall" fn() -> _),
         export("GetLastError", 0, get_last_error as extern "stdcall" fn() -> _),
@@ -39,10 +41,15 @@ extern "stdcall" fn exit_process(code: u32) -> u32 {
 }
 
 /// The number that always means the program itself.
-const THIS_PROCESS: u32 = u32::MAX;
+pub const THIS_PROCESS: u32 = u32::MAX;
 
 extern "stdcall" fn get_current_process() -> u32 {
     THIS_PROCESS
+}
+
+/// Linux decides how long each process runs.
+extern "stdcall" fn set_priority_class(process: u32, _class: u32) -> i32 {
+    success(if process == THIS_PROCESS { Ok(()) } else { Err(Error::INVALID_HANDLE) })
 }
 
 /// Only the program itself can be ended: it runs alone.
@@ -108,12 +115,21 @@ extern "stdcall" fn get_current_directory(size: u32, buffer: Address) -> u32 {
 
 /// The same as in the environment, `windir`.
 extern "stdcall" fn get_windows_directory(buffer: Address, size: u32) -> u32 {
-    const WINDOWS: &[u8] = b"C:\\WINDOWS\0";
-    let needed = length(WINDOWS);
+    give_folder(b"C:\\WINDOWS\0", buffer, size)
+}
+
+/// The folder of the libraries of Windows 95, which we have inside ourselves.
+extern "stdcall" fn get_system_directory(buffer: Address, size: u32) -> u32 {
+    give_folder(b"C:\\WINDOWS\\SYSTEM\0", buffer, size)
+}
+
+/// Writes a folder, or returns the room that it needs, with its end.
+fn give_folder(folder: &[u8], buffer: Address, size: u32) -> u32 {
+    let needed = length(folder);
     if size < needed {
         return needed;
     }
-    value_or(0, buffer.write(WINDOWS).map(|()| needed - 1).map_err(Error::from))
+    value_or(0, buffer.write(folder).map(|()| needed - 1).map_err(Error::from))
 }
 
 extern "stdcall" fn set_current_directory(path: Address) -> i32 {

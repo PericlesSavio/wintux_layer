@@ -116,12 +116,22 @@ fn files_behave_as_in_windows() {
     let folder = empty_folder("run_files");
     let game = folder.join("game");
     std::fs::create_dir_all(game.join("Data")).unwrap();
+    std::fs::create_dir_all(game.join("Ai")).unwrap();
     std::fs::write(game.join("Data/Map.dat"), "0123456789").unwrap();
     std::fs::write(game.join("Data/B.DAT"), "").unwrap();
     std::fs::write(game.join("Data/a.txt"), "").unwrap();
+    // As on the disc of Age of Empires, where the installer names them "Sumeria Catapults.ai" and "Sumeria Scouts.ai".
+    std::fs::write(game.join("Ai/ARCHER_1.AI"), "").unwrap();
+    std::fs::write(game.join("Ai/SUMERI_2.AI"), "").unwrap();
+    std::fs::write(game.join("Ai/SUMERI_1.AI"), "").unwrap();
     // The program must not reach it with "..".
     std::fs::write(folder.join("outside.txt"), "secret").unwrap();
-    assert_ends(&wintux([compile_exe("files", &game)]), 0, "ok");
+    let output = wintux([compile_exe("files", &game)]);
+    assert_ends(&output, 0, "ok");
+    let error = String::from_utf8_lossy(&output.stderr);
+    let told = "the game asks for 'C:\\Ai\\Sumeria Catapults.ai', and its folder has 'SUMERI_1.AI' instead";
+    assert_eq!(error.matches(told).count(), 1, "{error}");
+    assert_eq!(error.matches("wintux:").count(), 1, "{error}");
     assert_eq!(std::fs::read(game.join("Saves/Kept.sav")).unwrap(), b"kept");
     assert_eq!(std::fs::read(game.join("Data/Map.dat")).unwrap(), b"0123456789");
     assert!(!game.join("Save.dat").exists());
@@ -131,6 +141,19 @@ fn files_behave_as_in_windows() {
 fn memory_is_given_as_in_windows() {
     let folder = empty_folder("run_memory");
     assert_ends(&wintux([compile_exe("memory", &folder)]), 0, "ok");
+}
+
+#[test]
+fn files_are_seen_in_memory() {
+    let folder = empty_folder("run_maps_files");
+    assert_ends(&wintux([compile_exe("maps_files", &folder)]), 0, "ok");
+}
+
+#[test]
+fn old_ways_of_windows_still_work() {
+    let folder = empty_folder("run_old_ways");
+    assert_ends(&wintux([compile_exe("old_ways", &folder)]), 0, "ok");
+    assert!(folder.join("WINDOWS").join("TEMP").is_dir());
 }
 
 #[test]
@@ -233,9 +256,9 @@ fn report_explains_what_happened() {
     let report = String::from_utf8_lossy(&output.stderr);
     assert_ends(&output, 1, "");
     for line in [
-        "\nEnd: the program called user32.dll: MessageBeep, which is not implemented (from 0x00401",
+        "\nEnd: the program called user32.dll: LockWorkStation, which is not implemented (from 0x00401",
         "\n  0x00400000 C:\\looks_for.exe\n",
-        "\n  user32.dll: MessageBeep\n",
+        "\n  user32.dll: LockWorkStation\n",
         "\n  C:\\WINDOWS\\SYSTEM\\kernel32.dll: Nothing\n",
         "\n  absent.dll: not found\n",
         "\nLast calls to Windows, of 5:\n",

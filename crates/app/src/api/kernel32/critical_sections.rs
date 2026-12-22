@@ -7,7 +7,7 @@ use crate::api::{Export, export};
 use crate::guest::{Address, BadAddress};
 use crate::linux;
 use crate::report;
-use crate::teb;
+use crate::{teb, thread};
 
 pub fn exports() -> Vec<Export> {
     vec![
@@ -63,9 +63,12 @@ fn try_enter(section: Address) -> Result<(), BadAddress> {
     }
     section.after(LOCK)?.with_shared(|lock| {
         if lock.compare_exchange(FREE, TAKEN, Ordering::Acquire, Ordering::Relaxed).is_err() {
-            while lock.swap(WANTED, Ordering::Acquire) != FREE {
-                linux::wait_while_equal(lock, WANTED);
-            }
+            // A thread that waits here may be suspended by the one that has the section.
+            thread::waiting(|| {
+                while lock.swap(WANTED, Ordering::Acquire) != FREE {
+                    linux::wait_while_equal(lock, WANTED);
+                }
+            });
         }
     })?;
     section.after(OWNER)?.with_shared(|owner| owner.store(current, Ordering::Relaxed))?;

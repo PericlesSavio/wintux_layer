@@ -2,33 +2,52 @@
 
 #![forbid(unsafe_code)]
 
+pub mod avi;
 pub mod bytes;
 pub mod command_line;
 pub mod cue;
+pub mod cursor;
 pub mod dialog;
+pub mod edit;
 pub mod exception;
+pub mod font;
 pub mod format;
+pub mod gdi;
 pub mod heap;
+pub mod ini;
 pub mod input;
 pub mod iso;
 #[cfg(test)]
 mod iso_writer;
+pub mod keys;
+pub mod known;
+pub mod matrix;
 pub mod menu;
+pub mod midi;
+pub mod midi_stream;
 pub mod order;
 pub mod path;
 pub mod pattern;
 pub mod pe;
 pub mod pixels;
 pub mod png;
+pub mod pointer;
 pub mod pulse;
 #[cfg(test)]
 mod random;
+pub mod recent;
 pub mod regions;
 pub mod registry;
 pub mod resources;
+pub mod riff;
 pub mod settings;
 pub mod sound;
+pub mod soundfont;
+pub mod synth;
 pub mod text;
+pub mod text_box;
+pub mod truetype;
+pub mod video;
 pub mod view;
 pub mod wayland;
 pub mod x11;

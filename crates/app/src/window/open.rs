@@ -14,12 +14,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use wintux_core::menu::Texts;
-use wintux_core::pe;
+use wintux_core::{pe, recent};
 
 use super::Window;
 use super::menu::language;
 use crate::folder::Disc;
-use crate::{run, state};
+use crate::{report, run, state};
 
 #[derive(Clone, Copy)]
 pub(super) enum Wanted {
@@ -111,6 +111,14 @@ impl Window {
         self.refuse(&program.file, &reason, Texts::of(&language()).not_opened)
     }
 
+    /// Becomes another `wintux`, with one of the games played last. Goes on with this one if that is not possible.
+    pub(super) fn open_recent(&mut self, index: usize) -> io::Result<()> {
+        let Some(file) = self.recent.get(index).cloned() else { return Ok(()) };
+        let texts = Texts::of(&language());
+        let reason = change_to(&file, self.disc.as_deref(), texts);
+        self.refuse(&file, &reason, texts.not_opened)
+    }
+
     /// Says what this program is.
     pub(super) fn show_about(&mut self) -> io::Result<()> {
         const NAME: &str = concat!("WinTux Layer ", env!("CARGO_PKG_VERSION"));
@@ -176,7 +184,7 @@ fn ask(wanted: Wanted) -> io::Result<Option<PathBuf>> {
         ),
         Wanted::DiscFolder => (if is_game { texts.choose_folder_again } else { texts.choose_folder }, ""),
     };
-    let folder = program.file.parent().map(Path::to_owned).or_else(env::home_dir).unwrap_or_default();
+    let folder = start_folder(wanted).or_else(env::home_dir).unwrap_or_default();
     let mut kdialog = Command::new("kdialog");
     let mut zenity = Command::new("zenity");
     // With a slash at the end, it is a folder and not a file.
@@ -205,7 +213,8 @@ enum Message {
     Error,
 }
 
-/// Tells the user, who may not see the terminal, why the game stopped. Waits until it is read.
+/// Tells the user, who may not see the terminal, why the game stopped. Waits until it is read. With a report, the
+/// user may open its folder or copy its path, to send it to someone.
 pub fn show_failure(reason: &str, report: Option<&Path>) {
     let texts = Texts::of(&language());
     let mut text = format!(
@@ -217,10 +226,106 @@ pub fn show_failure(reason: &str, report: Option<&Path>) {
         texts.failed,
         state::get().program.file.display()
     );
-    if let Some(report) = report {
-        text.push_str(&format!("\n\n{} {}", texts.report_in, report.display()));
+    let Some(report) = report else {
+        _ = show(Message::Error, &text);
+        return;
+    };
+    text.push_str(&format!("\n\n{} {}", texts.report_in, report.display()));
+    let buttons = [texts.open_report_folder, texts.copy_report_path, texts.close].map(str::to_owned);
+    loop {
+        match ask_buttons("WinTux Layer", &text, &buttons) {
+            Some(0) => {
+                let folder = report.parent().unwrap_or(report);
+                if let Err(error) =
+                    Command::new("xdg-open").arg(folder).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+                {
+                    eprintln!("wintux: the folder was not opened: {error}");
+                }
+            }
+            Some(1) => copy(&report.to_string_lossy()),
+            _ => return,
+        }
     }
-    _ = show(Message::Error, &text);
+}
+
+/// Puts a text where the desktop keeps what is copied, with the program that it has for this.
+fn copy(text: &str) {
+    let is_wayland = env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
+    let programs: &[(&str, &[&str])] =
+        &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])];
+    let programs = programs.iter().filter(|(name, _)| is_wayland || *name != "wl-copy");
+    for (name, arguments) in programs {
+        let child = Command::new(name)
+            .args(*arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else { continue };
+        // The program stays after `wintux` ends, to give the text to whoever asks.
+        if let Some(mut input) = child.stdin.take() {
+            _ = std::io::Write::write_all(&mut input, text.as_bytes());
+        }
+        _ = child.wait();
+        return;
+    }
+    eprintln!("wintux: install wl-clipboard, xclip or xsel to copy the path");
+}
+
+/// Where the user is most likely to find what is asked, so as not to look for it each time: the folder with the
+/// games, above the one of the last game, or the folder of the disc of the game.
+fn start_folder(wanted: Wanted) -> Option<PathBuf> {
+    let program = &state::get().program;
+    let last = || {
+        let text = std::fs::read_to_string(recent_file()?).ok()?;
+        recent::read(&text).into_iter().map(PathBuf::from).next()
+    };
+    let game = if program.is_game() { Some(program.file.clone()) } else { last() };
+    let in_game = game.as_deref().and_then(Path::parent);
+    let found = match wanted {
+        Wanted::Game => in_game.and_then(Path::parent),
+        Wanted::Disc | Wanted::DiscFolder => {
+            let disc = program.asked_disc.as_deref().or(program.disc.as_deref());
+            disc.and_then(Path::parent).or(in_game)
+        }
+    };
+    found.filter(|folder| folder.is_dir()).map(Path::to_owned)
+}
+
+/// The file with the games played last.
+fn recent_file() -> Option<PathBuf> {
+    Some(report::state_folder()?.join("recent"))
+}
+
+/// The games played last that are still there, without the one that runs.
+pub(super) fn recent_games() -> Vec<PathBuf> {
+    let text = recent_file().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+    let current = &state::get().program.file;
+    let games = recent::read(&text).into_iter().map(PathBuf::from);
+    games.filter(|game| game != current && game.is_file()).collect()
+}
+
+/// Puts the game that runs at the top of the ones played last.
+pub(super) fn remember_played() {
+    let (Some(file), Some(game)) = (recent_file(), state::get().program.file.to_str()) else { return };
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let result = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, recent::played(&text, game)));
+    if let Err(error) = result {
+        eprintln!("wintux: {}: {error}", file.display());
+    }
+}
+
+/// Tells the user, who may not see the terminal, that the folder of the game was copied from its disc without the
+/// installer. The game goes on, if it can, while the user reads.
+pub fn tell_copied_from_disc(asked: &str, short: &str) {
+    if env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
+    let text = format!("{}\n\n{asked}\n{short}", Texts::of(&language()).copied_from_disc);
+    _ = std::thread::Builder::new().stack_size(0x4_0000).spawn(move || _ = show(Message::Warning, &text));
 }
 
 /// Shows a box of the game with its buttons, and waits for the user to choose one. `None` without a program for this.

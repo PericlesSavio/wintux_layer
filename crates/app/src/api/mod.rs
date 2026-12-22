@@ -4,22 +4,28 @@
 //! Signatures from Microsoft's metadata, as published in the `windows-sys` crate.
 
 pub mod advapi32;
+mod avifil32;
 mod com;
 mod comctl32;
 mod crtdll;
+mod d3d;
 mod ddraw;
 mod dinput;
+mod dplayx;
 mod dsound;
 mod error;
-mod gdi32;
+pub mod gdi32;
+mod imm32;
 mod kernel32;
+mod msvcr120;
+mod msvfw32;
 mod ole32;
 pub mod user32;
-mod version;
+pub mod version;
 mod winmm;
 
 pub use error::Error;
-pub use gdi32::Palettes;
+pub use gdi32::Gdi;
 pub use kernel32::exit;
 
 use std::sync::OnceLock;
@@ -79,6 +85,7 @@ windows_functions!(A B C D E F G H);
 windows_functions!(A B C D E F G H I);
 windows_functions!(A B C D E F G H I J);
 windows_functions!(A B C D E F G H I J K L);
+windows_functions!(A B C D E F G H I J K L M N);
 
 /// Describes a function. `argument_bytes` is the size in Microsoft's declaration, checked against the Rust one.
 fn export<F: WindowsFunction>(name: &'static str, argument_bytes: usize, function: F) -> Export {
@@ -103,10 +110,12 @@ macro_rules! c_functions {
         }
     };
 }
+c_functions!();
 c_functions!(A);
 c_functions!(A B);
 c_functions!(A B C);
 c_functions!(A B C D);
+c_functions!(A B C D E F);
 
 fn export_c<F: CFunction>(name: &'static str, function: F) -> Export {
     let address = u32::try_from(function.address()).expect("a 32-bit program has 32-bit addresses");
@@ -116,29 +125,41 @@ fn export_c<F: CFunction>(name: &'static str, function: F) -> Export {
 /// The functions of a DLL of Windows, by its name in lowercase and with extension.
 fn exports(dll: &str) -> Option<&'static [Export]> {
     static ADVAPI32: OnceLock<Vec<Export>> = OnceLock::new();
+    static AVIFIL32: OnceLock<Vec<Export>> = OnceLock::new();
     static COMCTL32: OnceLock<Vec<Export>> = OnceLock::new();
     static CRTDLL: OnceLock<Vec<Export>> = OnceLock::new();
     static DDRAW: OnceLock<Vec<Export>> = OnceLock::new();
     static DINPUT: OnceLock<Vec<Export>> = OnceLock::new();
+    static DPLAYX: OnceLock<Vec<Export>> = OnceLock::new();
     static DSOUND: OnceLock<Vec<Export>> = OnceLock::new();
     static GDI32: OnceLock<Vec<Export>> = OnceLock::new();
+    static IMM32: OnceLock<Vec<Export>> = OnceLock::new();
     static KERNEL32: OnceLock<Vec<Export>> = OnceLock::new();
+    static MSVFW32: OnceLock<Vec<Export>> = OnceLock::new();
     static OLE32: OnceLock<Vec<Export>> = OnceLock::new();
     static USER32: OnceLock<Vec<Export>> = OnceLock::new();
     static VERSION: OnceLock<Vec<Export>> = OnceLock::new();
     static WINMM: OnceLock<Vec<Export>> = OnceLock::new();
+    static MSVCR120: OnceLock<Vec<Export>> = OnceLock::new();
     match dll {
         "advapi32.dll" => Some(ADVAPI32.get_or_init(advapi32::exports)),
+        "avifil32.dll" => Some(AVIFIL32.get_or_init(avifil32::exports)),
         "comctl32.dll" => Some(COMCTL32.get_or_init(comctl32::exports)),
         "crtdll.dll" => Some(CRTDLL.get_or_init(crtdll::exports)),
         "ddraw.dll" => Some(DDRAW.get_or_init(ddraw::exports)),
         "dinput.dll" => Some(DINPUT.get_or_init(dinput::exports)),
+        "dplayx.dll" => Some(DPLAYX.get_or_init(dplayx::exports)),
         "dsound.dll" => Some(DSOUND.get_or_init(dsound::exports)),
         "gdi32.dll" => Some(GDI32.get_or_init(gdi32::exports)),
+        "imm32.dll" => Some(IMM32.get_or_init(imm32::exports)),
         "kernel32.dll" => Some(KERNEL32.get_or_init(kernel32::exports)),
+        "msvcr120.dll" => Some(MSVCR120.get_or_init(msvcr120::exports)),
+        "msvfw32.dll" => Some(MSVFW32.get_or_init(msvfw32::exports)),
         "ole32.dll" => Some(OLE32.get_or_init(ole32::exports)),
         "user32.dll" => Some(USER32.get_or_init(user32::exports)),
         "version.dll" => Some(VERSION.get_or_init(version::exports)),
+        // GOG puts its own `_inmm.dll` in front of this one, to play the music of the disc from files: it is loaded from
+        // the folder of the game, and plays with `waveOut`.
         "winmm.dll" => Some(WINMM.get_or_init(winmm::exports)),
         _ => None,
     }
@@ -163,6 +184,8 @@ pub fn find(dll: &str, function: &Function) -> Option<&'static Export> {
 fn name_of_ordinal(dll: &str, number: u16) -> Option<&'static str> {
     match (dll, number) {
         ("comctl32.dll", 17) => Some("InitCommonControls"),
+        ("dplayx.dll", 2) => Some("DirectPlayEnumerateA"),
+        ("dplayx.dll", 4) => Some("DirectPlayLobbyCreateA"),
         _ => None,
     }
 }
@@ -180,5 +203,7 @@ mod tests {
         assert!(find("kernel32.dll", &Function::Ordinal(1)).is_none());
         let by_number = find("comctl32.dll", &Function::Ordinal(17)).map(|export| export.name);
         assert_eq!(by_number, Some("InitCommonControls"));
+        let by_number = find("dplayx.dll", &Function::Ordinal(2)).map(|export| export.name);
+        assert_eq!(by_number, Some("DirectPlayEnumerateA"));
     }
 }

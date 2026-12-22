@@ -1,17 +1,14 @@
 //! The menu above the game, when it is in a window: where everything is, and what a click there means. It becomes
 //! pictures, which someone else shows.
 
+use crate::font::{Font, LETTER_HEIGHT, LETTER_WIDTH};
 use crate::input::{Action, VolumeChange};
+use crate::keys::{Keys, Name};
 use crate::pe;
 use crate::pixels::Picture;
 use crate::text;
 
 use std::sync::OnceLock;
-
-/// The letters of Latin-1, from Spleen 8x16: a byte for each row, with the leftmost pixel in its highest bit.
-const FONT: &[[u8; LETTER_HEIGHT as usize]] = include_bytes!("../../../assets/fonts/spleen-8x16.bin").as_chunks().0;
-const LETTER_WIDTH: u32 = 8;
-const LETTER_HEIGHT: u32 = 16;
 
 /// What the menu is made of. Later ones are over the ones before.
 #[derive(Debug, PartialEq, Eq)]
@@ -38,9 +35,8 @@ fn paint(shapes: &[Shape], width: u32, height: u32) -> Picture {
             Shape::Text { x, y, text, color } => {
                 let (text, _) = text::encode_known(text);
                 for (letter, left) in text.iter().zip((*x..).step_by(LETTER_WIDTH as usize)) {
-                    for (bits, row) in FONT[usize::from(*letter)].iter().zip(*y..) {
-                        let is_set = |column: &u32| bits & 0x80 >> column != 0;
-                        (0..LETTER_WIDTH).filter(is_set).for_each(|column| dot(left + column, row, *color));
+                    for (column, row) in Font::default().dots(*letter) {
+                        dot(left + column, y + row, *color);
                     }
                 }
             }
@@ -93,11 +89,25 @@ pub struct Texts {
     louder: &'static str,
     quieter: &'static str,
     mute: &'static str,
-    up: &'static str,
-    down: &'static str,
     screen: &'static str,
     help: &'static str,
     full_screen: &'static str,
+    /// Also in the title, when it is turned on or off.
+    pub hide_pointer: &'static str,
+    capture: &'static str,
+    /// In the title, before the file where the picture was saved.
+    pub captured: &'static str,
+    pub not_captured: &'static str,
+    /// The buttons of the box that tells of an error.
+    pub open_report_folder: &'static str,
+    pub copy_report_path: &'static str,
+    pub close: &'static str,
+    shortcuts: &'static str,
+    click_to_change: &'static str,
+    /// Over the game while it waits for the keys of a shortcut, before its name.
+    pub press_keys: &'static str,
+    pub esc_cancels: &'static str,
+    default_shortcuts: &'static str,
     fixes: &'static str,
     /// Also in the title, when it is turned on or off.
     pub disc_in_registry: &'static str,
@@ -122,6 +132,7 @@ pub struct Texts {
     /// What is shown when the game stops because of an error, and where its report was saved.
     pub failed: &'static str,
     pub report_in: &'static str,
+    pub copied_from_disc: &'static str,
     dos: &'static str,
     win16: &'static str,
     win64: &'static str,
@@ -151,17 +162,27 @@ static ENGLISH: Texts = Texts {
     save: "Save options",
     about: "About",
     quit: "Quit",
-    about_text: "Runs 32-bit Windows games from the 95 to the XP era on Linux.\n\nCopyright (C) 2026 Péricles S.\nLicense: GPL-3.0-or-later. Free software, without any warranty.",
+    about_text: "Runs 32-bit Windows games from the 95 to the XP era on Linux.\n\nPéricles S.\nLicense: GPL-3.0-or-later. Free software, without any warranty.",
     sound: "Sound",
     volume: "Volume",
     louder: "Louder",
     quieter: "Quieter",
     mute: "Mute",
-    up: "Up",
-    down: "Down",
     screen: "Screen",
     help: "Help",
     full_screen: "Full screen",
+    hide_pointer: "Hide the mouse pointer",
+    capture: "Save a picture of the screen",
+    captured: "picture saved in",
+    not_captured: "the picture was not saved",
+    open_report_folder: "Open the folder of the report",
+    copy_report_path: "Copy the path of the report",
+    close: "Close",
+    shortcuts: "Shortcuts",
+    click_to_change: "Click to change the keys",
+    press_keys: "Press the keys for",
+    esc_cancels: "Esc cancels",
+    default_shortcuts: "Restore the shortcuts",
     fixes: "Fixes",
     disc_in_registry: "Disc path in the registry",
     change_disc: "Change disc...",
@@ -178,6 +199,8 @@ static ENGLISH: Texts = Texts {
     no_dialog: "install kdialog or zenity to choose a game",
     failed: "The game stopped because of an error.",
     report_in: "The report was saved in",
+    copied_from_disc: "This folder was copied from the CD without the installer of the game, which gives the files \
+        their long names. The game may stop when it needs one of them. Install the game from its CD.",
     dos: "an MS-DOS program",
     win16: "a 16-bit Windows program",
     win64: "a 64-bit Windows program",
@@ -261,11 +284,21 @@ impl Texts {
             "louder" => &mut self.louder,
             "quieter" => &mut self.quieter,
             "mute" => &mut self.mute,
-            "up" => &mut self.up,
-            "down" => &mut self.down,
             "screen" => &mut self.screen,
             "help" => &mut self.help,
             "full_screen" => &mut self.full_screen,
+            "hide_pointer" => &mut self.hide_pointer,
+            "capture" => &mut self.capture,
+            "captured" => &mut self.captured,
+            "not_captured" => &mut self.not_captured,
+            "open_report_folder" => &mut self.open_report_folder,
+            "copy_report_path" => &mut self.copy_report_path,
+            "close" => &mut self.close,
+            "shortcuts" => &mut self.shortcuts,
+            "click_to_change" => &mut self.click_to_change,
+            "press_keys" => &mut self.press_keys,
+            "esc_cancels" => &mut self.esc_cancels,
+            "default_shortcuts" => &mut self.default_shortcuts,
             "fixes" => &mut self.fixes,
             "disc_in_registry" => &mut self.disc_in_registry,
             "change_disc" => &mut self.change_disc,
@@ -282,6 +315,7 @@ impl Texts {
             "no_dialog" => &mut self.no_dialog,
             "failed" => &mut self.failed,
             "report_in" => &mut self.report_in,
+            "copied_from_disc" => &mut self.copied_from_disc,
             "dos" => &mut self.dos,
             "win16" => &mut self.win16,
             "win64" => &mut self.win64,
@@ -317,6 +351,12 @@ pub struct Menu {
     pub disc: Option<String>,
     /// Whether the fix of the same name is on.
     pub disc_in_registry: bool,
+    /// Whether the pointer of the mouse is hidden over the game.
+    pub hide_pointer: bool,
+    /// The names of the games played last, newest first, without the one that runs.
+    pub recent: Vec<String>,
+    /// The keys of the shortcuts.
+    pub keys: Keys,
     open: Option<usize>,
     hovered: Option<usize>,
 }
@@ -349,13 +389,25 @@ enum Kind {
     Screen,
     /// Options for some games, which others do not need.
     Fixes,
+    /// The keys of the shortcuts, to change them.
+    Shortcuts,
     Help,
 }
 
 impl Menu {
     #[must_use]
     pub fn new(texts: &'static Texts, has_game: bool) -> Self {
-        Self { texts, has_game, disc: None, disc_in_registry: false, open: None, hovered: None }
+        Self {
+            texts,
+            has_game,
+            disc: None,
+            disc_in_registry: false,
+            hide_pointer: false,
+            recent: Vec::new(),
+            keys: Keys::default(),
+            open: None,
+            hovered: None,
+        }
     }
 
     /// The height of the bar and of each item.
@@ -382,7 +434,7 @@ impl Menu {
     /// Without a game, only what does not need one.
     fn kinds(&self) -> &'static [Kind] {
         if self.has_game {
-            &[Kind::Game, Kind::Disc, Kind::Sound, Kind::Screen, Kind::Fixes, Kind::Help]
+            &[Kind::Game, Kind::Disc, Kind::Sound, Kind::Screen, Kind::Fixes, Kind::Shortcuts, Kind::Help]
         } else {
             &[Kind::Game, Kind::Disc, Kind::Help]
         }
@@ -398,6 +450,7 @@ impl Menu {
                 Kind::Sound => self.texts.sound,
                 Kind::Screen => self.texts.screen,
                 Kind::Fixes => self.texts.fixes,
+                Kind::Shortcuts => self.texts.shortcuts,
                 Kind::Help => self.texts.help,
             };
             let place = Place { x, y: 0, width: self.text_width(name) + 2 * SPACE, height: self.height() };
@@ -411,11 +464,16 @@ impl Menu {
         let texts = self.texts;
         let item = |label: &str, shortcut: String, action| Item { label: label.to_owned(), shortcut, action };
         let plain = |label: &str, action| item(label, String::new(), Some(action));
-        let sound =
-            |label: &str, key: &str, change| item(label, format!("Ctrl+Alt+{key}"), Some(Action::Volume(change)));
+        let keys = |name| self.keys.of(name).to_string();
+        let sound = |label: &str, name, change| item(label, keys(name), Some(Action::Volume(change)));
         match self.kinds()[menu] {
             Kind::Game => {
                 let mut items = vec![plain(texts.open, Action::Open)];
+                // Below the one that opens any game, each one that was played last, by its name.
+                let recent = self.recent.iter().enumerate();
+                items.extend(
+                    recent.map(|(index, name)| plain(&format!("  {}", shorten(name)), Action::OpenRecent(index))),
+                );
                 if self.has_game {
                     items.extend([plain(texts.restart, Action::Restart), plain(texts.save, Action::Save)]);
                 }
@@ -433,14 +491,28 @@ impl Menu {
             }
             Kind::Sound => vec![
                 item(&format!("{}: {volume}%", texts.volume), String::new(), None),
-                sound(texts.louder, texts.up, VolumeChange::Louder),
-                sound(texts.quieter, texts.down, VolumeChange::Quieter),
-                sound(texts.mute, "M", VolumeChange::Mute),
+                sound(texts.louder, Name::Louder, VolumeChange::Louder),
+                sound(texts.quieter, Name::Quieter, VolumeChange::Quieter),
+                sound(texts.mute, Name::Mute, VolumeChange::Mute),
             ],
-            Kind::Screen => vec![item(texts.full_screen, "Alt+Enter".to_owned(), Some(Action::FullScreen))],
+            Kind::Screen => {
+                let mark = if self.hide_pointer { "[x]" } else { "[ ]" };
+                vec![
+                    item(texts.full_screen, keys(Name::FullScreen), Some(Action::FullScreen)),
+                    plain(&format!("{mark} {}", texts.hide_pointer), Action::HidePointer),
+                    item(texts.capture, keys(Name::Capture), Some(Action::Capture)),
+                ]
+            }
             Kind::Fixes => {
                 let mark = if self.disc_in_registry { "[x]" } else { "[ ]" };
                 vec![plain(&format!("{mark} {}", texts.disc_in_registry), Action::DiscInRegistry)]
+            }
+            Kind::Shortcuts => {
+                let mut items = vec![item(texts.click_to_change, String::new(), None)];
+                let shortcut = |name| item(&self.shortcut_name(name), keys(name), Some(Action::ChangeShortcut(name)));
+                items.extend(Name::ALL.map(shortcut));
+                items.push(plain(texts.default_shortcuts, Action::DefaultShortcuts));
+                items
             }
             Kind::Help => vec![plain(texts.about, Action::About)],
         }
@@ -455,10 +527,11 @@ impl Menu {
         let widest = |text: fn(&Item) -> &str| items.iter().map(|item| self.text_width(text(item))).max().unwrap_or(0);
         let (label, shortcut) = (widest(|item| &item.label), widest(|item| &item.shortcut));
         let between = if shortcut == 0 { 0 } else { 3 * SPACE };
+        let width = label + between + shortcut + 2 * SPACE;
         Some(Place {
             x: self.names()[open].1.x,
             y: self.height(),
-            width: label + between + shortcut + 2 * SPACE,
+            width,
             height: self.height() * u32::try_from(items.len()).unwrap_or(0),
         })
     }
@@ -517,6 +590,41 @@ impl Menu {
     pub fn draw_popup(&self, volume: u8) -> Option<(Place, Picture)> {
         let place = self.popup()?;
         Some((place, paint(&self.items_of_popup(volume), place.width, place.height)))
+    }
+
+    /// What a shortcut does, as the user reads it.
+    #[must_use]
+    pub fn shortcut_name(&self, name: Name) -> String {
+        let texts = self.texts;
+        match name {
+            Name::Louder => format!("{}: {}", texts.volume, texts.louder),
+            Name::Quieter => format!("{}: {}", texts.volume, texts.quieter),
+            Name::Mute => format!("{}: {}", texts.volume, texts.mute),
+            Name::FullScreen => texts.full_screen.to_owned(),
+            Name::Capture => texts.capture.to_owned(),
+        }
+    }
+
+    /// A box with a line of text, to show over the game.
+    #[must_use]
+    pub fn draw_note(&self, text: &str) -> Picture {
+        let width = self.text_width(text) + 2 * SPACE;
+        paint(&[Self::text(SPACE, 0, text.to_owned(), LETTERS)], width, self.height())
+    }
+
+    /// A box that tells the volume, with a bar as long as it is loud. It is shown over the game for a moment.
+    #[must_use]
+    pub fn draw_volume(&self, percent: u8) -> Picture {
+        const WIDTH: u32 = 200;
+        const BAR: u32 = 6;
+        let height = self.height() + BAR + LINE;
+        let filled = (WIDTH - 2 * SPACE) * u32::from(percent.min(100)) / 100;
+        let shapes = [
+            Self::text(SPACE, 0, format!("{}: {percent}%", self.texts.volume), LETTERS),
+            Shape::Fill { x: SPACE, y: self.height(), width: WIDTH - 2 * SPACE, height: BAR, color: CHOSEN },
+            Shape::Fill { x: SPACE, y: self.height(), width: filled, height: BAR, color: LETTERS },
+        ];
+        paint(&shapes, WIDTH, height)
     }
 
     fn bar(&self, width: u32) -> Vec<Shape> {
@@ -648,8 +756,22 @@ mod tests {
         menu.disc_in_registry = true;
         assert!(fixes(&mut menu));
         assert_eq!(menu.press(180, 24), Click::Do(Action::DiscInRegistry));
-        menu.press(250, 5);
-        assert_eq!(menu.press(250, 24), Click::Do(Action::About));
+        // `Tela`, before 168: the full screen, and the pointer.
+        let pointer = |menu: &mut Menu| {
+            menu.close();
+            menu.press(150, 5);
+            let mark = if menu.hide_pointer { "[x]" } else { "[ ]" };
+            let label = format!("{mark} Esconder o ponteiro do mouse");
+            menu.items_of_popup(0).iter().any(|shape| matches!(shape, Shape::Text { text, .. } if *text == label))
+        };
+        assert!(pointer(&mut menu));
+        menu.hide_pointer = true;
+        assert!(pointer(&mut menu));
+        assert_eq!(menu.press(150, 48), Click::Do(Action::HidePointer));
+        menu.close();
+        // After Fixes and Shortcuts.
+        menu.press(330, 5);
+        assert_eq!(menu.press(330, 24), Click::Do(Action::About));
     }
 
     #[test]
@@ -692,11 +814,21 @@ mod tests {
             "louder",
             "quieter",
             "mute",
-            "up",
-            "down",
             "screen",
             "help",
             "full_screen",
+            "hide_pointer",
+            "capture",
+            "captured",
+            "not_captured",
+            "open_report_folder",
+            "copy_report_path",
+            "close",
+            "shortcuts",
+            "click_to_change",
+            "press_keys",
+            "esc_cancels",
+            "default_shortcuts",
             "fixes",
             "disc_in_registry",
             "change_disc",
@@ -713,6 +845,7 @@ mod tests {
             "no_dialog",
             "failed",
             "report_in",
+            "copied_from_disc",
             "dos",
             "win16",
             "win64",
@@ -763,12 +896,68 @@ mod tests {
     }
 
     #[test]
-    fn screen_has_one_choice() {
+    fn screen_has_three_choices() {
         let mut menu = menu("en");
         menu.press(150, 5);
         assert_eq!(menu.press(150, 24), Click::Do(Action::FullScreen));
         menu.press(150, 5);
-        assert_eq!((menu.press(150, 48), menu.is_open()), (Click::Inside, false));
+        assert_eq!(menu.press(150, 48), Click::Do(Action::HidePointer));
+        menu.press(150, 5);
+        assert_eq!(menu.press(150, 72), Click::Do(Action::Capture));
+        menu.press(150, 5);
+        assert_eq!((menu.press(150, 96), menu.is_open()), (Click::Inside, false));
+    }
+
+    #[test]
+    fn shortcuts_have_their_menu_to_change_them() {
+        let mut menu = menu("en");
+        let shortcuts = menu.names()[5].1;
+        menu.keys.change(Name::Mute, crate::keys::Keys::default().of(Name::Louder));
+        let expected = [
+            (0, Click::Inside),
+            (1, Click::Do(Action::ChangeShortcut(Name::Louder))),
+            (5, Click::Do(Action::ChangeShortcut(Name::Capture))),
+            (6, Click::Do(Action::DefaultShortcuts)),
+        ];
+        for (row, click) in expected {
+            menu.close();
+            menu.press(shortcuts.x, 5);
+            assert_eq!(menu.press(shortcuts.x + 1, 24 * (row + 1) + 1), click, "{row}");
+        }
+        let texts: Vec<String> = menu.items(5, 0).into_iter().map(|item| item.shortcut).collect();
+        assert_eq!(texts[1..4], ["Delete", "PageDown", "PageUp"]);
+    }
+
+    #[test]
+    fn games_played_last_are_under_open() {
+        let mut menu = menu("en");
+        menu.recent = vec!["StarCraft.exe".to_owned(), "Hexplore.exe".to_owned()];
+        for (y, action) in
+            [(24, Action::Open), (48, Action::OpenRecent(0)), (72, Action::OpenRecent(1)), (96, Action::Restart)]
+        {
+            menu.press(5, 5);
+            assert_eq!(menu.press(5, y), Click::Do(action));
+        }
+    }
+
+    #[test]
+    fn volume_is_a_bar_as_long_as_it_is_loud() {
+        let menu = menu("en");
+        let half = menu.draw_volume(50);
+        assert_eq!((half.width, half.height), (200, 34));
+        let row =
+            |picture: &Picture| picture.colors[(24 * picture.width) as usize..(25 * picture.width) as usize].to_vec();
+        let lit = |picture: &Picture| row(picture).iter().filter(|&&color| color == LETTERS).count();
+        assert_eq!(lit(&half), 92);
+        assert_eq!(lit(&menu.draw_volume(100)), 184);
+        assert_eq!(lit(&menu.draw_volume(0)), 0);
+    }
+
+    #[test]
+    fn pictures_are_put_over_others_and_cut() {
+        let mut under = Picture { width: 4, height: 3, colors: vec![0; 12] };
+        under.put(&Picture { width: 2, height: 2, colors: vec![1, 2, 3, 4] }, 3, 2);
+        assert_eq!(under.colors, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
     }
 
     #[test]

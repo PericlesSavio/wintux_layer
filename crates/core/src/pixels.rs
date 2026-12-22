@@ -7,6 +7,9 @@ pub enum Format {
     Indexed,
     /// Two bytes: 5 bits of red, 6 of green and 5 of blue.
     Rgb565,
+    /// Two bytes: 4 bits of how opaque it is, then of red, green and blue. Only for surfaces that games draw from;
+    /// the screen has no such mode.
+    Argb4444,
 }
 
 /// Colors as `0x00RRGGBB`.
@@ -18,6 +21,18 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub colors: Vec<u32>,
+}
+
+impl Picture {
+    /// Puts another picture over this one, with its corner at `x` and `y`. What is outside of this one is cut.
+    pub fn put(&mut self, other: &Self, x: u32, y: u32) {
+        let width = other.width.min(self.width.saturating_sub(x)) as usize;
+        for row in 0..other.height.min(self.height.saturating_sub(y)) {
+            let to = ((y + row) * self.width + x) as usize;
+            let from = (row * other.width) as usize;
+            self.colors[to..to + width].copy_from_slice(&other.colors[from..from + width]);
+        }
+    }
 }
 
 impl Format {
@@ -32,14 +47,14 @@ impl Format {
     pub fn bytes(self) -> u32 {
         match self {
             Self::Indexed => 1,
-            Self::Rgb565 => 2,
+            Self::Rgb565 | Self::Argb4444 => 2,
         }
     }
 
     fn pixel(self, bytes: &[u8]) -> u32 {
         match (self, bytes) {
             (Self::Indexed, &[value]) => value.into(),
-            (Self::Rgb565, &[low, high]) => u16::from_le_bytes([low, high]).into(),
+            (Self::Rgb565 | Self::Argb4444, &[low, high]) => u16::from_le_bytes([low, high]).into(),
             _ => 0,
         }
     }
@@ -78,6 +93,10 @@ impl Format {
                 let wide = |value: u32, bits: u32| value << (8 - bits) | value >> (2 * bits - 8);
                 wide(value >> 11, 5) << 16 | wide(value >> 5 & 0x3F, 6) << 8 | wide(value & 0x1F, 5)
             }
+            // How opaque it is is left out; each part of 4 bits becomes one of 8 by being repeated.
+            (Self::Argb4444, value) => {
+                ((value >> 8 & 0xF) * 0x11_0000) | ((value >> 4 & 0xF) * 0x1100) | ((value & 0xF) * 0x11)
+            }
         })
     }
 }
@@ -94,6 +113,9 @@ mod tests {
         let row: Vec<u8> = [0xFFFFu16, 0xF800, 0x07E0, 0x001F, 0x8410].iter().flat_map(|v| v.to_le_bytes()).collect();
         let colors: Vec<u32> = Format::Rgb565.colors(&row, &palette).collect();
         assert_eq!(colors, [0xFF_FFFF, 0xFF_0000, 0x00_FF00, 0x00_00FF, 0x84_8284]);
+        let row: Vec<u8> = [0xFFFFu16, 0x0F00, 0x80F0, 0x000F, 0x1234].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let colors: Vec<u32> = Format::Argb4444.colors(&row, &palette).collect();
+        assert_eq!(colors, [0xFF_FFFF, 0xFF_0000, 0x00_FF00, 0x00_00FF, 0x22_3344]);
     }
 
     #[test]

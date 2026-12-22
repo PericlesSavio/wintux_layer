@@ -236,6 +236,14 @@ extern "C" fn start() -> ! {
     unsafe {
         unwind_address = RtlUnwind as *const () as usize;
 
+        // The flag of alignment checks, left on as some games do, changes nothing, in the game or in Windows.
+        let bytes = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let read: u32;
+        asm!("pushfd", "or dword ptr [esp], 0x40000", "popfd", "mov {read}, [{at}]", at = in(reg) bytes.as_ptr().add(1),
+            read = out(reg) read);
+        let mut folder = [0u8; 300];
+        let written = GetCurrentDirectoryA(299, folder.as_mut_ptr().add(1));
+        check("alignment is never checked", read == 0x0504_0302 && written > 2 && folder[2] == b':');
         check("read", failing!("read", 2, 0x20, 0, "mov eax, [eax]") == 0xC000_0005);
         check("details of the read", seen(3) == 2 && seen(4) == 0 && seen(5) == 0x20);
         check("write", failing!("write", 2, 0x24, 5, "mov [eax], ecx") == 0xC000_0005);

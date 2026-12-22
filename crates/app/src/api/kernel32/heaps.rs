@@ -1,5 +1,8 @@
 //! Memory in small blocks.
 
+use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use crate::api::error::{Error, success, value_or};
 use crate::api::{Export, export};
 use crate::guest::Address;
@@ -14,6 +17,18 @@ pub fn exports() -> Vec<Export> {
         export("HeapFree", 12, heap_free as extern "stdcall" fn(_, _, _) -> _),
         export("HeapReAlloc", 16, heap_realloc as extern "stdcall" fn(_, _, _, _) -> _),
         export("HeapSize", 12, heap_size as extern "stdcall" fn(_, _, _) -> _),
+        export("GlobalAlloc", 8, global_alloc as extern "stdcall" fn(_, _) -> _),
+        export("GlobalFree", 4, global_free as extern "stdcall" fn(_) -> _),
+        export("GlobalHandle", 4, global_handle as extern "stdcall" fn(_) -> _),
+        export("GlobalLock", 4, global_handle as extern "stdcall" fn(_) -> _),
+        export("GlobalReAlloc", 12, global_realloc as extern "stdcall" fn(_, _, _) -> _),
+        export("GlobalSize", 4, global_size as extern "stdcall" fn(_) -> _),
+        export("GlobalUnlock", 4, global_unlock as extern "stdcall" fn(_) -> _),
+        // In 32 bits, the memory "local" to a program is the same as the "global" one, with the same flags.
+        export("LocalAlloc", 8, global_alloc as extern "stdcall" fn(_, _) -> _),
+        export("LocalFree", 4, global_free as extern "stdcall" fn(_) -> _),
+        export("LocalLock", 4, global_handle as extern "stdcall" fn(_) -> _),
+        export("LocalUnlock", 4, global_unlock as extern "stdcall" fn(_) -> _),
     ]
 }
 
@@ -39,7 +54,7 @@ extern "stdcall" fn heap_alloc(heap: u32, flags: u32, size: u32) -> u32 {
     value_or(0, allocate(heap, flags, size))
 }
 
-fn allocate(heap: u32, flags: u32, size: u32) -> Result<u32, Error> {
+pub fn allocate(heap: u32, flags: u32, size: u32) -> Result<u32, Error> {
     let address = state::get().heaps().allocate(heap, size).ok_or(Error::INVALID_HANDLE)??;
     if flags & HEAP_ZERO_MEMORY != 0 {
         Address(address).clear(size)?;
@@ -48,15 +63,19 @@ fn allocate(heap: u32, flags: u32, size: u32) -> Result<u32, Error> {
 }
 
 extern "stdcall" fn heap_free(heap: u32, _flags: u32, address: u32) -> i32 {
-    // As in C, freeing nothing is not a mistake.
+    success(free(heap, address))
+}
+
+/// As in C, freeing nothing is not a mistake.
+pub fn free(heap: u32, address: u32) -> Result<(), Error> {
     if address == 0 {
-        return success(Ok(()));
+        return Ok(());
     }
     let mut heaps = state::get().heaps();
-    success(match heaps.blocks(heap) {
+    match heaps.blocks(heap) {
         Some(blocks) => blocks.free(address).then_some(()).ok_or(Error::INVALID_PARAMETER),
         None => Err(Error::INVALID_HANDLE),
-    })
+    }
 }
 
 extern "stdcall" fn heap_size(heap: u32, _flags: u32, address: u32) -> u32 {
@@ -72,7 +91,7 @@ extern "stdcall" fn heap_realloc(heap: u32, flags: u32, address: u32, size: u32)
     value_or(0, reallocate(heap, flags, address, size))
 }
 
-fn reallocate(heap: u32, flags: u32, address: u32, size: u32) -> Result<u32, Error> {
+pub fn reallocate(heap: u32, flags: u32, address: u32, size: u32) -> Result<u32, Error> {
     let old_size = size_of_block(heap, address)?;
     let stays = state::get().heaps().blocks(heap).is_some_and(|blocks| blocks.resize(address, size));
     let new_address = if stays {
@@ -91,4 +110,77 @@ fn reallocate(heap: u32, flags: u32, address: u32, size: u32) -> Result<u32, Err
         Address(new_address).after(old_size)?.clear(size - old_size)?;
     }
     Ok(new_address)
+}
+// The memory of Windows 3.1, in the heap of the process. Its handles are the addresses of its blocks, which
+// never move while they are locked, since locking changes nothing.
+const GMEM_MOVEABLE: u32 = 0x02;
+const GMEM_ZEROINIT: u32 = 0x40;
+const GMEM_MODIFY: u32 = 0x80;
+
+/// The blocks made with `GMEM_MOVEABLE`, which may move when their size changes.
+static MOVEABLE: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+
+fn moveable() -> MutexGuard<'static, BTreeSet<u32>> {
+    MOVEABLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn process_heap() -> Result<u32, Error> {
+    Ok(state::get().heaps().process()?)
+}
+
+extern "stdcall" fn global_alloc(flags: u32, size: u32) -> u32 {
+    let zero = if flags & GMEM_ZEROINIT == 0 { 0 } else { HEAP_ZERO_MEMORY };
+    let made = process_heap().and_then(|heap| allocate(heap, zero, size));
+    if let Ok(block) = made
+        && flags & GMEM_MOVEABLE != 0
+    {
+        moveable().insert(block);
+    }
+    value_or(0, made)
+}
+
+/// Returns zero, or the handle when it fails.
+extern "stdcall" fn global_free(handle: u32) -> u32 {
+    let heap = get_process_heap();
+    if heap_free(heap, 0, handle) == 0 {
+        return handle;
+    }
+    moveable().remove(&handle);
+    0
+}
+
+/// The handle of a block, its address, and the address of a handle are all the same.
+extern "stdcall" fn global_handle(handle: u32) -> u32 {
+    value_or(0, process_heap().and_then(|heap| size_of_block(heap, handle)).map(|_| handle))
+}
+
+/// Returns zero when the block is no longer locked, which here is always.
+extern "stdcall" fn global_unlock(handle: u32) -> i32 {
+    let found = process_heap().and_then(|heap| size_of_block(heap, handle));
+    state::set_last_error(found.map_or_else(|error| error.0, |_| 0));
+    0
+}
+
+/// Returns zero when the handle is not of a block.
+extern "stdcall" fn global_size(handle: u32) -> u32 {
+    value_or(0, process_heap().and_then(|heap| size_of_block(heap, handle)))
+}
+
+/// A block that was not made `GMEM_MOVEABLE` only changes in its place, unless the flag is given now.
+extern "stdcall" fn global_realloc(handle: u32, size: u32, flags: u32) -> u32 {
+    if flags & GMEM_MODIFY != 0 {
+        return global_handle(handle);
+    }
+    let zero = if flags & GMEM_ZEROINIT == 0 { 0 } else { HEAP_ZERO_MEMORY };
+    let was_moveable = moveable().contains(&handle);
+    let in_place = if flags & GMEM_MOVEABLE == 0 && !was_moveable { HEAP_REALLOC_IN_PLACE_ONLY } else { 0 };
+    let changed = process_heap().and_then(|heap| reallocate(heap, zero | in_place, handle, size));
+    if let Ok(block) = changed
+        && was_moveable
+    {
+        let mut moveable = moveable();
+        moveable.remove(&handle);
+        moveable.insert(block);
+    }
+    value_or(0, changed)
 }

@@ -4,12 +4,79 @@ use std::arch::naked_asm;
 
 use wintux_core::format::{self, Values};
 
-use crate::api::{Export, export_c};
+use crate::api::error::value_or;
+use crate::api::kernel32::uppercase;
+use crate::api::{Export, export, export_c, gdi32};
 use crate::guest::Address;
 use crate::state;
 
 pub fn exports() -> Vec<Export> {
-    vec![export_c("wsprintfA", wsprintf as extern "C" fn(_, _) -> _)]
+    vec![
+        export("CharNextA", 4, char_next as extern "stdcall" fn(_) -> _),
+        export("CharPrevA", 8, char_previous as extern "stdcall" fn(_, _) -> _),
+        export("CharUpperA", 4, char_upper as extern "stdcall" fn(_) -> _),
+        export("DrawTextA", 20, draw_text as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("DrawTextExA", 24, draw_text_ex as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export_c("wsprintfA", wsprintf as extern "C" fn(_, _) -> _),
+    ]
+}
+
+/// Writes a text in a rectangle. Returns its height, or zero. With `DT_CALCRECT` only measures it, and writes the
+/// rectangle that it takes.
+extern "stdcall" fn draw_text(context: u32, text: Address, count: i32, rect: Address, flags: u32) -> i32 {
+    const CALCULATE: u32 = 0x400;
+    let draw = || {
+        let text = match u32::try_from(count) {
+            Ok(count) => {
+                let mut bytes = vec![0; count.min(MAX_TEXT) as usize];
+                text.read(&mut bytes)?;
+                bytes
+            }
+            Err(_) => text.read_text(MAX_TEXT)?.unwrap_or_default(),
+        };
+        let place: [u32; 4] = rect.read_numbers()?;
+        let [left, top, right, bottom] = gdi32::draw_text(context, &text, place.map(u32::cast_signed), flags)?;
+        if flags & CALCULATE != 0 {
+            rect.write_numbers(&[left, top, right, bottom].map(i32::cast_unsigned))?;
+        }
+        Ok((bottom - top).cast_unsigned())
+    };
+    value_or(0, draw()).cast_signed()
+}
+
+/// The same, with margins and tabs that no game has asked for.
+extern "stdcall" fn draw_text_ex(context: u32, text: Address, count: i32, rect: Address, flags: u32, more: u32) -> i32 {
+    if more != 0 {
+        state::get().report.add_not_found("user32.dll: DrawTextExA with DRAWTEXTPARAMS".to_owned());
+    }
+    draw_text(context, text, count, rect, flags)
+}
+
+/// The next character, in a code page of one byte each: the same place at the end of the text.
+extern "stdcall" fn char_next(text: Address) -> Address {
+    let mut byte = [0];
+    match text.read(&mut byte) {
+        Ok(()) if byte[0] != 0 => Address(text.0.wrapping_add(1)),
+        _ => text,
+    }
+}
+
+/// The character before, or the start when there is none.
+extern "stdcall" fn char_previous(start: Address, text: Address) -> Address {
+    if text.0 > start.0 { Address(text.0 - 1) } else { start }
+}
+
+/// A text, changed in its place, or a single character when the upper half is zero.
+extern "stdcall" fn char_upper(text: u32) -> u32 {
+    if text >> 16 == 0 {
+        return u32::from(uppercase(text.to_le_bytes()[0]));
+    }
+    if let Ok(Some(mut bytes)) = Address(text).read_text(MAX_TEXT) {
+        bytes.iter_mut().for_each(|byte| *byte = uppercase(*byte));
+        // It was read from there, so it can be written back.
+        let _ = Address(text).write(&bytes);
+    }
+    text
 }
 
 /// Longest model or text accepted.

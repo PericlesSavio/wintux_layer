@@ -1,5 +1,7 @@
 //! Sound: how games store it and how several sounds become the one that goes to the speakers.
 
+use std::ops::RangeInclusive;
+
 use crate::input::VolumeChange;
 
 /// What comes out of `Voice::mix`: this many frames in a second, each one with left and right.
@@ -79,9 +81,11 @@ impl WaveFormat {
 }
 
 /// The limits of DirectSound.
+pub const RATES: RangeInclusive<u32> = 100..=200_000;
+
 #[must_use]
 pub fn is_valid_rate(rate: u32) -> bool {
-    (100..=200_000).contains(&rate)
+    RATES.contains(&rate)
 }
 
 /// A sound that can be playing.
@@ -105,7 +109,7 @@ pub struct Voice {
 /// The quietest volume, which is silence.
 pub const SILENCE: i32 = -10_000;
 
-fn gain(volume: i32) -> f32 {
+pub fn gain(volume: i32) -> f32 {
     #[expect(clippy::cast_precision_loss, reason = "volumes are small numbers")]
     let volume = volume as f32;
     if volume <= SILENCE as f32 { 0.0 } else { 10_f32.powf(volume / 2000.0) }
@@ -143,6 +147,14 @@ impl Voice {
         let ahead = u64::from(self.frequency) * u64::from(milliseconds) / 1000;
         let frame = (u64::from(self.frame()) + ahead) % u64::from(self.frames.max(1));
         u32::try_from(frame).unwrap_or(0) * self.format.frame_size()
+    }
+
+    /// How many frames of ours it fills until its end, without repetition. Zero when it does not play.
+    #[must_use]
+    pub fn frames_left(&self) -> usize {
+        let step = (u64::from(self.frequency) << 32) / u64::from(RATE);
+        let left = (u64::from(self.frames) << 32).saturating_sub(self.position);
+        if !self.is_playing || step == 0 { 0 } else { usize::try_from(left.div_ceil(step)).unwrap_or(usize::MAX) }
     }
 
     /// Past the end is the start.
@@ -325,6 +337,20 @@ mod tests {
 
     fn playing(format: WaveFormat, size: usize, is_looping: bool) -> Voice {
         Voice { is_playing: true, is_looping, ..Voice::new(format, u32::try_from(size).unwrap()) }
+    }
+
+    #[test]
+    fn frames_left_end_the_voice() {
+        // Ten frames at half our rate fill twenty of ours.
+        let mut voice = playing(format(1, 8, RATE / 2), 10, false);
+        assert_eq!(voice.frames_left(), 20);
+        play(&mut voice, &[128; 10], 15);
+        assert_eq!(voice.frames_left(), 5);
+        play(&mut voice, &[128; 10], 4);
+        assert!(voice.is_playing);
+        play(&mut voice, &[128; 10], 1);
+        assert!(!voice.is_playing);
+        assert_eq!(voice.frames_left(), 0);
     }
 
     #[test]

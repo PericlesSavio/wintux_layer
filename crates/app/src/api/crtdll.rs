@@ -27,7 +27,7 @@ fn read_text(from: Address) -> Option<Vec<u8>> {
     from.read_text(MAX_TEXT).ok().flatten()
 }
 
-extern "C" fn toupper(character: i32) -> i32 {
+pub(super) extern "C" fn toupper(character: i32) -> i32 {
     match u8::try_from(character) {
         Ok(byte) => byte.to_ascii_uppercase().into(),
         Err(_) => character,
@@ -69,7 +69,7 @@ extern "C" fn full_path(to: Address, path: Address, size: u32) -> Address {
 }
 
 /// Sorts with a function of the program, which receives the addresses of two elements.
-extern "C" fn qsort(start: Address, count: u32, size: u32, compare: u32) {
+pub(super) extern "C" fn qsort(start: Address, count: u32, size: u32, compare: u32) {
     // A damaged list stays as it is: the function has no way to fail.
     let _ = sort(start, count, size, compare);
 }

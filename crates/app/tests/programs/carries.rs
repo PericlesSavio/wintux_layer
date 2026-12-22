@@ -26,7 +26,19 @@ unsafe extern "stdcall" {
 
 #[link(name = "user32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn AdjustWindowRectEx(rectangle: *mut [i32; 4], style: u32, has_menu: i32, extended_style: u32) -> i32;
+    fn CheckMenuItem(menu: u32, item: u32, flags: u32) -> u32;
+    fn CreateIconIndirect(description: *const [u32; 5]) -> u32;
     fn DestroyAcceleratorTable(table: u32) -> i32;
+    fn EnableMenuItem(menu: u32, item: u32, flags: u32) -> u32;
+    fn GetParent(window: u32) -> u32;
+    fn IsChild(parent: u32, window: u32) -> i32;
+    fn IsWindow(window: u32) -> i32;
+    fn IsWindowVisible(window: u32) -> i32;
+    fn LoadMenuA(module: u32, name: u32) -> u32;
+    fn OffsetRect(rectangle: *mut [i32; 4], x: i32, y: i32) -> i32;
+    fn SetMenu(window: u32, menu: u32) -> i32;
+    fn ToAscii(code: u32, scan: u32, keys: *const [u8; 256], to: *mut u16, flags: u32) -> i32;
     fn GetClassInfoA(module: u32, name: *const i8, to: *mut [u32; 10]) -> i32;
     fn GetCursorPos(to: *mut [i32; 2]) -> i32;
     fn GetForegroundWindow() -> u32;
@@ -38,6 +50,8 @@ unsafe extern "stdcall" {
     fn PtInRect(rectangle: *const [i32; 4], x: i32, y: i32) -> i32;
     fn ReleaseCapture() -> i32;
     fn SetCapture(window: u32) -> u32;
+    fn MessageBeep(sound: u32) -> i32;
+    fn SetCursor(cursor: u32) -> u32;
     fn SetCursorPos(x: i32, y: i32) -> i32;
     fn SetFocus(window: u32) -> u32;
     fn SetRect(to: *mut [i32; 4], left: i32, top: i32, right: i32, bottom: i32) -> i32;
@@ -48,7 +62,9 @@ unsafe extern "stdcall" {
 
 #[link(name = "gdi32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn CreateBitmapIndirect(description: *const [u32; 6]) -> u32;
     fn CreatePalette(from: *const u32) -> u32;
+    fn GdiSetBatchLimit(limit: u32) -> u32;
     fn DeleteObject(object: u32) -> i32;
     fn GetDeviceCaps(context: u32, what: i32) -> i32;
     fn GetStockObject(number: i32) -> u32;
@@ -88,7 +104,9 @@ extern "C" fn start() -> ! {
     // SAFETY: every pointer is valid during its call.
     unsafe {
         resources();
+        menus();
         palettes();
+        cursors();
         window();
     }
     print(b"ok");
@@ -121,6 +139,35 @@ unsafe fn resources() {
     }
 }
 
+unsafe fn menus() {
+    // SAFETY: as in `start`.
+    unsafe {
+        const BY_POSITION: u32 = 0x400;
+        const CHECKED: u32 = 0x08;
+        const GRAYED: u32 = 0x01;
+        let menu = LoadMenuA(0, 5);
+        check("menu", menu != 0 && LoadMenuA(0, 6) == 0);
+        check("uncheck", CheckMenuItem(menu, 102, 0) == CHECKED && CheckMenuItem(menu, 102, CHECKED) == 0);
+        check("by place", EnableMenuItem(menu, 1, BY_POSITION) == GRAYED && EnableMenuItem(menu, 1, 0) == u32::MAX);
+        check("no such item", CheckMenuItem(menu, 103, CHECKED) == u32::MAX && CheckMenuItem(7, 102, 0) == u32::MAX);
+    }
+}
+
+/// The cursors that a game makes from bitmaps.
+unsafe fn cursors() {
+    // SAFETY: as in `start`.
+    unsafe {
+        let bits = [0u8; 256];
+        let mask = CreateBitmapIndirect(&[0, 32, 64, 4, 0x1_0001, bits.as_ptr() as u32]);
+        check("bitmap", mask != 0);
+        check_error("no planes", CreateBitmapIndirect(&[0, 32, 64, 4, 0x1_0000, 0]) == 0, 87);
+        check("cursor", CreateIconIndirect(&[0, 3, 4, mask, 0]) != 0);
+        check_error("no bitmap", CreateIconIndirect(&[0, 3, 4, 7, 0]) == 0, 6);
+        check("forget it", DeleteObject(mask) == 1 && CreateIconIndirect(&[0, 3, 4, mask, 0]) == 0);
+        check("batches", GdiSetBatchLimit(5) == 20 && GdiSetBatchLimit(0) == 5);
+    }
+}
+
 unsafe fn palettes() {
     // SAFETY: as in `start`.
     unsafe {
@@ -144,9 +191,18 @@ unsafe fn window() {
         RegisterClassA(&class);
         let create = || CreateWindowExA(0, c"Game".as_ptr(), null(), 0x9000_0000, 0, 0, 640, 480, 0, 0, 0, 0);
         let (other, window) = (create(), create());
+        let inside = CreateWindowExA(0, c"Game".as_ptr(), null(), 0x5000_0000, 0, 0, 9, 9, window, 0, 0, 0);
         check("forget it", UnregisterClassA(c"Game".as_ptr(), 0) == 1 && create() == 0);
         check("focus", SetFocus(other) == window && GetForegroundWindow() == other && SetFocus(window) == other);
         check("icon", IsIconic(window) == 0);
+        check("parent", GetParent(inside) == window && IsChild(window, inside) == 1 && IsChild(other, inside) == 0);
+        check("visible", IsWindowVisible(inside) == 1 && IsWindow(inside) == 1 && IsWindow(7) == 0);
+        check("no menu", SetMenu(window, 0) == 1 && SetMenu(7, 0) == 0);
+        check("beep", MessageBeep(0) == 1);
+        // Its class has no cursor, so the one that the program chose stays.
+        SetCursor(0x7F8A);
+        DefWindowProcA(window, 0x20, window, 1);
+        check("cursor stays", SetCursor(0x7F00) == 0x7F8A);
 
         check("capture", SetCapture(other) == 0 && SetCapture(window) == other && TAKEN.load(Relaxed) == window);
         check("release", ReleaseCapture() == 1 && TAKEN.load(Relaxed) == 0);
@@ -158,6 +214,8 @@ unsafe fn window() {
             "inside",
             PtInRect(&rectangle, 1, 5) == 1 && PtInRect(&rectangle, 5, 5) == 0 && PtInRect(&rectangle, 1, 6) == 0,
         );
+        check("no frame", AdjustWindowRectEx(&mut rectangle, 0x00CF_0000, 1, 0) == 1 && rectangle == [1, 2, 5, 6]);
+        check("moved", OffsetRect(&mut rectangle, -1, 3) == 1 && rectangle == [0, 5, 4, 9]);
 
         let mut message = [0; 7];
         while PeekMessageA(&mut message, 0, 0, 0, 1) == 1 {
@@ -189,6 +247,13 @@ unsafe fn window() {
         check("no command", TranslateAcceleratorA(window, table, &key) == 0 && TranslateMessage(&key) == 1);
         check("character", next(0x102)[2] == u32::from(b's'));
         check("control", next(0x100)[2] == 0x11 && GetKeyState(0x11) < 0 && GetKeyState(0x10) == 0);
+        let (mut keys, mut written) = ([0u8; 256], 0u16);
+        check("s", ToAscii(0x53, 0x1F, &keys, &mut written, 0) == 1 && written == u16::from(b's'));
+        keys[0x10] = 0x80;
+        check("S", ToAscii(0x53, 0x1F, &keys, &mut written, 0) == 1 && written == u16::from(b'S'));
+        keys[0x11] = 0x80;
+        check("Ctrl S", ToAscii(0x53, 0x1F, &keys, &mut written, 0) == 1 && written == 0x13);
+        check("never pressed", ToAscii(0x41, 0x1E, &keys, &mut written, 0) == 0);
         let key = next(0x100);
         check("command", TranslateAcceleratorA(window, table, &key) == 1 && COMMAND.load(Relaxed) == 0x1_09C4);
         check("no more", DestroyAcceleratorTable(table) == 1);

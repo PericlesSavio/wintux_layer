@@ -16,6 +16,15 @@ pub fn milliseconds() -> u32 {
     START.elapsed().as_millis() as u32
 }
 
+/// Counts of `QueryPerformanceCounter` in a second: the timer chip of the PC, as in Windows 9x.
+pub const COUNTS_PER_SECOND: u64 = 1_193_182;
+
+/// Counts since the first use, `COUNTS_PER_SECOND` in a second.
+pub fn counts() -> u64 {
+    let counts = START.elapsed().as_nanos() * u128::from(COUNTS_PER_SECOND) / 1_000_000_000;
+    u64::try_from(counts).unwrap_or(u64::MAX)
+}
+
 /// Sleeps until the screen would start to be drawn again. Games use it to run at the right speed.
 pub fn wait_for_screen() {
     let frame = Duration::from_secs(1) / REFRESH_RATE;

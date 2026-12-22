@@ -105,10 +105,58 @@ fn is_forbidden(character: char) -> bool {
     matches!(character, '<' | '>' | '"' | '|' | '*' | '?' | ':' | '\0'..='\x1F')
 }
 
+/// Whether a name of a folder could be the short name, as on the disc, of a file that the game asks for by its long
+/// name: discs of the time keep `SUMERI_1.AI`, and their installer copies it as `Sumeria Catapults.ai`. A folder copied
+/// from the disc without the installer has only the short names. The short name keeps at most six letters or digits,
+/// then `_` and a number; the letters need not come from the long name.
+pub fn may_be_short_name_of(short: &str, long: &str) -> bool {
+    let Some((long_stem, long_extension)) = long.rsplit_once('.') else { return false };
+    let is_long = long_stem.chars().count() > 8 || long_extension.chars().count() > 3 || long_stem.contains([' ', '.']);
+    let Some((stem, extension)) = short.rsplit_once('.') else { return false };
+    let Some((start, number)) = stem.rsplit_once('_') else { return false };
+    let is_short = (1..=6).contains(&start.len())
+        && start.chars().all(|character| character.is_ascii_uppercase() || character.is_ascii_digit())
+        && !number.is_empty()
+        && number.chars().all(|character| character.is_ascii_digit())
+        && stem.len() <= 8;
+    let same_extension =
+        long_extension.chars().take(3).map(|character| character.to_ascii_uppercase()).eq(extension.chars());
+    is_long && is_short && same_extension
+}
+
+/// Whether a short name of the disc starts as the long name does: `CAVALR_1.AI` for `Cavalry Iron.ai`.
+pub fn short_name_starts_as(short: &str, long: &str) -> bool {
+    let letters = long.chars().filter(char::is_ascii_alphanumeric).map(|character| character.to_ascii_uppercase());
+    short.split('_').next().is_some_and(|start| !start.is_empty() && start.chars().zip(letters).all(|(a, b)| a == b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::random::for_each_seed;
+
+    #[test]
+    fn short_names_of_the_disc_are_known() {
+        assert!(may_be_short_name_of("SUMERI_1.AI", "Sumeria Catapults.ai"));
+        assert!(may_be_short_name_of("SUMERI_2.AI", "Sumeria Catapults.ai"), "the number is not known");
+        assert!(may_be_short_name_of("MU0815_1.SCN", "Border Patrol (4 players only).scn"), "nor the letters");
+        assert!(may_be_short_name_of("AGGRES_1.PER", "AGGRESSIVE NO DEFEND.PER"));
+        assert!(!may_be_short_name_of("SUMERI_1.AI", "sumeria.ai"), "a short name is asked for");
+        assert!(!may_be_short_name_of("SUMERI_1.PER", "Sumeria Catapults.ai"), "another kind of file");
+        assert!(!may_be_short_name_of("sumeri_1.ai", "Sumeria Catapults.ai"), "the disc has capitals");
+        assert!(!may_be_short_name_of("SUMERIA.AI", "Sumeria Catapults.ai"));
+        assert!(!may_be_short_name_of("SUMERIAN_1.AI", "Sumeria Catapults.ai"));
+        assert!(!may_be_short_name_of("SUMERI_.AI", "Sumeria Catapults.ai"));
+        assert!(!may_be_short_name_of("SUMERI_1", "Sumeria Catapults"));
+    }
+
+    #[test]
+    fn a_short_name_may_start_as_the_long_one() {
+        assert!(short_name_starts_as("CAVALR_1.AI", "Cavalry Iron.ai"));
+        assert!(short_name_starts_as("SHANGC_1.AI", "Shang Cavalry.ai"), "without the space");
+        assert!(!short_name_starts_as("ARCHER_1.AI", "Cavalry Iron.ai"));
+        assert!(!short_name_starts_as("MU0815_1.SCN", "Border Patrol.scn"));
+    }
 
     fn parse(text: &str) -> Result<String, Error> {
         let current = WindowsPath { drive: Drive::Game, parts: vec!["DATA".to_owned(), "MAPS".to_owned()] };

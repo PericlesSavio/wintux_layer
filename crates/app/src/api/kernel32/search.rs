@@ -90,7 +90,7 @@ fn describe(name: &str, details: &Details, drive: Drive) -> Option<[u8; FIND_DAT
 }
 
 /// Time as Windows counts it: units of 100 nanoseconds since 1601.
-fn file_time(time: SystemTime) -> u64 {
+pub fn file_time(time: SystemTime) -> u64 {
     const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
     let since_1970 = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     (since_1970.as_secs().saturating_add(SECONDS_FROM_1601_TO_1970))

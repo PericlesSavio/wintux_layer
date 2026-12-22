@@ -2,7 +2,7 @@
 
 #![deny(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,8 @@ pub struct Timers {
     /// By number.
     active: BTreeMap<u32, (Instant, Timer)>,
     last: u32,
+    /// Functions to call as soon as possible, with their arguments, in order.
+    calls: VecDeque<(u32, [u32; 5])>,
     has_thread: bool,
     /// Set when there is a new timer.
     changed: Arc<Signal>,
@@ -31,7 +33,13 @@ pub struct Timer {
 
 impl Default for Timers {
     fn default() -> Self {
-        Self { active: BTreeMap::new(), last: 0, has_thread: false, changed: Arc::new(Signal::new(false, false)) }
+        Self {
+            active: BTreeMap::new(),
+            last: 0,
+            calls: VecDeque::new(),
+            has_thread: false,
+            changed: Arc::new(Signal::new(false, false)),
+        }
     }
 }
 
@@ -57,14 +65,19 @@ impl Timers {
     }
 }
 
+/// Starts the thread of the timers, if it is not there yet. `false` when it cannot start.
+fn has_thread(timers: &mut Timers) -> bool {
+    if !timers.has_thread {
+        timers.has_thread = thread::spawn_ours(run).is_ok();
+    }
+    timers.has_thread
+}
+
 /// Returns the number of the new timer, or zero if there can be none.
 pub fn add(delay: Duration, timer: Timer) -> u32 {
     let mut timers = state::get().timers();
-    if !timers.has_thread {
-        if thread::spawn_ours(run).is_err() {
-            return 0;
-        }
-        timers.has_thread = true;
+    if !has_thread(&mut timers) {
+        return 0;
     }
     timers.last += 1;
     let number = timers.last;
@@ -73,10 +86,24 @@ pub fn add(delay: Duration, timer: Timer) -> u32 {
     number
 }
 
+/// Calls a function of the game from the thread of the timers, as soon as it can, after the calls asked before.
+pub fn call_soon(function: u32, arguments: [u32; 5]) {
+    let mut timers = state::get().timers();
+    if has_thread(&mut timers) {
+        timers.calls.push_back((function, arguments));
+        timers.changed.set();
+    }
+}
+
 /// The thread of all timers.
 extern "stdcall" fn run(_: &Start) {
     modules::notify(Reason::ThreadStarts);
     loop {
+        let call = state::get().timers().calls.pop_front();
+        if let Some((function, arguments)) = call {
+            call_game(function, arguments);
+            continue;
+        }
         let (due, changed) = {
             let mut timers = state::get().timers();
             (timers.due(Instant::now()), Arc::clone(&timers.changed))

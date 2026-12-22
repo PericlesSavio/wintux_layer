@@ -7,6 +7,7 @@
 use std::ops::Range;
 
 /// The kinds in use.
+pub const MENU: u32 = 4;
 pub const STRING: u32 = 6;
 pub const ACCELERATOR: u32 = 9;
 pub const VERSION: u32 = 16;
@@ -109,11 +110,123 @@ pub fn shortcut([flags, code, command]: [u16; 3]) -> (Shortcut, bool) {
     (shortcut, has(0x80))
 }
 
+/// A text of the version of a program, such as `ProductName`, from the whole resource with the version. Each text is
+/// its name and then its value, in UTF-16, both ending with a zero, the value at a multiple of four bytes.
+#[must_use]
+pub fn version_text(version: &[u8], name: &str) -> Option<String> {
+    let key: Vec<u8> = name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let start = version.windows(key.len()).position(|window| window == key.as_slice())? + key.len();
+    let words =
+        version.get(start.next_multiple_of(4)..)?.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair));
+    let value: Vec<u16> = words.take_while(|&word| word != 0).collect();
+    String::from_utf16(&value).ok().filter(|value| !value.is_empty())
+}
+
+/// An entry of a menu: a command, or a menu that opens from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuItem {
+    /// The number of the command. None for one that opens another menu.
+    pub command: Option<u16>,
+    /// Whether it is checked, grayed or disabled, as in the flags of Windows.
+    pub state: u16,
+    /// Its place in the menu at the top, for the entries of that menu.
+    pub position: Option<usize>,
+}
+
+/// The flags of an entry, in its description.
+const GRAYED: u16 = 0x01;
+const DISABLED: u16 = 0x02;
+const CHECKED: u16 = 0x08;
+const OPENS_MENU: u16 = 0x10;
+const LAST: u16 = 0x80;
+
+/// The entries of the description of a menu (`MENUITEMTEMPLATE`), in order, those inside the others too. `None` when
+/// the description ends before its last entry, or is of the extended kind.
+#[must_use]
+pub fn menu_items(data: &[u8]) -> Option<Vec<MenuItem>> {
+    let mut units = data.as_chunks::<2>().0.iter().map(|&bytes| u16::from_le_bytes(bytes));
+    // The version and the size of the header, which are zero.
+    if (units.next()?, units.next()?) != (0, 0) {
+        return None;
+    }
+    let mut items = Vec::new();
+    // For each menu that is open below the one at the top, whether the entry that opened it was the last one of its own.
+    let mut opened: Vec<bool> = Vec::new();
+    let mut position = 0;
+    loop {
+        let flags = units.next()?;
+        let command = if flags & OPENS_MENU == 0 { Some(units.next()?) } else { None };
+        // Its text, up to its end.
+        units.by_ref().position(|unit| unit == 0)?;
+        let is_at_top = opened.is_empty();
+        items.push(MenuItem {
+            command,
+            state: flags & (GRAYED | DISABLED | CHECKED),
+            position: is_at_top.then_some(position),
+        });
+        position += usize::from(is_at_top);
+        if flags & OPENS_MENU != 0 {
+            opened.push(flags & LAST != 0);
+            continue;
+        }
+        // The last entry ends its menu, and the one above when it was the last there too.
+        let mut ends = flags & LAST != 0;
+        while ends {
+            match opened.pop() {
+                None => return Some(items),
+                Some(was_last) => ends = was_last,
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bytes::u32_at;
     use crate::random::for_each_seed;
+
+    /// A menu with two entries at the top: one that opens a menu with two commands, the second one checked, and a
+    /// command that is grayed.
+    fn menu() -> Vec<u8> {
+        let mut data = vec![0, 0, 0, 0];
+        let mut add = |flags: u16, command: Option<u16>, text: &str| {
+            data.extend(flags.to_le_bytes());
+            if let Some(command) = command {
+                data.extend(command.to_le_bytes());
+            }
+            data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        };
+        add(0x10, None, "&File");
+        add(0, Some(101), "New");
+        add(0x88, Some(102), "Sound");
+        add(0x81, Some(200), "Exit");
+        data
+    }
+
+    #[test]
+    fn menus_are_read_with_their_states_and_places() {
+        let items = menu_items(&menu()).expect("a whole menu");
+        let at = |command, state, position| MenuItem { command, state, position };
+        assert_eq!(
+            items,
+            [at(None, 0, Some(0)), at(Some(101), 0, None), at(Some(102), 8, None), at(Some(200), 1, Some(1))]
+        );
+        assert!(menu_items(&menu()[..menu().len() - 2]).is_none());
+    }
+
+    #[test]
+    fn texts_of_the_version_are_found_by_their_name() {
+        let utf16 = |text: &str| text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        // A header of six bytes, a name of 24 that ends at 30, two bytes to reach 32, and the value.
+        let mut version = vec![9; 6];
+        version.extend(utf16("ProductName"));
+        version.extend([0, 0]);
+        version.extend(utf16("Age of Empires"));
+        version.extend(utf16("Comments"));
+        assert_eq!(version_text(&version, "ProductName").as_deref(), Some("Age of Empires"));
+        assert_eq!(version_text(&version, "CompanyName"), None);
+        assert_eq!(version_text(&version[..30], "ProductName"), None);
+    }
 
     /// The three levels of tables, for the resource 5 of the kinds "Ab" and 6, at the address 8.
     fn file() -> Vec<u8> {

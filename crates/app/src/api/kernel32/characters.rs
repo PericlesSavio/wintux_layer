@@ -12,19 +12,26 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("CompareStringA", 24, compare_string as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("CompareStringW", 24, wide_with_6 as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("GetACP", 0, get_acp as extern "stdcall" fn() -> _),
         export("GetCPInfo", 8, get_cp_info as extern "stdcall" fn(_, _) -> _),
+        export("GetLocaleInfoA", 16, get_locale_info as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetEnvironmentStringsW", 0, wide_with_0 as extern "stdcall" fn() -> _),
         export("GetOEMCP", 0, get_oem_cp as extern "stdcall" fn() -> _),
         export("GetStringTypeA", 20, get_string_type as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("GetStringTypeW", 16, wide_with_4 as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetSystemDefaultLangID", 0, get_system_default_lang_id as extern "stdcall" fn() -> _),
+        export("GetUserDefaultLCID", 0, get_user_default_lcid as extern "stdcall" fn() -> _),
         export("LCMapStringA", 24, lc_map_string as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("LCMapStringW", 24, wide_with_6 as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("MultiByteToWideChar", 24, multi_byte_to_wide_char as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("WideCharToMultiByte", 32, wide_char_to_multi_byte as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
         export("lstrcatA", 8, lstrcat as extern "stdcall" fn(_, _) -> _),
+        export("lstrcmpA", 8, lstrcmp as extern "stdcall" fn(_, _) -> _),
+        export("lstrcmpiA", 8, lstrcmpi as extern "stdcall" fn(_, _) -> _),
         export("lstrcpyA", 8, lstrcpy as extern "stdcall" fn(_, _) -> _),
+        export("lstrcpynA", 12, lstrcpyn as extern "stdcall" fn(_, _, _) -> _),
         export("lstrlenA", 4, lstrlen as extern "stdcall" fn(_) -> _),
     ]
 }
@@ -52,6 +59,38 @@ extern "stdcall" fn get_acp() -> u32 {
 
 extern "stdcall" fn get_oem_cp() -> u32 {
     OEM
+}
+
+/// The language of the user, as Linux says it.
+extern "stdcall" fn get_user_default_lcid() -> u32 {
+    text::windows_language(&crate::window::language())
+}
+
+/// The language of the system, which here is the one of the user. A language number ("LANGID") is the lower half of
+/// the number of the language with its way of sorting.
+extern "stdcall" fn get_system_default_lang_id() -> u32 {
+    get_user_default_lcid() & 0xFFFF
+}
+
+/// Tells one thing about a language: for now, its short name, such as `PTB`, which installers put in the names of
+/// their files. Returns how many characters it wrote, with the zero; without space, how many it needs.
+extern "stdcall" fn get_locale_info(language: u32, kind: u32, to: Address, space: u32) -> u32 {
+    const USER_DEFAULT: u32 = 0x0400;
+    const SYSTEM_DEFAULT: u32 = 0x0800;
+    const NO_USER_OVERRIDE: u32 = 0x8000_0000;
+    const SHORT_NAME: u32 = 3;
+    let language = match language {
+        USER_DEFAULT | SYSTEM_DEFAULT => get_user_default_lcid(),
+        language => language,
+    };
+    let answer = match kind & !NO_USER_OVERRIDE {
+        SHORT_NAME => text::short_language_name(language).ok_or(Error::INVALID_PARAMETER),
+        kind => {
+            state::get().report.add_not_found(format!("kernel32.dll: GetLocaleInfoA, what 0x{kind:x}"));
+            Err(Error::INVALID_FLAGS)
+        }
+    };
+    value_or(0, answer.and_then(|short| write_converted(to, space, format!("{short}\0").as_bytes(), 1)))
 }
 
 /// Every code page that may be asked for has one byte for each character.
@@ -232,12 +271,52 @@ fn change_case(byte: u8, change: impl FnOnce(&str) -> String) -> u8 {
     }
 }
 
-fn uppercase(byte: u8) -> u8 {
+pub fn uppercase(byte: u8) -> u8 {
     change_case(byte, str::to_uppercase)
 }
 
 fn lowercase(byte: u8) -> u8 {
     change_case(byte, str::to_lowercase)
+}
+
+/// Compares two texts. Returns 1, 2 or 3 when the first comes before the second, is the same or comes after it.
+extern "stdcall" fn compare_string(
+    _locale: u32,
+    flags: u32,
+    first: Address,
+    first_size: i32,
+    second: Address,
+    second_size: i32,
+) -> u32 {
+    const NORM_IGNORECASE: u32 = 1;
+    if flags & !NORM_IGNORECASE != 0 {
+        state::get().report.add_not_found(format!("kernel32.dll: CompareStringA with the flags {flags:#x}"));
+    }
+    // The zero that ends a text is not part of it.
+    let read = |text, size: i32| {
+        read_sized(text, size).map(|mut text| {
+            if size < 0 {
+                text.pop();
+            }
+            text
+        })
+    };
+    let compared = read(first, first_size)
+        .and_then(|first| Ok(compare(&first, &read(second, second_size)?, flags & NORM_IGNORECASE != 0)));
+    value_or(0, compared.map(|order| (order as i32 + 2).cast_unsigned()))
+}
+
+/// The order of Windows: letters are first compared without their case and then, if the texts are still the same,
+/// lowercase comes first.
+fn compare(first: &[u8], second: &[u8], is_case_ignored: bool) -> std::cmp::Ordering {
+    let without_case = |text: &[u8]| text.iter().map(|&byte| lowercase(byte)).collect::<Vec<u8>>();
+    let order = without_case(first).cmp(&without_case(second));
+    let swapped = |text: &[u8]| {
+        text.iter()
+            .map(|&byte| if lowercase(byte) == byte { uppercase(byte) } else { lowercase(byte) })
+            .collect::<Vec<u8>>()
+    };
+    if is_case_ignored { order } else { order.then_with(|| swapped(first).cmp(&swapped(second))) }
 }
 
 /// Longest text of the functions below, which have no way to say that it is too long.
@@ -253,6 +332,42 @@ extern "stdcall" fn lstrcpy(to: Address, from: Address) -> Address {
 
 extern "stdcall" fn lstrcat(to: Address, from: Address) -> Address {
     copy_text(to, lstrlen(to), from)
+}
+
+/// Copies at most `size` bytes with the zero, which is always written. Returns `to`, or null if it is not possible.
+extern "stdcall" fn lstrcpyn(to: Address, from: Address, size: i32) -> Address {
+    let Some(count) = u32::try_from(size).ok().and_then(|size| size.checked_sub(1)) else { return to };
+    let copied = (|| {
+        let mut text = match from.read_text(count)? {
+            Some(text) => text,
+            None => {
+                let mut text = vec![0; count as usize];
+                from.read(&mut text)?;
+                text
+            }
+        };
+        text.push(0);
+        to.write(&text)
+    })();
+    if copied.is_ok() {
+        return to;
+    }
+    state::set_last_error(Error::INVALID_PARAMETER.0);
+    Address(0)
+}
+
+/// Compares two texts as `CompareStringA` does. Returns -1, 0 or 1.
+fn compare_texts(first: Address, second: Address, is_case_ignored: bool) -> i32 {
+    let read = |text: Address| text.read_text(MAX_TEXT).ok().flatten().unwrap_or_default();
+    compare(&read(first), &read(second), is_case_ignored) as i32
+}
+
+extern "stdcall" fn lstrcmp(first: Address, second: Address) -> i32 {
+    compare_texts(first, second, false)
+}
+
+extern "stdcall" fn lstrcmpi(first: Address, second: Address) -> i32 {
+    compare_texts(first, second, true)
 }
 
 /// Copies a text to some bytes after `to`. Returns `to`, or null if it is not possible.
@@ -276,6 +391,15 @@ mod tests {
     fn case_changes_only_when_the_other_one_exists() {
         assert_eq!([b'a', b'1', 0xE7, 0xFF, 0xDF].map(uppercase), [b'A', b'1', 0xC7, 0x9F, 0xDF]);
         assert_eq!([b'A', 0xC7, 0x8A].map(lowercase), [b'a', 0xE7, 0x9A]);
+    }
+
+    #[test]
+    fn texts_are_compared_first_without_their_case() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        assert_eq!(compare(b"apple", b"Banana", false), Less);
+        assert_eq!(compare(b"a", b"A", false), Less);
+        assert_eq!(compare(b"Peri", b"peri", true), Equal);
+        assert_eq!(compare(b"peri", b"per", false), Greater);
     }
 
     #[test]

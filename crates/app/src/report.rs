@@ -164,6 +164,15 @@ pub fn end(code: u32) -> ! {
         if notes.failure.is_some() && code & 0xFF == 0 {
             code = 1;
         }
+        // What the user chose in the window is there the next time. After an error, the game may hold what saving
+        // needs.
+        if notes.failure.is_none()
+            && state.program.is_game()
+            && window::is_shown()
+            && let Err(error) = crate::run::save_current()
+        {
+            eprintln!("wintux: the options were not saved: {error}");
+        }
         let modules = attempt(|| state.try_modules()).map(|modules| modules.describe()).unwrap_or_default();
         let report = describe(&notes, &state.program.path.to_string(), &modules, code);
         if state.report.is_wanted {
@@ -186,22 +195,27 @@ pub fn end(code: u32) -> ! {
     std::process::exit(code.cast_signed())
 }
 
-/// Where the reports are saved: `~/.local/state/wintux`.
-fn reports_folder() -> Option<PathBuf> {
+/// Where the reports are saved, and the list of the games played last: `~/.local/state/wintux`.
+pub fn state_folder() -> Option<PathBuf> {
     let variable = |name| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
     let folder = variable("XDG_STATE_HOME").or_else(|| Some(variable("HOME")?.join(".local/state")))?;
     Some(folder.join("wintux"))
 }
 
-/// Saves the report in a file named after the game and the moment, such as `StarCraft-2026-12-21-183005.log`.
-fn save(report: &str, game: &Path) -> Option<PathBuf> {
+/// A file named after the game and the moment, such as `StarCraft-2026-12-21-183005.log`.
+pub fn dated_name(game: &Path, extension: &str) -> Option<String> {
     let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let date = linux::local_date(seconds)?;
     let name = game.file_stem().unwrap_or_default().to_string_lossy();
-    let file = reports_folder()?.join(format!(
-        "{name}-{}-{:02}-{:02}-{:02}{:02}{:02}.log",
+    Some(format!(
+        "{name}-{}-{:02}-{:02}-{:02}{:02}{:02}.{extension}",
         date.year, date.month, date.day, date.hour, date.minute, date.second
-    ));
+    ))
+}
+
+/// Saves the report in a file named after the game and the moment.
+fn save(report: &str, game: &Path) -> Option<PathBuf> {
+    let file = state_folder()?.join(dated_name(game, "log")?);
     let result = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, report));
     match result {
         Ok(()) => Some(file),

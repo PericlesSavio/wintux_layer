@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::api::error::{Error, success, value_or};
+use crate::api::kernel32::process::THIS_PROCESS;
 use crate::api::{Export, export};
 use crate::guest::Address;
 use crate::signal::{Lock, Signal};
@@ -17,15 +18,20 @@ pub fn exports() -> Vec<Export> {
         export("CreateEventA", 16, create_event as extern "stdcall" fn(_, _, _, _) -> _),
         export("CreateMutexA", 12, create_mutex as extern "stdcall" fn(_, _, _) -> _),
         export("CreateThread", 24, create_thread as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("DuplicateHandle", 28, duplicate_handle as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
         export("ExitThread", 4, exit_thread as extern "stdcall" fn(_) -> _),
+        export("GetCurrentThread", 0, get_current_thread as extern "stdcall" fn() -> _),
         export("GetCurrentThreadId", 0, get_current_thread_id as extern "stdcall" fn() -> _),
         export("GetExitCodeThread", 8, get_exit_code_thread as extern "stdcall" fn(_, _) -> _),
         export("InterlockedDecrement", 4, interlocked_decrement as extern "stdcall" fn(_) -> _),
         export("InterlockedIncrement", 4, interlocked_increment as extern "stdcall" fn(_) -> _),
         export("ReleaseMutex", 4, release_mutex as extern "stdcall" fn(_) -> _),
         export("ResetEvent", 4, reset_event as extern "stdcall" fn(_) -> _),
+        export("PulseEvent", 4, pulse_event as extern "stdcall" fn(_) -> _),
         export("SetEvent", 4, set_event as extern "stdcall" fn(_) -> _),
         export("SetThreadPriority", 8, set_thread_priority as extern "stdcall" fn(_, _) -> _),
+        export("SuspendThread", 4, suspend_thread as extern "stdcall" fn(_) -> _),
+        export("ResumeThread", 4, resume_thread as extern "stdcall" fn(_) -> _),
         export("Sleep", 4, sleep as extern "stdcall" fn(_) -> _),
         export("TerminateThread", 8, terminate_thread as extern "stdcall" fn(_, _) -> _),
         export("TlsAlloc", 0, tls_alloc as extern "stdcall" fn() -> _),
@@ -55,9 +61,14 @@ extern "stdcall" fn create_thread(
     let stack_size =
         if stack_size == 0 { state::get().program.stack_size.get().copied().unwrap_or(0) } else { stack_size };
     let announce = |number| if id == Address(0) { Ok(()) } else { id.write_u32(number).map_err(Error::from) };
-    let created = match flags {
-        0 => thread::spawn(Start { function, argument, stack_size }, announce),
-        _ => Err(Error::INVALID_PARAMETER),
+    // Windows looks only at this flag and at whether the size is reserved, which is the same here. The library of C
+    // of Revenant gives 1.
+    const SUSPENDED: u32 = 0x04;
+    let created = if flags & SUSPENDED == 0 {
+        thread::spawn(Start { function, argument, stack_size }, announce)
+    } else {
+        state::get().report.add_not_found("kernel32.dll: CreateThread, suspended".to_owned());
+        Err(Error::INVALID_PARAMETER)
     };
     value_or(0, created.and_then(|thread| add(Object::Thread(thread))))
 }
@@ -84,10 +95,10 @@ extern "stdcall" fn get_exit_code_thread(handle: u32, code: Address) -> i32 {
 
 extern "stdcall" fn sleep(milliseconds: u32) {
     thread::end_if_asked();
-    match milliseconds {
+    thread::waiting(|| match milliseconds {
         0 => std::thread::yield_now(),
         _ => std::thread::sleep(Duration::from_millis(milliseconds.into())),
-    }
+    });
     thread::end_if_asked();
 }
 
@@ -134,6 +145,10 @@ extern "stdcall" fn reset_event(handle: u32) -> i32 {
     success(event(handle).map(|event| event.reset()))
 }
 
+extern "stdcall" fn pulse_event(handle: u32) -> i32 {
+    success(event(handle).map(|event| event.pulse()))
+}
+
 /// As the names of events, the one of a mutex finds no other program.
 extern "stdcall" fn create_mutex(_security: Address, is_owned: i32, _name: Address) -> u32 {
     let owner = if is_owned == 0 { 0 } else { get_current_thread_id() };
@@ -149,9 +164,70 @@ extern "stdcall" fn release_mutex(handle: u32) -> i32 {
 }
 
 /// Linux shares the processors by itself, so the wish is only accepted.
+/// The handle that always means the thread that uses it, as in Windows.
+const THIS_THREAD: u32 = 0xFFFF_FFFE;
+
+/// Another handle of the same object, in the only process. The handle of the thread that calls, which is the same
+/// number for every thread, becomes one of that thread.
+extern "stdcall" fn duplicate_handle(
+    from_process: u32,
+    handle: u32,
+    to_process: u32,
+    to: Address,
+    _access: u32,
+    _inherited: i32,
+    options: u32,
+) -> i32 {
+    const CLOSE_SOURCE: u32 = 0x01;
+    let duplicate = || {
+        if from_process != THIS_PROCESS || to_process != THIS_PROCESS {
+            return Err(Error::INVALID_HANDLE);
+        }
+        let new = if handle == THIS_PROCESS {
+            THIS_PROCESS
+        } else {
+            let object = if handle == THIS_THREAD {
+                thread::current().map(Object::Thread)
+            } else if options & CLOSE_SOURCE == 0 {
+                state::get().objects().get(handle)
+            } else {
+                state::get().objects().remove(handle)
+            };
+            add(object.ok_or(Error::INVALID_HANDLE)?)?
+        };
+        Ok(to.write_u32(new)?)
+    };
+    success(duplicate())
+}
+
+extern "stdcall" fn get_current_thread() -> u32 {
+    THIS_THREAD
+}
+
+/// The thread of a handle, which may be the one of the thread that calls.
+fn thread_of(handle: u32) -> Result<Arc<thread::Thread>, Error> {
+    let object =
+        if handle == THIS_THREAD { thread::current().map(Object::Thread) } else { state::get().objects().get(handle) };
+    match object {
+        Some(Object::Thread(thread)) => Ok(thread),
+        _ => Err(Error::INVALID_HANDLE),
+    }
+}
+
+/// Returns how many times it was suspended before, or `u32::MAX`. It is stopped when this returns, unless it waits in
+/// Windows, from where it does not come back until it is resumed.
+extern "stdcall" fn suspend_thread(handle: u32) -> u32 {
+    value_or(u32::MAX, thread_of(handle).map(|thread| thread::suspend(&thread)))
+}
+
+extern "stdcall" fn resume_thread(handle: u32) -> u32 {
+    value_or(u32::MAX, thread_of(handle).map(|thread| thread::resume(&thread)))
+}
+
+/// Linux decides how long each thread runs.
 extern "stdcall" fn set_thread_priority(handle: u32, _priority: i32) -> i32 {
-    let object = state::get().objects().get(handle);
-    success(if matches!(object, Some(Object::Thread(_))) { Ok(()) } else { Err(Error::INVALID_HANDLE) })
+    let is_thread = handle == THIS_THREAD || matches!(state::get().objects().get(handle), Some(Object::Thread(_)));
+    success(if is_thread { Ok(()) } else { Err(Error::INVALID_HANDLE) })
 }
 
 fn time_limit(milliseconds: u32) -> Option<Duration> {
@@ -164,7 +240,7 @@ extern "stdcall" fn wait_for_multiple_objects(count: u32, handles: Address, all:
         WAIT_FAILED,
         read_signals(count, handles).map(|signals| {
             let signals: Vec<&Signal> = signals.iter().map(Waited::signal).collect();
-            let found = Signal::wait_for(&signals, all != 0, time_limit(milliseconds));
+            let found = thread::waiting(|| Signal::wait_for(&signals, all != 0, time_limit(milliseconds)));
             found.map_or(WAIT_TIMEOUT, |index| WAIT_OBJECT_0 + u32::try_from(index).unwrap_or(0))
         }),
     )
@@ -211,9 +287,9 @@ extern "stdcall" fn wait_for_single_object(handle: u32, milliseconds: u32) -> u3
     let limit = time_limit(milliseconds);
     let object = state::get().objects().get(handle);
     let done = match object {
-        Some(Object::Event(event)) => event.wait(limit),
-        Some(Object::Lock(lock)) => lock.take(get_current_thread_id(), limit),
-        Some(Object::Thread(thread)) => thread.ended.wait(limit),
+        Some(Object::Event(event)) => thread::waiting(|| event.wait(limit)),
+        Some(Object::Lock(lock)) => thread::waiting(|| lock.take(get_current_thread_id(), limit)),
+        Some(Object::Thread(other)) => thread::waiting(|| other.ended.wait(limit)),
         _ => return value_or(WAIT_FAILED, Err(Error::INVALID_HANDLE)),
     };
     if done { WAIT_OBJECT_0 } else { WAIT_TIMEOUT }

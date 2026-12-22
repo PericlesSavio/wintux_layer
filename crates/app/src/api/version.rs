@@ -20,9 +20,19 @@ pub fn exports() -> Vec<Export> {
 
 /// Reads the whole resource with the version of a file.
 fn read_version(path: Address) -> Result<Vec<u8>, Error> {
+    version_of(&locate_existing(&read_path(path)?)?.read()?)
+}
+
+/// The name of the product of the program of the game, from its version, if it has one.
+pub fn product_name() -> Option<String> {
+    let file = std::fs::read(&state::get().program.file).ok()?;
+    resources::version_text(&version_of(&file).ok()?, "ProductName")
+}
+
+/// The resource with the version, from the contents of a program.
+fn version_of(file: &[u8]) -> Result<Vec<u8>, Error> {
     const ONLY_ONE: u32 = 1;
-    let file = locate_existing(&read_path(path)?)?.read()?;
-    let program = Program::read(&file).map_err(|_| Error::BAD_EXE_FORMAT)?;
+    let program = Program::read(file).map_err(|_| Error::BAD_EXE_FORMAT)?;
     let image = program.image().map_err(|_| Error::BAD_EXE_FORMAT)?;
     let read = |rva| wintux_core::bytes::u32_at(&image, rva).ok();
     let found = (program.resources != 0)

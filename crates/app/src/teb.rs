@@ -24,7 +24,9 @@ pub const LAST_ERROR: u32 = 0x34;
 /// Values of `TlsSetValue`.
 const SLOTS: u32 = 0xE10;
 pub const SLOT_COUNT: u32 = 64;
-/// Ours, where Windows has nothing that a program uses: the stack to go back to when the thread ends.
+/// Ours, where Windows has nothing that a program uses: where we keep what we know of the thread.
+pub const THREAD: u32 = 0xFF8;
+/// Ours too: the stack to go back to when the thread ends.
 pub const HOST_STACK: u32 = 0xFFC;
 
 /// Marks the end of the list of exception handlers.

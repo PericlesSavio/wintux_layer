@@ -47,6 +47,42 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
 }
 
+/// English of the United States, the language of Windows when there is no other.
+pub const ENGLISH: u32 = 0x0409;
+
+/// The languages written in code page 1252: their number in Windows (its "LCID"), their name in Linux, and the short
+/// name that Windows gives them.
+/// Source: Microsoft, "[MS-LCID]: Windows Language Code Identifier Reference", and `GetLocaleInfoA` of Windows 98.
+const LANGUAGES: [(u32, &str, &str); 10] = [
+    (0x0416, "pt_BR", "PTB"),
+    (0x0816, "pt", "PTG"),
+    (0x080A, "es_MX", "ESM"),
+    (0x0C0A, "es", "ESN"),
+    (0x0809, "en_GB", "ENG"),
+    (ENGLISH, "en", "ENU"),
+    (0x040C, "fr", "FRA"),
+    (0x0407, "de", "DEU"),
+    (0x0410, "it", "ITA"),
+    (0x0413, "nl", "NLD"),
+];
+
+/// The language of the user for Windows, from the one of Linux, such as `pt_BR.UTF-8`. A language not written in code
+/// page 1252 is English, as on a Windows of the time without that language.
+pub fn windows_language(linux: &str) -> u32 {
+    let name = linux.split(['.', '@']).next().unwrap_or_default();
+    let language = name.split('_').next().unwrap_or_default();
+    let found = LANGUAGES
+        .iter()
+        .find(|(_, known, _)| *known == name)
+        .or_else(|| LANGUAGES.iter().find(|(_, known, _)| *known == language));
+    found.map_or(ENGLISH, |(number, ..)| *number)
+}
+
+/// The short name of a language of Windows, such as `PTB`, which programs put in the names of their files.
+pub fn short_language_name(number: u32) -> Option<&'static str> {
+    LANGUAGES.iter().find(|(known, ..)| *known == number).map(|(.., short)| *short)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +98,27 @@ mod tests {
         assert_eq!(encode("Ação€"), Some(vec![b'A', 0xE7, 0xE3, b'o', 0x80]));
         assert_eq!(encode("日本"), None);
         assert_eq!(encode_known("日é"), (vec![b'?', 0xE9], true));
+    }
+
+    #[test]
+    fn languages_of_linux_have_their_number_in_windows() {
+        assert_eq!(windows_language("pt_BR.UTF-8"), 0x0416);
+        assert_eq!(windows_language("pt_PT@euro"), 0x0816);
+        assert_eq!(windows_language("es_ES.UTF-8"), 0x0C0A);
+        assert_eq!(windows_language("es_MX"), 0x080A);
+        assert_eq!(windows_language("de_DE.UTF-8"), 0x0407);
+        assert_eq!(windows_language("en_US.UTF-8"), 0x0409);
+        assert_eq!(windows_language("ja_JP.UTF-8"), 0x0409, "not in code page 1252");
+        assert_eq!(windows_language("C"), 0x0409);
+        assert_eq!(windows_language(""), 0x0409);
+    }
+
+    #[test]
+    fn languages_have_their_short_names() {
+        assert_eq!(short_language_name(0x0416), Some("PTB"));
+        assert_eq!(short_language_name(0x0C0A), Some("ESN"));
+        assert_eq!(short_language_name(ENGLISH), Some("ENU"));
+        assert_eq!(short_language_name(0x0411), None, "Japanese");
     }
 
     #[test]

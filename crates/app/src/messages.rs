@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wintux_core::input::{Button, Input, Key};
+use wintux_core::cursor::Cursor;
+use wintux_core::input::{Button, Changes, Input, Key};
 use wintux_core::text::same_name;
 
 use crate::clock;
@@ -88,9 +89,16 @@ pub struct Window {
     pub width: i32,
     pub height: i32,
     pub needs_paint: bool,
+    /// Its title, or what is written in it.
+    pub text: Vec<u8>,
+    /// The window that it is inside of, or zero.
+    pub parent: u32,
+    /// The name of its class.
+    pub class: String,
 }
 
 pub const WS_VISIBLE: u32 = 0x1000_0000;
+pub const WS_CHILD: u32 = 0x4000_0000;
 
 /// The messages that wait for one thread.
 struct Queue {
@@ -121,9 +129,13 @@ pub struct Windows {
     created: u32,
     /// How many times the program showed the cursor, minus how many it hid it. Visible from zero up.
     pub cursor_count: i32,
+    /// The cursors that the program made, which WinTux draws over the game.
+    pub cursors: BTreeMap<u32, Cursor>,
     pub cursor: u32,
     /// The window that receives the keyboard and the mouse.
     pub active: Option<u32>,
+    /// A window inside the active one that receives the keyboard instead of it, such as a box to write in.
+    pub focus: Option<u32>,
     /// The window that asked for everything that the mouse does.
     pub capture: Option<u32>,
     pub pointer: (i32, i32),
@@ -131,10 +143,14 @@ pub struct Windows {
     pub moved: Option<(i32, i32)>,
     /// How far the mouse went since DirectInput last asked.
     pub motion: (i32, i32),
+    /// The keys that went down or up, for DirectInput.
+    pub key_changes: Changes,
     /// The keys and the buttons that are down.
     keys: BTreeMap<u8, Key>,
     /// The last character that each key wrote.
     characters: BTreeMap<u8, u8>,
+    /// Each key that was ever pressed, by its code: what it writes depends on the keyboard of the user.
+    pressed: BTreeMap<u8, Key>,
     has_caps_lock: bool,
     /// What the program knows from its messages: the keys and the buttons that are down, and the ones turned on.
     known: BTreeSet<u8>,
@@ -213,15 +229,30 @@ impl Windows {
         self.windows.get_mut(&handle)
     }
 
-    /// The window that comes right after another one, or the first. The newest is in front.
+    /// The window of the screen that comes right after another one, or the first. The newest is in front. Windows
+    /// inside others are not of the screen.
     pub fn below(&self, handle: Option<u32>) -> Option<u32> {
-        self.windows.range(..handle.unwrap_or(u32::MAX)).next_back().map(|(&next, _)| next)
+        let mut before = self.windows.range(..handle.unwrap_or(u32::MAX)).rev();
+        before.find(|(_, window)| window.style & WS_CHILD == 0).map(|(&next, _)| next)
+    }
+
+    /// The first window of the screen with a class and a title, each of them only when it is given.
+    pub fn find(&self, class: Option<&str>, title: Option<&[u8]>) -> Option<u32> {
+        let is_it = |window: &Window| {
+            window.style & WS_CHILD == 0
+                && class.is_none_or(|class| same_name(&window.class, class))
+                && title.is_none_or(|title| window.text == title)
+        };
+        self.windows.iter().rev().find(|(_, window)| is_it(window)).map(|(&handle, _)| handle)
     }
 
     pub fn remove(&mut self, handle: u32) {
         self.windows.remove(&handle);
         if self.active == Some(handle) {
             self.active = None;
+        }
+        if self.focus == Some(handle) {
+            self.focus = None;
         }
         if self.capture == Some(handle) {
             self.capture = None;
@@ -245,8 +276,32 @@ impl Windows {
         queue.changed.set();
     }
 
+    /// Asks the main window of the game to close, as Windows does when the user closes it: the active one, or the
+    /// one that holds it, or else the first window. Returns whether there was one.
+    pub fn ask_to_close(&mut self, time: u32) -> bool {
+        let mut window = self
+            .active
+            .or_else(|| self.windows.iter().find(|(_, window)| window.parent == 0).map(|(&handle, _)| handle));
+        while let Some(parent) =
+            window.and_then(|handle| self.windows.get(&handle)).map(|found| found.parent).filter(|&parent| parent != 0)
+        {
+            window = Some(parent);
+        }
+        let Some((window, thread)) = window.and_then(|handle| Some((handle, self.windows.get(&handle)?.thread))) else {
+            return false;
+        };
+        let pointer = self.pointer;
+        self.post(thread, Message { window, number: WM_CLOSE, first: 0, second: 0, time, pointer });
+        true
+    }
+
     pub fn quit(&mut self, thread: u32, code: u32) {
         self.queue(thread).quit = Some(code);
+    }
+
+    /// The cursor that the program made and shows now, and where it is.
+    pub fn drawn_cursor(&self) -> Option<(Cursor, (i32, i32))> {
+        self.cursors.get(&self.cursor).filter(|_| self.has_cursor()).map(|cursor| (cursor.clone(), self.pointer))
     }
 
     /// Whether the mouse can be seen: the program chose a cursor and did not hide it.
@@ -271,6 +326,11 @@ impl Windows {
         matches!(message.number, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
     }
 
+    /// A key that was pressed at least once, by its code.
+    pub fn pressed(&self, code: u8) -> Option<Key> {
+        self.pressed.get(&code).copied()
+    }
+
     /// The keys that are down now, whether the program has heard of them or not.
     pub fn keys_down(&self) -> impl Iterator<Item = &Key> {
         self.keys.values()
@@ -284,6 +344,17 @@ impl Windows {
     /// Whether a key or a button was down when the thread received its last message.
     pub fn is_down(&self, code: u8) -> bool {
         self.known.contains(&code)
+    }
+
+    /// Whether a key, or a button of the mouse by its code, is down now, whatever the program read from its messages.
+    pub fn is_down_now(&self, code: u8) -> bool {
+        let button = match code {
+            1 => Some(Button::Left),
+            2 => Some(Button::Right),
+            4 => Some(Button::Middle),
+            _ => None,
+        };
+        button.map_or_else(|| self.keys.contains_key(&code), |button| self.buttons.contains(&button))
     }
 
     /// Whether a key was pressed an odd number of times, as `Caps Lock` needs.
@@ -330,10 +401,15 @@ impl Windows {
         let (number, first, second) = match input {
             Input::Key { key, is_down } => {
                 let was_down = self.keys.contains_key(&key.code);
+                // A key held down repeats its message, and does not change.
+                if was_down != is_down {
+                    self.key_changes.add(&key, is_down, time);
+                }
                 let has_alt = self.keys.contains_key(&Key::ALT) && !self.keys.contains_key(&Key::CONTROL);
                 if is_down {
                     self.has_caps_lock ^= key.code == Key::CAPS_LOCK && !was_down;
                     self.keys.insert(key.code, key);
+                    self.pressed.insert(key.code, key);
                     let character = key.character(
                         self.keys.contains_key(&Key::SHIFT),
                         self.has_caps_lock,
@@ -379,7 +455,7 @@ impl Windows {
                 (number + change, self.mouse_state(), self.pointer_details())
             }
         };
-        let target = if matches!(input, Input::Key { .. }) { self.active } else { self.mouse_window() };
+        let target = if matches!(input, Input::Key { .. }) { self.focus.or(self.active) } else { self.mouse_window() };
         let Some((handle, owner)) = target.and_then(|handle| Some((handle, self.windows.get(&handle)?.thread))) else {
             return;
         };
@@ -579,7 +655,25 @@ mod tests {
             width: 640,
             height: 480,
             needs_paint: false,
+            text: Vec::new(),
+            parent: 0,
+            class: String::new(),
         }
+    }
+
+    #[test]
+    fn closing_asks_the_main_window() {
+        let mut windows = Windows::default();
+        assert!(!windows.ask_to_close(5));
+        let main = windows.add(window());
+        let inside = windows.add(Window { parent: main, thread: 2, ..window() });
+        windows.active = Some(inside);
+        assert!(windows.ask_to_close(5));
+        assert_eq!(windows.next(2, ANY, true), None);
+        assert_eq!(windows.next(1, ANY, true), Some(Message { time: 5, ..message(main, WM_CLOSE) }));
+        // Without an active one, the first window that is in no other.
+        windows.active = None;
+        assert!(windows.ask_to_close(6) && windows.next(1, ANY, true).map(|found| found.window) == Some(main));
     }
 
     /// Gives what the user did to an active window, and returns what it receives.
@@ -603,6 +697,30 @@ mod tests {
         assert_eq!(receive(&[a(true), a(true), a(false)]), expected);
         let expected = [(0x104, 0x12, 0x0038_0001), (0x104, 0x41, 0x201E_0001), (0x105, 0x12, 0xE038_0001)];
         assert_eq!(receive(&[key(Key::ALT, 0x38, true), a(true), key(Key::ALT, 0x38, false)]), expected);
+    }
+
+    #[test]
+    fn keys_go_to_the_window_with_the_focus() {
+        let mut windows = Windows::default();
+        windows.active = Some(windows.add(window()));
+        let inside = windows.add(Window { style: WS_CHILD, ..window() });
+        windows.focus = Some(inside);
+        windows.receive(key(b'A', 0x1E, true), 5);
+        assert_eq!(windows.next(1, ANY, true).map(|message| message.window), Some(inside));
+        assert_eq!(windows.below(None), windows.active);
+        windows.remove(inside);
+        windows.receive(key(b'A', 0x1E, false), 5);
+        assert_eq!(windows.next(1, ANY, true).map(|message| message.window), windows.active);
+    }
+
+    #[test]
+    fn keys_are_down_now_before_the_program_reads_them() {
+        let mut windows = Windows::default();
+        windows.active = Some(windows.add(window()));
+        windows.receive(key(b'A', 0x1E, true), 5);
+        windows.receive(Input::Button { button: Button::Right, is_down: true }, 5);
+        assert!(windows.is_down_now(b'A') && windows.is_down_now(2) && !windows.is_down(b'A'));
+        assert!(!windows.is_down_now(1) && !windows.is_down_now(b'B'));
     }
 
     #[test]

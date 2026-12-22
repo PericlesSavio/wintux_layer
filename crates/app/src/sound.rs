@@ -2,17 +2,19 @@
 
 #![deny(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use wintux_core::pulse::{self, COOKIE_SIZE, Message};
 use wintux_core::sound::{self, CHANNELS, RATE, Voice, Volume, WaveFormat};
 
 use crate::guest::Address;
+use crate::music;
+use crate::signal::Signal;
 use crate::state;
 use crate::thread;
 
@@ -25,6 +27,8 @@ pub struct Sound {
     /// The one that stands for the speakers, if the game asked for it.
     pub primary: Option<Primary>,
     pub volume: Volume,
+    /// The devices of `waveOutOpen`, by their handle.
+    pub wave_outs: BTreeMap<u32, WaveOut>,
     /// All that was heard, when it is to be saved.
     heard: Vec<u8>,
 }
@@ -37,23 +41,94 @@ pub struct Buffer {
     pub voice: Voice,
 }
 
+/// A device of `waveOut`: the blocks that the game wrote, played one after the other.
+pub struct WaveOut {
+    pub format: WaveFormat,
+    /// Set when the device opens, closes and finishes a block (`CALLBACK_EVENT`).
+    pub event: Option<Arc<Signal>>,
+    pub blocks: VecDeque<Block>,
+}
+
+/// A block of `waveOutWrite`: its `WAVEHDR`, and what of it is still to be heard.
+pub struct Block {
+    pub header: Address,
+    pub data: Address,
+    pub voice: Voice,
+}
+
+/// `WHDR_DONE` and `WHDR_INQUEUE`, in the flags of a `WAVEHDR`.
+pub const BLOCK_DONE: u32 = 0x01;
+pub const BLOCK_IN_QUEUE: u32 = 0x10;
+pub const BLOCK_FLAGS_AT: u32 = 16;
+
+impl WaveOut {
+    /// Adds the next moments of the blocks, one after the other, and gives back the ones that end.
+    fn mix(&mut self, sums: &mut [[f32; CHANNELS]]) {
+        let mut at = 0;
+        while at < sums.len() {
+            let Some(block) = self.blocks.front_mut() else { return };
+            let now = block.voice.frames_left().min(sums.len() - at);
+            let data = block.data;
+            block.voice.mix(&mut sums[at..at + now], |offset, into| {
+                // The game keeps the block until it is given back; if it does not, silence is heard.
+                let _ = data.after(offset).and_then(|from| from.read(into));
+            });
+            at += now;
+            if !block.voice.is_playing || now == 0 {
+                self.give_back();
+            }
+        }
+    }
+
+    /// The first block is done, and the game is told.
+    pub fn give_back(&mut self) {
+        if let Some(block) = self.blocks.pop_front() {
+            // The game may have taken the memory back, as it should not: then it cannot be told.
+            let _ = mark_done(block.header);
+        }
+        if let Some(event) = &self.event {
+            event.set();
+        }
+    }
+}
+
+fn mark_done(header: Address) -> Result<(), crate::guest::BadAddress> {
+    let flags = header.after(BLOCK_FLAGS_AT)?;
+    flags.write_u32(flags.read_u32()? & !BLOCK_IN_QUEUE | BLOCK_DONE)
+}
+
 pub struct Primary {
     pub object: u32,
     pub users: u32,
     /// Only remembered: we mix everything in our own format, which is at least as good.
     pub format: WaveFormat,
+    /// The volume of all the sounds of DirectSound together, in hundredths of decibels, as in the buffers.
+    pub volume: i32,
 }
 
 impl Sound {
-    /// The next moment of all the sounds together.
-    fn mix(&mut self, frames: usize) -> Vec<u8> {
+    /// The next moment of all the sounds together, with the music of the disc.
+    fn mix(&mut self, frames: usize, music: &[[f32; CHANNELS]]) -> Vec<u8> {
         let mut sums = vec![[0.0; CHANNELS]; frames];
+        // `waveOut` is apart from DirectSound and from its volume, as the music.
+        let mut waves = vec![[0.0; CHANNELS]; frames];
+        for device in self.wave_outs.values_mut() {
+            device.mix(&mut waves);
+        }
         for buffer in self.buffers.values_mut() {
             let memory = Address(buffer.memory);
             buffer.voice.mix(&mut sums, |offset, into| {
                 // The memory is ours and has the size of the voice, so this cannot fail.
                 let _ = memory.after(offset).and_then(|from| from.read(into));
             });
+        }
+        // The music of the disc has a volume of its own.
+        let all = sound::gain(self.primary.as_ref().map_or(0, |primary| primary.volume));
+        for (index, sums) in sums.iter_mut().enumerate() {
+            let music = music.get(index).copied().unwrap_or_default();
+            for ((sum, music), wave) in sums.iter_mut().zip(music).zip(waves[index]) {
+                *sum = *sum * all + music + wave;
+            }
         }
         self.volume.apply(&mut sums);
         sound::to_bytes(&sums)
@@ -94,12 +169,19 @@ fn pass_in_silence() -> ! {
     loop {
         steps += 1;
         std::thread::sleep((start + Duration::from_secs(steps) / 100).saturating_duration_since(Instant::now()));
+        let music = music::next(STEP);
         let mut sound = state::get().sound();
-        let data = sound.mix(STEP);
+        let data = sound.mix(STEP, &music);
         if is_kept {
             sound.heard.extend(data);
         }
     }
+}
+
+/// The next moments to be heard. The music is read before the sounds are locked, because the disc may be slow.
+fn next(frames: usize) -> Vec<u8> {
+    let music = music::next(frames);
+    state::get().sound().mix(frames, &music)
 }
 
 struct Server {
@@ -191,7 +273,7 @@ impl Server {
         loop {
             while wanted >= FRAME {
                 let now = wanted.min(MOST) / FRAME;
-                let data = state::get().sound().mix(now as usize);
+                let data = next(now as usize);
                 self.stream.write_all(&pulse::sound(channel, &data))?;
                 wanted -= now * FRAME;
             }
@@ -199,7 +281,7 @@ impl Server {
                 Some(Message::Wants(size)) => wanted = wanted.saturating_add(size),
                 Some(_) => {}
                 // The output may be asleep or gone. The game must not wait for it.
-                None => drop(state::get().sound().mix(STEP * 10)),
+                None => drop(next(STEP * 10)),
             }
         }
     }

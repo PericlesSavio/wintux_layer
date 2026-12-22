@@ -16,6 +16,7 @@ unsafe extern "stdcall" {
 #[link(name = "user32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
     fn GetDC(window: u32) -> u32;
+    fn GetWindowDC(window: u32) -> u32;
     fn ReleaseDC(window: u32, context: u32) -> i32;
 }
 
@@ -143,6 +144,9 @@ unsafe fn in_8_bits(draw: Object, window: u32) -> ! {
         let mut rect = [0; 4];
         GetClientRect(window, &mut rect);
         check("window covers the screen", rect == [0, 0, 640, 480]);
+        let mut point = [10, 20];
+        check("same point", ClientToScreen(window, &mut point) == 1 && point == [10, 20]);
+        check_error("no window", ClientToScreen(0x1234, &mut point) == 0, 1400);
         let mut mode = description(0);
         done("get mode", call!(draw, 12, &mut mode => *mut Description));
         check("mode is", (mode[3], mode[2], mode[4], mode[21]) == (640, 480, 640, 8));
@@ -189,6 +193,7 @@ unsafe fn in_8_bits(draw: Object, window: u32) -> ! {
         check("clipper has two users", call!(clipper, 2) == 1);
 
         let context = GetDC(window);
+        check("the whole window", GetWindowDC(window) == context);
         let mut system = [[9u8; 4]; 256];
         check("system colors", GetSystemPaletteEntries(context, 0, 256, &mut system) == 256);
         check(

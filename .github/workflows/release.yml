@@ -1,0 +1,42 @@
+# Each tag v* becomes a release with the program, built here from that tag.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup, already on the runner, installs the Rust of rust-toolchain.toml. The 32-bit program is linked by gcc.
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+
+      - name: Build
+        run: make build
+
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="wintux-$version-linux-x86"
+          mkdir -p "dist/$name"
+          cp target/i586-unknown-linux-musl/release/wintux README.md CHANGELOG.md LICENSE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
+          # The notes are the section of this version in the changelog.
+          awk -v heading="## $version " 'index($0, heading) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > dist/notes.md
+          test -s dist/notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --title "WinTux Layer $version" --notes-file dist/notes.md \
+            "dist/wintux-$version-linux-x86.tar.gz" dist/SHA256SUMS

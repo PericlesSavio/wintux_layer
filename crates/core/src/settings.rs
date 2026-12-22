@@ -23,6 +23,8 @@ pub struct Settings {
     pub volume: Option<u8>,
     /// The path of the disc is given to the game when it looks for one in the registry, as its installer wrote it.
     pub disc_in_registry: Option<bool>,
+    /// The pointer of the mouse is hidden over the game, even when the game shows it.
+    pub hide_pointer: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +63,7 @@ pub const CD: &str = "cd";
 pub const WINDOW: &str = "window";
 pub const VOLUME: &str = "volume";
 pub const DISC_IN_REGISTRY: &str = "disc-in-registry";
+pub const HIDE_POINTER: &str = "hide-pointer";
 const YES: &str = "yes";
 const NO: &str = "no";
 
@@ -107,16 +110,17 @@ pub fn read(file: &str, is_game: impl Fn(&str) -> bool) -> (Settings, Vec<Warnin
         match read_line(text) {
             Line::Section(name) => is_inside = is_game(name),
             Line::Setting(CD, value) if is_inside => settings.cd = Some(Value { text: value.to_owned(), line }),
-            Line::Setting(key @ (WINDOW | DISC_IN_REGISTRY), value) if is_inside => {
-                let place = if key == WINDOW { &mut settings.window } else { &mut settings.disc_in_registry };
+            Line::Setting(key @ (WINDOW | DISC_IN_REGISTRY | HIDE_POINTER), value) if is_inside => {
+                let (key, place) = match key {
+                    WINDOW => (WINDOW, &mut settings.window),
+                    DISC_IN_REGISTRY => (DISC_IN_REGISTRY, &mut settings.disc_in_registry),
+                    _ => (HIDE_POINTER, &mut settings.hide_pointer),
+                };
                 match value {
                     YES => *place = Some(true),
                     NO => *place = Some(false),
-                    _ => {
-                        let key = if key == WINDOW { WINDOW } else { DISC_IN_REGISTRY };
-                        warnings
-                            .push(Warning { line, kind: WarningKind::WrongValue { key, expected: "'yes' or 'no'" } });
-                    }
+                    _ => warnings
+                        .push(Warning { line, kind: WarningKind::WrongValue { key, expected: "'yes' or 'no'" } }),
                 }
             }
             Line::Setting(VOLUME, value) if is_inside => match read_volume(value) {
@@ -243,6 +247,16 @@ mod tests {
         assert_eq!(settings.disc_in_registry, None);
         let kind = WarningKind::WrongValue { key: DISC_IN_REGISTRY, expected: "'yes' or 'no'" };
         assert_eq!(warnings, [Warning { line: 6, kind }]);
+    }
+
+    #[test]
+    fn hidden_pointer_is_yes_or_no() {
+        let file = "[/a.exe]\nhide-pointer = yes\n[/b.exe]\nhide-pointer = no\n[/c.exe]\nhide-pointer = sim\n";
+        let read = |game: &str| read(file, |name| name == game);
+        assert_eq!((read("/a.exe").0.hide_pointer, read("/b.exe").0.hide_pointer), (Some(true), Some(false)));
+        let (settings, warnings) = read("/c.exe");
+        let kind = WarningKind::WrongValue { key: HIDE_POINTER, expected: "'yes' or 'no'" };
+        assert_eq!((settings.hide_pointer, warnings), (None, vec![Warning { line: 6, kind }]));
     }
 
     #[test]

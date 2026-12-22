@@ -2,12 +2,15 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use wintux_core::path::{Drive, WindowsPath};
+use wintux_core::path::{Drive, WindowsPath, may_be_short_name_of, short_name_starts_as};
 use wintux_core::text;
 
 use crate::api::error::{Error, success, value_or};
+use crate::api::kernel32::{drives, search};
 use crate::api::{Export, export};
 use crate::file::{Details, Item, OpenFile};
 use crate::folder::Place;
@@ -21,11 +24,15 @@ pub fn exports() -> Vec<Export> {
         export("CreateFileA", 28, create_file as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
         export("DeleteFileA", 4, delete_file as extern "stdcall" fn(_) -> _),
         export("GetFileAttributesA", 4, get_file_attributes as extern "stdcall" fn(_) -> _),
+        export("SetFileAttributesA", 8, set_file_attributes as extern "stdcall" fn(_, _) -> _),
         export("GetFileSize", 8, get_file_size as extern "stdcall" fn(_, _) -> _),
+        export("GetFileInformationByHandle", 8, get_file_information as extern "stdcall" fn(_, _) -> _),
         export("GetFileType", 4, get_file_type as extern "stdcall" fn(_) -> _),
         export("GetStdHandle", 4, get_std_handle as extern "stdcall" fn(_) -> _),
         export("ReadFile", 20, read_file as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("SetFilePointer", 16, set_file_pointer as extern "stdcall" fn(_, _, _, _) -> _),
+        export("SetEndOfFile", 4, set_end_of_file as extern "stdcall" fn(_) -> _),
+        export("FlushFileBuffers", 4, flush_file_buffers as extern "stdcall" fn(_) -> _),
         export("WriteFile", 20, write_file as extern "stdcall" fn(_, _, _, _, _) -> _),
     ]
 }
@@ -78,7 +85,7 @@ pub fn locate(path: &WindowsPath) -> Result<Place, Error> {
 }
 
 /// The folder of Windows, as `GetWindowsDirectoryA` says.
-const WINDOWS: &str = "WINDOWS";
+pub const WINDOWS: &str = "WINDOWS";
 
 /// Nothing can change on a CD-ROM.
 fn check_writable(path: &WindowsPath) -> Result<(), Error> {
@@ -94,7 +101,7 @@ pub fn locate_existing(path: &WindowsPath) -> Result<Item, Error> {
 }
 
 /// `C:\\WINDOWS`, where games keep their settings, is made in the folder of the game when one writes there first.
-fn make_windows_folder(path: &WindowsPath) -> Result<(), Error> {
+pub fn make_windows_folder(path: &WindowsPath) -> Result<(), Error> {
     let is_inside = path.drive == Drive::Game
         && path.parts.len() == 2
         && path.parts.first().is_some_and(|first| first.eq_ignore_ascii_case(WINDOWS));
@@ -118,7 +125,7 @@ extern "stdcall" fn create_file(
     value_or(INVALID_HANDLE_VALUE, open(path, access, disposition))
 }
 
-fn open(path: Address, access: u32, disposition: u32) -> Result<u32, Error> {
+pub fn open(path: Address, access: u32, disposition: u32) -> Result<u32, Error> {
     let windows_path = read_path(path)?;
     let write = access & (GENERIC_WRITE | GENERIC_ALL) != 0;
     if write || !matches!(disposition, OPEN_EXISTING | OPEN_ALWAYS) {
@@ -137,7 +144,12 @@ fn open(path: Address, access: u32, disposition: u32) -> Result<u32, Error> {
     };
     match (disposition, exists) {
         (CREATE_NEW, true) => return Err(Error::FILE_EXISTS),
-        (OPEN_EXISTING | TRUNCATE_EXISTING, false) => return Err(Error::FILE_NOT_FOUND),
+        (OPEN_EXISTING | TRUNCATE_EXISTING, false) => {
+            if let Item::Linux(place) = &item {
+                tell_if_copied_from_disc(&windows_path, place);
+            }
+            return Err(Error::FILE_NOT_FOUND);
+        }
         (TRUNCATE_EXISTING, _) if !write => return Err(Error::INVALID_PARAMETER),
         (CREATE_NEW..=TRUNCATE_EXISTING, _) => {}
         _ => return Err(Error::INVALID_PARAMETER),
@@ -161,9 +173,38 @@ fn open(path: Address, access: u32, disposition: u32) -> Result<u32, Error> {
     Ok(handle)
 }
 
-extern "stdcall" fn close_handle(handle: u32) -> i32 {
+/// Whether the user was told that the folder seems copied from the disc without the installer.
+static TOLD_SHORT_NAMES: AtomicBool = AtomicBool::new(false);
+
+/// A game that does not find a file may stop for good, as Age of Empires does while it starts a game. When the folder
+/// has a file with a short name of the disc in place of the long name asked for, the folder was copied from the disc
+/// without the installer, which gives the files their long names: the user is told, once.
+fn tell_if_copied_from_disc(asked: &WindowsPath, place: &Path) {
+    if TOLD_SHORT_NAMES.load(Ordering::Relaxed) {
+        return;
+    }
+    let (Some(folder), Some(long)) = (place.parent(), place.file_name().and_then(|name| name.to_str())) else { return };
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+    // The one that starts as the long name, if there is one, is the likeliest.
+    let likeliest = |name: &String| (!short_name_starts_as(name, long), name.clone());
+    let Some(short) = names.filter(|name| may_be_short_name_of(name, long)).min_by_key(likeliest) else { return };
+    TOLD_SHORT_NAMES.store(true, Ordering::Relaxed);
+    eprintln!(
+        "wintux: the game asks for '{asked}', and its folder has '{short}' instead: the folder seems copied from the \
+         disc without the installer of the game, which gives the files their long names. Install the game from its disc."
+    );
+    state::get().report.add_not_found(format!("file: {asked}, with {short} beside it, copied from the disc"));
+    crate::window::tell_copied_from_disc(&asked.to_string(), &short);
+}
+
+pub extern "stdcall" fn close_handle(handle: u32) -> i32 {
+    success(close(handle))
+}
+
+pub fn close(handle: u32) -> Result<(), Error> {
     let object = state::get().objects().remove(handle);
-    success(object.map(drop).ok_or(Error::INVALID_HANDLE))
+    object.map(drop).ok_or(Error::INVALID_HANDLE)
 }
 
 extern "stdcall" fn get_std_handle(which: i32) -> u32 {
@@ -173,6 +214,24 @@ extern "stdcall" fn get_std_handle(which: i32) -> u32 {
         -12 => Objects::ERROR_OUTPUT,
         _ => value_or(INVALID_HANDLE_VALUE, Err(Error::INVALID_HANDLE)),
     }
+}
+
+/// `BY_HANDLE_FILE_INFORMATION`: the attributes, three times, the drive, the size, the count of links and a number of
+/// the file.
+extern "stdcall" fn get_file_information(file: u32, to: Address) -> i32 {
+    success(open_file(file).and_then(|open| {
+        let (details, number) = open.details()?;
+        let drive = if matches!(*open, OpenFile::Disc { .. }) { Drive::Disc } else { Drive::Game };
+        let mut fields = vec![attributes(&details, drive)];
+        for time in [details.created, details.accessed, details.modified] {
+            let (low, high) = halves(time.map_or(0, search::file_time));
+            fields.extend([low, high]);
+        }
+        let (size_low, size_high) = halves(details.size);
+        let (number_low, number_high) = halves(number);
+        fields.extend([drives::SERIAL, size_high, size_low, 1, number_high, number_low]);
+        Ok(to.write_numbers(&fields)?)
+    }))
 }
 
 extern "stdcall" fn get_file_type(file: u32) -> u32 {
@@ -190,15 +249,20 @@ extern "stdcall" fn get_file_type(file: u32) -> u32 {
 /// Overlapped files do not exist yet, so the count of bytes is always needed.
 extern "stdcall" fn read_file(file: u32, data: Address, size: u32, count: Address, _overlapped: Address) -> i32 {
     success(count.write_u32(0).map_err(Error::from).and_then(|()| {
-        let object = state::get().objects().get(file).ok_or(Error::INVALID_HANDLE)?;
-        let (done, result) = match object {
-            Object::Input => copy_in(&mut io::stdin().lock(), data, size),
-            Object::File(file) => copy_in(&mut &*file, data, size),
-            _ => (0, Err(Error::INVALID_HANDLE)),
-        };
+        let (done, result) = read_into(file, data, size);
         count.write_u32(done)?;
         result
     }))
+}
+
+/// Reads up to `size` bytes. Returns how many were read, and whether something failed.
+pub fn read_into(file: u32, data: Address, size: u32) -> (u32, Result<(), Error>) {
+    let Some(object) = state::get().objects().get(file) else { return (0, Err(Error::INVALID_HANDLE)) };
+    match object {
+        Object::Input => copy_in(&mut io::stdin().lock(), data, size),
+        Object::File(file) => copy_in(&mut &*file, data, size),
+        _ => (0, Err(Error::INVALID_HANDLE)),
+    }
 }
 
 extern "stdcall" fn write_file(file: u32, data: Address, size: u32, count: Address, _overlapped: Address) -> i32 {
@@ -254,6 +318,19 @@ fn copy_out(file: &mut impl Write, data: Address, size: u32) -> (u32, Result<(),
     (done, file.flush().map_err(Error::from))
 }
 
+/// The file ends where its position is, growing or shrinking. Files of the disc cannot change.
+extern "stdcall" fn set_end_of_file(handle: u32) -> i32 {
+    success(open_file(handle).and_then(|file| match &*file {
+        OpenFile::Linux(linux) => Ok(linux.set_len((&*file).stream_position()?)?),
+        OpenFile::Disc { .. } => Err(Error::ACCESS_DENIED),
+    }))
+}
+
+/// What is written is out at once, so there is nothing left to write.
+extern "stdcall" fn flush_file_buffers(handle: u32) -> i32 {
+    success(open_file(handle).map(drop))
+}
+
 fn open_file(handle: u32) -> Result<Arc<OpenFile>, Error> {
     let object = state::get().objects().get(handle);
     match object {
@@ -281,11 +358,11 @@ fn file_size(file: u32, high: Address) -> Result<u32, Error> {
     Ok(low)
 }
 
-extern "stdcall" fn set_file_pointer(file: u32, distance: i32, high: Address, method: u32) -> u32 {
+pub extern "stdcall" fn set_file_pointer(file: u32, distance: i32, high: Address, method: u32) -> u32 {
     value_or(INVALID_LOW, move_position(file, distance, high, method))
 }
 
-fn move_position(file: u32, distance: i32, high: Address, method: u32) -> Result<u32, Error> {
+pub fn move_position(file: u32, distance: i32, high: Address, method: u32) -> Result<u32, Error> {
     let file = open_file(file)?;
     let distance = if high == Address(0) {
         i64::from(distance)
@@ -314,7 +391,7 @@ fn move_position(file: u32, distance: i32, high: Address, method: u32) -> Result
     Ok(low)
 }
 
-extern "stdcall" fn delete_file(path: Address) -> i32 {
+pub extern "stdcall" fn delete_file(path: Address) -> i32 {
     success(read_path(path).and_then(|path| {
         check_writable(&path)?;
         let Item::Linux(path) = locate_existing(&path)? else { return Err(Error::WRITE_PROTECT) };
@@ -340,6 +417,27 @@ extern "stdcall" fn get_file_attributes(path: Address) -> u32 {
         INVALID_FILE_ATTRIBUTES,
         read_path(path).and_then(|path| Ok(attributes(&locate_existing(&path)?.details()?, path.drive))),
     )
+}
+
+/// Only read-only is kept, as the permission to write of the owner. Hidden, system and archive have nothing to do in
+/// Linux, and folders are not read-only in Windows either.
+extern "stdcall" fn set_file_attributes(path: Address, attributes: u32) -> i32 {
+    let change = || {
+        let path = read_path(path)?;
+        check_writable(&path)?;
+        let Item::Linux(place) = locate_existing(&path)? else { return Err(Error::WRITE_PROTECT) };
+        let metadata = fs::metadata(&place)?;
+        if metadata.is_dir() {
+            return Ok(());
+        }
+        let mut permissions = metadata.permissions();
+        let mode = std::os::unix::fs::PermissionsExt::mode(&permissions);
+        let owner_writes = 0o200;
+        let mode = if attributes & ATTRIBUTE_READONLY == 0 { mode | owner_writes } else { mode & !owner_writes };
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, mode);
+        Ok(fs::set_permissions(place, permissions)?)
+    };
+    success(change())
 }
 
 /// Everything on a CD-ROM is read-only.
