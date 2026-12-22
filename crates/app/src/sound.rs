@@ -1,0 +1,206 @@
+//! What the game is playing, and the thread that takes it to the sound server.
+
+#![deny(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Once;
+use std::time::{Duration, Instant};
+
+use wintux_core::pulse::{self, COOKIE_SIZE, Message};
+use wintux_core::sound::{self, CHANNELS, RATE, Voice, Volume, WaveFormat};
+
+use crate::guest::Address;
+use crate::state;
+use crate::thread;
+
+/// The objects of DirectSound, by the address that the game has.
+#[derive(Default)]
+pub struct Sound {
+    /// How many users each `IDirectSound` has.
+    pub devices: BTreeMap<u32, u32>,
+    pub buffers: BTreeMap<u32, Buffer>,
+    /// The one that stands for the speakers, if the game asked for it.
+    pub primary: Option<Primary>,
+    pub volume: Volume,
+    /// All that was heard, when it is to be saved.
+    heard: Vec<u8>,
+}
+
+pub struct Buffer {
+    pub users: u32,
+    /// Where the game writes the sound. Copies made by `DuplicateSoundBuffer` share it.
+    pub memory: u32,
+    pub size: u32,
+    pub voice: Voice,
+}
+
+pub struct Primary {
+    pub object: u32,
+    pub users: u32,
+    /// Only remembered: we mix everything in our own format, which is at least as good.
+    pub format: WaveFormat,
+}
+
+impl Sound {
+    /// The next moment of all the sounds together.
+    fn mix(&mut self, frames: usize) -> Vec<u8> {
+        let mut sums = vec![[0.0; CHANNELS]; frames];
+        for buffer in self.buffers.values_mut() {
+            let memory = Address(buffer.memory);
+            buffer.voice.mix(&mut sums, |offset, into| {
+                // The memory is ours and has the size of the voice, so this cannot fail.
+                let _ = memory.after(offset).and_then(|from| from.read(into));
+            });
+        }
+        self.volume.apply(&mut sums);
+        sound::to_bytes(&sums)
+    }
+
+    /// A WAV file with everything since the start. `None` when the game never used sound.
+    pub fn file(&self) -> Option<Vec<u8>> {
+        (!self.heard.is_empty()).then(|| sound::wav(&self.heard))
+    }
+}
+
+/// Starts to play, once. A game without a sound server runs in silence, but its sounds still pass.
+pub fn start() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        let body = || {
+            thread::use_whole_precision();
+            if state::get().capture.is_none() {
+                let Err(error) = Server::connect().and_then(Server::run);
+                eprintln!("wintux: no sound: {error}");
+            }
+            pass_in_silence()
+        };
+        if let Err(error) = std::thread::Builder::new().stack_size(0x4_0000).spawn(body) {
+            eprintln!("wintux: no sound: {error}");
+        }
+    });
+}
+
+/// How much is mixed at once when nobody asks for an exact amount.
+const STEP: usize = RATE as usize / 100;
+
+/// Follows the clock.
+fn pass_in_silence() -> ! {
+    let is_kept = state::get().capture.is_some();
+    let start = Instant::now();
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        std::thread::sleep((start + Duration::from_secs(steps) / 100).saturating_duration_since(Instant::now()));
+        let mut sound = state::get().sound();
+        let data = sound.mix(STEP);
+        if is_kept {
+            sound.heard.extend(data);
+        }
+    }
+}
+
+struct Server {
+    stream: UnixStream,
+    /// What did not make a whole message yet.
+    received: Vec<u8>,
+}
+
+fn failure(text: impl Into<String>) -> io::Error {
+    io::Error::other(text.into())
+}
+
+/// Where the server listens, as its own programs find it.
+fn address() -> Option<PathBuf> {
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(server) = variable("PULSE_SERVER") {
+        return Some(server.to_str()?.strip_prefix("unix:")?.into());
+    }
+    let folder = variable("PULSE_RUNTIME_PATH").or_else(|| Some(variable("XDG_RUNTIME_DIR")?.join("pulse")))?;
+    Some(folder.join("native"))
+}
+
+/// Zeros when there is no file: many servers accept any program of the same user.
+fn cookie() -> [u8; COOKIE_SIZE] {
+    let folder = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let folder = folder.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")));
+    let file = folder.and_then(|folder| std::fs::read(folder.join("pulse/cookie")).ok());
+    file.and_then(|bytes| bytes.try_into().ok()).unwrap_or([0; COOKIE_SIZE])
+}
+
+impl Server {
+    fn connect() -> io::Result<Self> {
+        let address = address().ok_or_else(|| failure("there is no local sound server"))?;
+        let stream = UnixStream::connect(&address)
+            .map_err(|error| failure(format!("no sound server at {}: {error}", address.display())))?;
+        // Also how long the sounds of the game may stop when the server does not want any.
+        stream.set_read_timeout(Some(Duration::from_millis(100)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        Ok(Self { stream, received: Vec::new() })
+    }
+
+    /// `None` when nothing arrived in some time.
+    fn next(&mut self) -> io::Result<Option<Message>> {
+        loop {
+            let message = pulse::take(&mut self.received);
+            if let Some(message) = message.map_err(|_| failure("the sound server sent an impossible message"))? {
+                return Ok(Some(message));
+            }
+            let mut bytes = [0; 4096];
+            match self.stream.read(&mut bytes) {
+                Ok(0) => return Err(failure("the sound server closed the connection")),
+                Ok(size) => self.received.extend(&bytes[..size]),
+                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Ok(None),
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Sends a request and returns the numbers of its answer.
+    fn ask(&mut self, tag: u32, request: &[u8]) -> io::Result<Vec<u32>> {
+        const ATTEMPTS: u32 = 50;
+        self.stream.write_all(request)?;
+        for _ in 0..ATTEMPTS {
+            match self.next()? {
+                Some(Message::Answer { tag: found, numbers }) if found == tag => return Ok(numbers),
+                Some(Message::Refused { tag: found, reason }) if found == tag => {
+                    return Err(failure(format!("the sound server refused the request {tag} (error {reason})")));
+                }
+                _ => {}
+            }
+        }
+        Err(failure("the sound server does not answer"))
+    }
+
+    /// Plays until the server fails. It says when it needs more, so the game follows the rhythm of the sound card.
+    fn run(mut self) -> io::Result<std::convert::Infallible> {
+        const NAME: &str = "WinTux";
+        const FRAME: u32 = 4;
+        /// The server refuses messages larger than 64 KB.
+        const MOST: u32 = 0x4000;
+        self.ask(1, &pulse::authenticate(1, &cookie()))?;
+        self.ask(2, &pulse::set_name(2, NAME, std::process::id()))?;
+        let stream = self.ask(3, &pulse::create_stream(3, NAME))?;
+        // The number of the stream, the one of its volume and how much the server wants at first.
+        let [channel, _, mut wanted, ..] = stream[..] else {
+            return Err(failure("the sound server sent an answer that is too short"));
+        };
+        loop {
+            while wanted >= FRAME {
+                let now = wanted.min(MOST) / FRAME;
+                let data = state::get().sound().mix(now as usize);
+                self.stream.write_all(&pulse::sound(channel, &data))?;
+                wanted -= now * FRAME;
+            }
+            match self.next()? {
+                Some(Message::Wants(size)) => wanted = wanted.saturating_add(size),
+                Some(_) => {}
+                // The output may be asleep or gone. The game must not wait for it.
+                None => drop(state::get().sound().mix(STEP * 10)),
+            }
+        }
+    }
+}

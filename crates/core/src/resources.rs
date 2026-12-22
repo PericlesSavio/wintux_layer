@@ -1,0 +1,169 @@
+//! What a program carries inside its file: texts, shortcuts and its version. Layout from Microsoft's "PE Format"
+//! ("The .rsrc Section") and, for each kind, from its documentation of resource structures.
+//!
+//! The program may be a file or already be in memory, so every function receives how to read four bytes at an address
+//! relative to its base.
+
+use std::ops::Range;
+
+/// The kinds in use.
+pub const STRING: u32 = 6;
+pub const ACCELERATOR: u32 = 9;
+pub const VERSION: u32 = 16;
+
+/// Set when an entry leads to another table instead of to the data.
+const IS_TABLE: u32 = 0x8000_0000;
+
+/// What a kind or a resource is known by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Name {
+    Number(u32),
+    /// In any case.
+    Text(String),
+}
+
+/// Finds the description of a resource: the address of its data and its size. The first language is the one used.
+pub fn describe(root: u32, kind: &Name, name: &Name, read: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    let is_text = |entry: u32, wanted: &str| {
+        let start = (entry & IS_TABLE != 0).then(|| root.checked_add(entry & !IS_TABLE)).flatten()?;
+        let length = read(start)? & 0xFFFF;
+        let units: Option<Vec<u16>> =
+            (0..length).map(|index| Some((read(start.checked_add(index * 2)?)? >> 16) as u16)).collect();
+        Some(String::from_utf16_lossy(&units?).eq_ignore_ascii_case(wanted))
+    };
+    // From a table to what the entry that is wanted leads to.
+    let next = |table: u32, wanted: Option<&Name>| {
+        let counts = read(table.checked_add(12)?)?;
+        let (named, numbered) = (counts & 0xFFFF, counts >> 16);
+        let entries = table.checked_add(16)?;
+        let id = |index: u32| entries.checked_add(index * 8).and_then(&read);
+        // The ones known by a text come first.
+        let index = match wanted {
+            None => (named + numbered > 0).then_some(0)?,
+            Some(Name::Number(wanted)) => (named..named + numbered).find(|&index| id(index) == Some(*wanted))?,
+            Some(Name::Text(wanted)) => {
+                (0..named).find(|&index| id(index).and_then(|entry| is_text(entry, wanted)) == Some(true))?
+            }
+        };
+        read(entries.checked_add(index * 8 + 4)?)
+    };
+    let table = |entry: u32| (entry & IS_TABLE != 0).then(|| root.checked_add(entry & !IS_TABLE)).flatten();
+    let names = table(next(root, Some(kind))?)?;
+    let languages = table(next(names, Some(name))?)?;
+    let entry = next(languages, None)?;
+    if entry & IS_TABLE != 0 {
+        return None;
+    }
+    root.checked_add(entry)
+}
+
+/// Finds a resource known by numbers, and returns where its data is.
+pub fn find(root: u32, kind: u32, name: u32, read: impl Fn(u32) -> Option<u32>) -> Option<Range<u32>> {
+    let description = describe(root, &Name::Number(kind), &Name::Number(name), &read)?;
+    let start = read(description)?;
+    Some(start..start.checked_add(read(description.checked_add(4)?)?)?)
+}
+
+/// Texts are kept in groups of sixteen: the name of the group where one is.
+pub fn string_group(number: u16) -> u32 {
+    u32::from(number / 16) + 1
+}
+
+/// Finds a text in the data of its group. Each one has its length before it.
+pub fn string(group: &[u8], number: u16) -> Option<String> {
+    let mut units = group.as_chunks::<2>().0.iter().map(|&bytes| u16::from_le_bytes(bytes));
+    for _ in 0..number % 16 {
+        let length = usize::from(units.next()?);
+        if let Some(last) = length.checked_sub(1) {
+            units.nth(last)?;
+        }
+    }
+    let length = usize::from(units.next()?);
+    let text: Vec<u16> = units.take(length).collect();
+    (text.len() == length && length > 0).then(|| String::from_utf16_lossy(&text))
+}
+
+/// A combination of keys that means a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    /// A key, when `is_key`, or else a character.
+    pub code: u16,
+    pub command: u16,
+    pub is_key: bool,
+    pub with_shift: bool,
+    pub with_control: bool,
+    pub with_alt: bool,
+}
+
+/// Reads an entry of a table of shortcuts, and whether it is the last one.
+pub fn shortcut([flags, code, command]: [u16; 3]) -> (Shortcut, bool) {
+    let has = |flag: u16| flags & flag != 0;
+    let shortcut = Shortcut {
+        code,
+        command,
+        is_key: has(0x01),
+        with_shift: has(0x04),
+        with_control: has(0x08),
+        with_alt: has(0x10),
+    };
+    (shortcut, has(0x80))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytes::u32_at;
+    use crate::random::for_each_seed;
+
+    /// The three levels of tables, for the resource 5 of the kinds "Ab" and 6, at the address 8.
+    fn file() -> Vec<u8> {
+        let mut words = vec![0; 2];
+        // Each table: four words, with the counts in the last one, and the entries.
+        words.extend([0, 0, 0, 1 << 16 | 1, 0x8000_0060, 0x8000_0020, 6, 0x8000_0020]);
+        words.extend([0, 0, 0, 1 << 16 | 1, 0x8000_0000, 0, 5, 0x8000_0040]);
+        words.extend([0, 0, 0, 1 << 16, 0x409, 0x58]);
+        // The address and the size of the data, and the text.
+        words.extend([0x200, 0x30, 0x41_0002, 0x42]);
+        assert_eq!(words.len(), 28);
+        words.iter().flat_map(|word: &u32| word.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn resource_is_found_by_its_numbers() {
+        let file = file();
+        let find = |kind, name| find(8, kind, name, |rva| u32_at(&file, rva).ok());
+        assert_eq!(find(6, 5), Some(0x200..0x230));
+        assert_eq!(find(6, 4), None);
+        assert_eq!(find(7, 5), None);
+        let text =
+            |kind: &str| describe(8, &Name::Text(kind.to_owned()), &Name::Number(5), |rva| u32_at(&file, rva).ok());
+        assert_eq!((text("aB"), text("A"), text("ABC")), (Some(0x60), None, None));
+    }
+
+    #[test]
+    fn damaged_tables_never_panic() {
+        for_each_seed(20_000, |random| {
+            let mut file = file();
+            for _ in 0..=random.below(4) {
+                let place = random.below(112) as usize;
+                file[place] = random.byte();
+            }
+            let _ = find(random.size(), 6, 5, |rva| u32_at(&file, rva).ok());
+            let _ = find(8, 6, 5, |rva| u32_at(&file, rva).ok());
+            let _ = describe(8, &Name::Text("ab".to_owned()), &Name::Number(5), |rva| u32_at(&file, rva).ok());
+            let _ = string(&file, u16::from(random.byte()));
+        });
+    }
+
+    #[test]
+    fn text_is_found_in_its_group() {
+        let units: Vec<u16> = [2, 0x4F, 0xE1, 0, 1, 0x21, 3, 0x41].to_vec();
+        let group: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        assert_eq!((string_group(0), string_group(15), string_group(16)), (1, 1, 2));
+        assert_eq!(string(&group, 32), Some("Oá".to_owned()));
+        assert_eq!(string(&group, 33), None);
+        assert_eq!(string(&group, 34), Some("!".to_owned()));
+        // The group ends in the middle of this one.
+        assert_eq!(string(&group, 35), None);
+    }
+}

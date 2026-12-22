@@ -1,0 +1,387 @@
+//! Choosing another game, in the window that the desktop has for files.
+
+use std::env;
+use std::ffi::OsString;
+use std::io::{self, Read};
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use wintux_core::menu::Texts;
+use wintux_core::pe;
+
+use super::Window;
+use super::menu::language;
+use crate::folder::Disc;
+use crate::{run, state};
+
+#[derive(Clone, Copy)]
+pub(super) enum Wanted {
+    Game,
+    Disc,
+    DiscFolder,
+}
+
+/// Brings the file, or nothing when the user gave up.
+pub(super) type Choice = (Wanted, Receiver<io::Result<Option<PathBuf>>>);
+
+impl Window {
+    /// Starts to ask for a file. The current game keeps running meanwhile.
+    pub(super) fn choose(&mut self, wanted: Wanted) -> io::Result<()> {
+        if self.choice.is_some() {
+            return Ok(());
+        }
+        let (sender, choice) = mpsc::channel();
+        // Nobody may be waiting any more, if the game ended.
+        std::thread::Builder::new().stack_size(0x4_0000).spawn(move || _ = sender.send(ask(wanted)))?;
+        self.choice = Some((wanted, choice));
+        Ok(())
+    }
+
+    /// Uses the file that was chosen, if there is one.
+    pub(super) fn open_chosen(&mut self) -> io::Result<()> {
+        let from_box = DISC_FROM_BOX.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(disc) = from_box {
+            self.menu.disc = Some(name(&disc));
+            self.set_title(&format!(" - CD: {}", name(&disc)))?;
+        }
+        let Some((wanted, choice)) = &self.choice else { return Ok(()) };
+        let wanted = *wanted;
+        let result = match choice.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(()),
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => Ok(None),
+        };
+        self.choice = None;
+        let texts = Texts::of(&language());
+        match (result, wanted) {
+            (Ok(None), _) => Ok(()),
+            (Ok(Some(file)), Wanted::Game) => {
+                let reason = change_to(&file, self.disc.as_deref(), texts);
+                self.refuse(&file, &reason, texts.not_opened)
+            }
+            (Ok(Some(file)), Wanted::Disc | Wanted::DiscFolder) => self.use_disc(file, texts),
+            (Err(error), _) => {
+                eprintln!("wintux: no window to choose a file: {error}");
+                self.set_title(&format!(" - {}", texts.no_dialog))
+            }
+        }
+    }
+
+    /// Starts the game again with this disc or, without a game, keeps it for the one that will be chosen.
+    fn use_disc(&mut self, disc: PathBuf, texts: &Texts) -> io::Result<()> {
+        let opened = match Disc::open(&disc) {
+            Ok(opened) => opened,
+            Err(error) => {
+                eprintln!("wintux: {error}");
+                return self.refuse(&disc, texts.only_iso, texts.no_disc);
+            }
+        };
+        let program = &state::get().program;
+        if program.is_game() && crate::api::user32::is_waiting() {
+            // The game asks for its disc: it gets it now, and the user answers its box.
+            save_disc(&disc, &program.file);
+            state::get().folder.change_disc(opened);
+            crate::api::user32::try_again();
+            self.menu.disc = Some(name(&disc));
+            return self.set_title(&format!(" - CD: {}", name(&disc)));
+        }
+        if program.is_game() {
+            save_disc(&disc, &program.file);
+            let reason = start_again(Some(&disc));
+            return self.refuse(&disc, &reason, texts.no_disc);
+        }
+        self.menu.disc = Some(name(&disc));
+        self.set_title(&format!(" - CD: {}", name(&disc)))?;
+        self.disc = Some(disc);
+        Ok(())
+    }
+
+    /// Starts the game again, with the disc that it has. Goes on with the current one if that is not possible.
+    pub(super) fn restart(&mut self) -> io::Result<()> {
+        let program = &state::get().program;
+        // Without one that was asked for, the saved one is used again.
+        let reason = start_again(program.asked_disc.as_deref());
+        self.refuse(&program.file, &reason, Texts::of(&language()).not_opened)
+    }
+
+    /// Says what this program is.
+    pub(super) fn show_about(&mut self) -> io::Result<()> {
+        const NAME: &str = concat!("WinTux Layer ", env!("CARGO_PKG_VERSION"));
+        let text = format!("{NAME}\n\n{}", Texts::of(&language()).about_text);
+        std::thread::Builder::new().stack_size(0x4_0000).spawn(move || _ = show(Message::About, &text))?;
+        // Also for who does not have a program for this.
+        self.set_title(concat!(" ", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// Tells the user why a file was not used.
+    fn refuse(&mut self, file: &Path, reason: &str, title: &str) -> io::Result<()> {
+        eprintln!("wintux: {}: {reason}", file.display());
+        // The game goes on while the user reads. Without a program for this, the title still says it.
+        let text = format!("{}\n\n{reason}", file.display());
+        std::thread::Builder::new().stack_size(0x4_0000).spawn(move || _ = show(Message::Warning, &text))?;
+        self.set_title(&format!(" - {title}"))
+    }
+}
+
+/// The name of a disc, as the user sees it: of its image or of its folder.
+pub(super) fn name(disc: &Path) -> String {
+    disc.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// A disc chosen in a box of the game, which the window still has to show in its menu and title.
+static DISC_FROM_BOX: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Asks for a disc while the game waits in one of its boxes, and puts it in the drive. Returns whether there is one.
+pub fn choose_disc_for_box() -> bool {
+    let disc = match ask(Wanted::Disc) {
+        Ok(Some(disc)) => disc,
+        Ok(None) => return false,
+        Err(error) => {
+            eprintln!("wintux: no window to choose a file: {error}");
+            return false;
+        }
+    };
+    let opened = match Disc::open(&disc) {
+        Ok(opened) => opened,
+        Err(error) => {
+            eprintln!("wintux: {error}");
+            let texts = Texts::of(&language());
+            _ = show(Message::Warning, &format!("{}\n\n{}", disc.display(), texts.only_iso));
+            return false;
+        }
+    };
+    save_disc(&disc, &state::get().program.file);
+    state::get().folder.change_disc(opened);
+    *DISC_FROM_BOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(disc);
+    true
+}
+
+/// Shows the window of the desktop and waits for the user.
+fn ask(wanted: Wanted) -> io::Result<Option<PathBuf>> {
+    let texts = Texts::of(&language());
+    let program = &state::get().program;
+    let is_game = program.is_game();
+    let (title, patterns) = match wanted {
+        Wanted::Game => (texts.choose, "*.exe *.EXE *.Exe"),
+        Wanted::Disc => (
+            if is_game { texts.choose_disc_again } else { texts.choose_disc },
+            "*.iso *.ISO *.Iso *.cue *.CUE *.Cue *.bin *.BIN *.Bin",
+        ),
+        Wanted::DiscFolder => (if is_game { texts.choose_folder_again } else { texts.choose_folder }, ""),
+    };
+    let folder = program.file.parent().map(Path::to_owned).or_else(env::home_dir).unwrap_or_default();
+    let mut kdialog = Command::new("kdialog");
+    let mut zenity = Command::new("zenity");
+    // With a slash at the end, it is a folder and not a file.
+    let mut start = OsString::from("--filename=");
+    start.push(folder.join(""));
+    zenity.args(["--file-selection", "--title", title]).arg(start);
+    if matches!(wanted, Wanted::DiscFolder) {
+        kdialog.args(["--title", title, "--getexistingdirectory"]).arg(&folder);
+        zenity.arg("--directory");
+    } else {
+        kdialog.args(["--title", title, "--getopenfilename"]).arg(&folder).arg(patterns);
+        zenity.args(["--file-filter", patterns]);
+    }
+    let output = run_first(kdialog, zenity)?;
+    let mut path = output.stdout;
+    if path.last() == Some(&b'\n') {
+        path.pop();
+    }
+    Ok((output.status.success() && !path.is_empty()).then(|| OsString::from_vec(path).into()))
+}
+
+#[derive(Clone, Copy)]
+enum Message {
+    Warning,
+    About,
+    Error,
+}
+
+/// Tells the user, who may not see the terminal, why the game stopped. Waits until it is read.
+pub fn show_failure(reason: &str, report: Option<&Path>) {
+    let texts = Texts::of(&language());
+    let mut text = format!(
+        "{}
+
+{}
+
+{reason}",
+        texts.failed,
+        state::get().program.file.display()
+    );
+    if let Some(report) = report {
+        text.push_str(&format!("\n\n{} {}", texts.report_in, report.display()));
+    }
+    _ = show(Message::Error, &text);
+}
+
+/// Shows a box of the game with its buttons, and waits for the user to choose one. `None` without a program for this.
+pub fn ask_buttons(title: &str, text: &str, buttons: &[String]) -> Option<usize> {
+    let mut kdialog = Command::new("kdialog");
+    let mut zenity = Command::new("zenity");
+    kdialog.args(["--title", title]);
+    zenity.args(["--title", title, "--no-markup", "--text", text]);
+    match buttons {
+        [] | [_] => {
+            kdialog.args(["--msgbox", text]);
+            zenity.args(["--info", "--ok-label", buttons.first().map_or("OK", String::as_str)]);
+        }
+        [first, second] => {
+            kdialog.args(["--yes-label", first, "--no-label", second, "--yesno", text]);
+            zenity.args(["--question", "--ok-label", first, "--cancel-label", second]);
+        }
+        [first, second, third, ..] => {
+            kdialog.args(["--yes-label", first, "--no-label", second, "--cancel-label", third, "--yesnocancel", text]);
+            zenity.args(["--question", "--ok-label", first, "--cancel-label", second, "--extra-button", third]);
+        }
+    }
+    let is_kde = env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("KDE"));
+    let [first, second] = if is_kde { [kdialog, zenity] } else { [zenity, kdialog] };
+    let output = match output_until_stopped(first) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => output_until_stopped(second),
+        output => output,
+    }
+    .ok()?;
+    // `zenity` writes the extra button, and ends as with the second.
+    if buttons.len() > 2 && output.stdout.starts_with(buttons[2].as_bytes()) {
+        return Some(2);
+    }
+    let chosen = usize::try_from(output.status.code()?).ok()?;
+    Some(chosen.min(buttons.len().saturating_sub(1)))
+}
+
+/// Shows a text and waits for the user to close it.
+fn show(message: Message, text: &str) -> io::Result<Output> {
+    const TITLE: &str = "WinTux Layer";
+    let (for_kdialog, for_zenity) = match message {
+        Message::Warning => ("--sorry", "--warning"),
+        Message::About => ("--msgbox", "--info"),
+        Message::Error => ("--error", "--error"),
+    };
+    let mut kdialog = Command::new("kdialog");
+    kdialog.args(["--title", TITLE, for_kdialog, text]);
+    let mut zenity = Command::new("zenity");
+    zenity.args([for_zenity, "--no-markup", "--title", TITLE, "--text", text]);
+    run_first(kdialog, zenity)
+}
+
+/// Runs the one that matches the desktop, or the other when it is not installed.
+fn run_first(kdialog: Command, zenity: Command) -> io::Result<Output> {
+    let is_kde = env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("KDE"));
+    let [first, second] = if is_kde { [kdialog, zenity] } else { [zenity, kdialog] };
+    match output(first) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => output(second),
+        output => output,
+    }
+}
+
+/// The box of the game that the user sees, which `stop_asking` closes.
+static ASKING: Mutex<Option<Child>> = Mutex::new(None);
+
+fn asking() -> MutexGuard<'static, Option<Child>> {
+    ASKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Closes the box of the game, if there is one. Its answer is then `None`.
+pub fn stop_asking() {
+    if let Some(child) = asking().as_mut() {
+        let _ = child.kill();
+    }
+}
+
+/// As `output`, but the command may be stopped meanwhile.
+fn output_until_stopped(mut command: Command) -> io::Result<Output> {
+    const STEP: Duration = Duration::from_millis(50);
+    let (mut ours, theirs) = UnixStream::pair()?;
+    command.stdin(Stdio::null()).stdout(OwnedFd::from(theirs)).stderr(Stdio::null());
+    *asking() = Some(command.spawn()?);
+    drop(command);
+    let status = loop {
+        let mut asking = asking();
+        let ended = asking.as_mut().map(Child::try_wait).transpose()?.flatten();
+        if let Some(status) = ended {
+            *asking = None;
+            break status;
+        }
+        drop(asking);
+        std::thread::sleep(STEP);
+    };
+    Ok(Output { status, stdout: read_written(&mut ours)?, stderr: Vec::new() })
+}
+
+/// What is already written, without waiting for the rest.
+fn read_written(ours: &mut UnixStream) -> io::Result<Vec<u8>> {
+    ours.set_nonblocking(true)?;
+    let mut written = Vec::new();
+    match ours.read_to_end(&mut written) {
+        Err(error) if error.kind() != io::ErrorKind::WouldBlock => Err(error),
+        _ => Ok(written),
+    }
+}
+
+/// What the command wrote, once it ended. `kdialog` leaves helpers behind that keep its output open, so the end of
+/// the output never comes: only what is already written is read.
+fn output(mut command: Command) -> io::Result<Output> {
+    let (mut ours, theirs) = UnixStream::pair()?;
+    command.stdin(Stdio::null()).stdout(OwnedFd::from(theirs)).stderr(Stdio::null());
+    let mut child = command.spawn()?;
+    // The command keeps its own copy of the other end.
+    drop(command);
+    let status = child.wait()?;
+    Ok(Output { status, stdout: read_written(&mut ours)?, stderr: Vec::new() })
+}
+
+/// Becomes another `wintux`, with this game. Returns only if that is not possible, and then the current one goes on.
+fn change_to(file: &Path, disc: Option<&Path>, texts: &Texts) -> String {
+    match std::fs::read(file) {
+        Err(error) => return error.to_string(),
+        Ok(data) => {
+            if let Err(error) = pe::Program::read_game(&data) {
+                return texts.refusal(&error);
+            }
+        }
+    }
+    let mut command = another();
+    if let Some(disc) = disc {
+        save_disc(disc, file);
+        command.arg("--cd").arg(disc);
+    }
+    command.arg(file).exec().to_string()
+}
+
+/// Becomes another `wintux`, with the same game as it is now. Returns only if that is not possible.
+fn start_again(disc: Option<&Path>) -> String {
+    let state = state::get();
+    let mut command = another();
+    if let Some(disc) = disc {
+        command.arg("--cd").arg(disc);
+    }
+    let volume = state.sound().volume.percent();
+    // The menu is only in the window. What comes after `--` is for the game, even when it looks like an option.
+    command
+        .args(["--window", "--volume", &volume.to_string()])
+        .arg(&state.program.file)
+        .arg("--")
+        .args(&state.program.arguments);
+    command.exec().to_string()
+}
+
+/// Also right when the file of `wintux` was replaced by a new version.
+fn another() -> Command {
+    Command::new("/proc/self/exe")
+}
+
+/// If it cannot be saved, the game still has it this time.
+fn save_disc(disc: &Path, file: &Path) {
+    if let Err(error) = run::save_disc(disc, file) {
+        eprintln!("wintux: the disc was not saved: {error}");
+    }
+}

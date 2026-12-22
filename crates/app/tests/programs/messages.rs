@@ -1,0 +1,144 @@
+//! Creates a window and exchanges messages with it.
+
+#![no_std]
+#![no_main]
+
+mod windows;
+use core::ptr::null;
+use windows::*;
+
+static mut HISTORY: [u8; 32] = [0; 32];
+static mut LENGTH: usize = 0;
+
+/// Remembers one letter for each message.
+fn remember(number: u32) {
+    let letter = match number {
+        0x81 => b'n',
+        0x01 => b'c',
+        0x18 => b's',
+        0x1C => b'A',
+        0x06 => b'a',
+        0x07 => b'f',
+        0x05 => b'S',
+        0x03 => b'M',
+        0x0F => b'p',
+        0x02 => b'd',
+        0x82 => b'e',
+        0x400 => b'!',
+        _ => b'?',
+    };
+    // SAFETY: the messages of this program all come in one thread, and the last place stays zero.
+    unsafe {
+        let length = LENGTH;
+        if length < 31 {
+            (&raw mut HISTORY).cast::<u8>().add(length).write(letter);
+            LENGTH = length + 1;
+        }
+    }
+}
+
+/// The letters since the last call.
+fn came(name: &str, expected: &[u8]) {
+    // SAFETY: as above.
+    unsafe {
+        let history = (&raw const HISTORY).read_volatile();
+        check(name, text(&history) == expected);
+        (&raw mut HISTORY).write_volatile([0; 32]);
+        LENGTH = 0;
+    }
+}
+
+extern "stdcall" fn procedure(window: u32, number: u32, first: u32, second: u32) -> u32 {
+    remember(number);
+    // SAFETY: the functions take numbers, and a creation message brings its structure.
+    unsafe {
+        match number {
+            0x01 => {
+                let details = &*(second as *const [u32; 12]);
+                check("details", details[0] == 77 && details[4..8] == [200, 300, 20, 10] && details[8] == 0x9000_0000);
+                0
+            }
+            0x02 => {
+                PostQuitMessage(9);
+                0
+            }
+            0x400 => first + second,
+            0x401 => u32::MAX,
+            _ => DefWindowProcA(window, number, first, second),
+        }
+    }
+}
+
+extern "stdcall" fn refuses(_window: u32, number: u32, _first: u32, _second: u32) -> u32 {
+    if number == 1 { u32::MAX } else { 1 }
+}
+
+extern "stdcall" fn posts(window: u32) -> u32 {
+    // SAFETY: the functions take numbers.
+    unsafe {
+        Sleep(50);
+        PostMessageA(window, 0x400, 5, 6) as u32
+    }
+}
+
+fn class(name: &core::ffi::CStr, procedure: extern "stdcall" fn(u32, u32, u32, u32) -> u32) -> [u32; 10] {
+    [0, procedure as *const () as u32, 0, 8, 0, 0, 0, 0, 0, name.as_ptr() as u32]
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn start() -> ! {
+    // SAFETY: every pointer is valid during the call that receives it.
+    unsafe {
+        let atom = RegisterClassA(&class(c"Game", procedure));
+        check("class", atom != 0);
+        check_error("same class", RegisterClassA(&class(c"GAME", procedure)) == 0, 1410);
+        let create = |class: *const i8, style| CreateWindowExA(8, class, null(), style, 10, 20, 300, 200, 0, 0, 1, 77);
+        check_error("no such class", create(c"Other".as_ptr(), 0) == 0, 1407);
+        RegisterClassA(&class(c"Refuses", refuses));
+        check("refused", create(c"Refuses".as_ptr(), 0) == 0);
+
+        // Popup and visible.
+        let window = create(atom as usize as *const i8, 0x9000_0000);
+        check("window", window != 0);
+        came("created", b"ncsAafSM");
+        let mut rect = [9; 4];
+        check("size", GetClientRect(window, &mut rect) != 0 && rect == [0, 0, 300, 200]);
+        check("styles", GetWindowLongA(window, -16) == 0x9000_0000 && GetWindowLongA(window, -20) == 8);
+        check("own bytes", SetWindowLongA(window, 4, 55) == 0 && GetWindowLongA(window, 4) == 55);
+        check_error("no more bytes", GetWindowLongA(window, 6) == 0, 1413);
+        check("user data", SetWindowLongA(window, -21, 3) == 0 && SetWindowLongA(window, -21, 4) == 3);
+
+        check("paint", UpdateWindow(window) != 0);
+        came("painted", b"p");
+        check("paint once", UpdateWindow(window) != 0);
+        came("not again", b"");
+        check("answer", SendMessageA(window, 0x400, 30, 12) == 42);
+        came("sent", b"!");
+
+        let mut message = [0; 7];
+        check("nothing", PeekMessageA(&mut message, 0, 0, 0, 1) == 0);
+        PostMessageA(window, 0x400, 1, 2);
+        check("look", PeekMessageA(&mut message, window, 0, 0, 0) != 0 && message[..4] == [window, 0x400, 1, 2]);
+        check("outside", PeekMessageA(&mut message, window, 0x500, 0x600, 1) == 0);
+        check("take", PeekMessageA(&mut message, 0, 0x400, 0x400, 1) != 0);
+        check("gone", PeekMessageA(&mut message, 0, 0, 0, 1) == 0);
+        check("dispatch", TranslateMessage(&message) == 0 && DispatchMessageA(&message) == 3);
+        came("dispatched", b"!");
+
+        let mut id = 0;
+        CloseHandle(CreateThread(0, 0, posts, window, 0, &mut id));
+        check("wait", GetMessageA(&mut message, 0, 0, 0) == 1 && message[1..4] == [0x400, 5, 6]);
+
+        check("hide", ShowWindow(window, 0) != 0 && ShowWindow(window, 5) == 0);
+        came("hidden and back", b"ssAafSM");
+        PostMessageA(window, 0x10, 0, 0);
+        while GetMessageA(&mut message, 0, 0, 0) > 0 {
+            DispatchMessageA(&message);
+        }
+        check("code", message[1] == 0x12 && message[2] == 9);
+        came("closed", b"?sde");
+        check_error("window is gone", SendMessageA(window, 0x400, 0, 0) == 0, 1400);
+    }
+    print(b"ok");
+    finish(0)
+}

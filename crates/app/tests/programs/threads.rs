@@ -1,0 +1,199 @@
+//! Threads, each with its own `fs`, and the ways of waiting for each other.
+
+#![no_std]
+#![no_main]
+
+mod windows;
+use core::arch::asm;
+use core::ptr::{null_mut, read_volatile, write_volatile};
+use windows::*;
+
+#[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "stdcall" {
+    fn InterlockedDecrement(number: *mut i32) -> i32;
+    fn InterlockedIncrement(number: *mut i32) -> i32;
+    fn TerminateThread(thread: u32, code: u32) -> i32;
+    fn WaitForMultipleObjects(count: u32, objects: *const u32, needs_all: i32, milliseconds: u32) -> u32;
+}
+
+const INFINITE: u32 = u32::MAX;
+const TIMEOUT: u32 = 258;
+const ROUNDS: u32 = 20_000;
+
+static mut SECTION: [u32; 6] = [0; 6];
+static mut COUNTER: u32 = 0;
+static mut SLOT: u32 = 0;
+static mut EVENT: u32 = 0;
+static mut LEAF: u32 = 0;
+/// How many times the thread that is ended by another one went round.
+static mut ROUNDS_LEFT: u32 = 0;
+
+fn fs(offset: u32) -> u32 {
+    let value;
+    // SAFETY: reads what every Windows program may read.
+    unsafe { asm!("mov {0:e}, fs:[{1:e}]", out(reg) value, in(reg) offset) };
+    value
+}
+
+/// What must be true in every thread.
+fn check_thread() {
+    let here = 0u32;
+    let address = &raw const here as u32;
+    // SAFETY: the functions have no requirements.
+    let id = unsafe { GetCurrentThreadId() };
+    check("its own structure", fs(0x24) == id && unsafe { *((fs(0x18) + 0x24) as *const u32) } == id);
+    check("no exception handler", fs(0) == INFINITE);
+    check("inside its stack", fs(8) <= address && address < fs(4) && fs(4) < 0x8000_0000);
+}
+
+extern "stdcall" fn go_round(_argument: u32) -> u32 {
+    loop {
+        // SAFETY: only this thread writes it.
+        unsafe {
+            write_volatile(&raw mut ROUNDS_LEFT, read_volatile(&raw const ROUNDS_LEFT) + 1);
+            Sleep(1);
+        }
+    }
+}
+
+extern "stdcall" fn count(argument: u32) -> u32 {
+    check_thread();
+    // SAFETY: the critical section protects the counter.
+    unsafe {
+        check("clean slot", TlsGetValue(SLOT) == 0);
+        TlsSetValue(SLOT, argument);
+        SetLastError(argument);
+        for _ in 0..ROUNDS {
+            EnterCriticalSection(&raw mut SECTION);
+            EnterCriticalSection(&raw mut SECTION);
+            write_volatile(&raw mut COUNTER, read_volatile(&raw const COUNTER) + 1);
+            LeaveCriticalSection(&raw mut SECTION);
+            LeaveCriticalSection(&raw mut SECTION);
+        }
+        check("its own last error", GetLastError() == argument);
+        check("its own slot", TlsGetValue(SLOT) == argument);
+    }
+    argument * 10
+}
+
+/// A thread created by a thread created by a thread.
+extern "stdcall" fn nest(depth: u32) -> u32 {
+    check_thread();
+    if depth > 0 {
+        // SAFETY: the function takes a number.
+        unsafe {
+            let inner = CreateThread(0, 0, nest, depth - 1, 0, null_mut());
+            check("inner thread", inner != 0 && WaitForSingleObject(inner, INFINITE) == 0);
+            CloseHandle(inner);
+            ExitThread(depth);
+        }
+    }
+    // SAFETY: only the last thread writes.
+    unsafe { write_volatile(&raw mut LEAF, 1) };
+    0
+}
+
+extern "stdcall" fn signal_later(_: u32) -> u32 {
+    // SAFETY: the event was created before the thread.
+    unsafe {
+        Sleep(30);
+        SetEvent(EVENT);
+    }
+    0
+}
+
+extern "stdcall" fn quick(_: u32) -> u32 {
+    0
+}
+
+extern "stdcall" fn last(_: u32) -> u32 {
+    // SAFETY: the function has no requirements.
+    unsafe { Sleep(50) };
+    print(b"ok");
+    42
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn start() -> ! {
+    check_thread();
+    // SAFETY: what the threads share is prepared before they start.
+    unsafe {
+        InitializeCriticalSection(&raw mut SECTION);
+        SLOT = TlsAlloc();
+        check("slot", SLOT != INFINITE);
+        let (mut threads, mut ids) = ([0; 4], [0; 4]);
+        for index in 0..4 {
+            threads[index] = CreateThread(0, 0, count, index as u32 + 1, 0, &mut ids[index]);
+            check("create", threads[index] != 0 && ids[index] != 0 && ids[index] != GetCurrentThreadId());
+        }
+        for (index, &thread) in threads.iter().enumerate() {
+            let mut code = 0;
+            check("wait for the end", WaitForSingleObject(thread, INFINITE) == 0);
+            check("still ended", WaitForSingleObject(thread, 0) == 0);
+            check("its code", GetExitCodeThread(thread, &mut code) != 0 && code == (index as u32 + 1) * 10);
+            CloseHandle(thread);
+        }
+        check("no increment was lost", read_volatile(&raw const COUNTER) == 4 * ROUNDS);
+        DeleteCriticalSection(&raw mut SECTION);
+
+        let nested = CreateThread(0, 0, nest, 5, 0, null_mut());
+        check("nested threads", WaitForSingleObject(nested, INFINITE) == 0 && read_volatile(&raw const LEAF) == 1);
+        let mut code = 0;
+        check("code of ExitThread", GetExitCodeThread(nested, &mut code) != 0 && code == 5);
+
+        EVENT = CreateEventA(0, 0, 0, 0);
+        check("time ends", WaitForSingleObject(EVENT, 10) == TIMEOUT);
+        let thread = CreateThread(0, 0, signal_later, 0, 0, null_mut());
+        check("running", GetExitCodeThread(thread, &mut code) != 0 && code == 259);
+        check("woken by the event", WaitForSingleObject(EVENT, INFINITE) == 0);
+        check("used only once", WaitForSingleObject(EVENT, 0) == TIMEOUT);
+        let manual = CreateEventA(0, 1, 1, 0);
+        check("stays set", WaitForSingleObject(manual, 0) == 0 && WaitForSingleObject(manual, 0) == 0);
+        ResetEvent(manual);
+        check("until it is reset", WaitForSingleObject(manual, 0) == TIMEOUT);
+        check_error("not an event", SetEvent(thread) == 0, 6);
+
+        // One of them, and then both.
+        let events = [EVENT, manual];
+        let wait = |needs_all| WaitForMultipleObjects(2, events.as_ptr(), needs_all, 10);
+        check("none of them", wait(0) == TIMEOUT);
+        SetEvent(manual);
+        check("the second", wait(0) == 1 && wait(1) == TIMEOUT);
+        SetEvent(EVENT);
+        check("both", wait(1) == 0 && wait(1) == TIMEOUT);
+        check_error("not all exist", WaitForMultipleObjects(2, [EVENT, 0x9999].as_ptr(), 0, 0) == INFINITE, 6);
+        let mut number = 1;
+        check(
+            "one more",
+            InterlockedIncrement(&mut number) == 2 && InterlockedDecrement(&mut number) == 1 && number == 1,
+        );
+
+        // A thread that waits forever, as the ones that games end when they close.
+        let forever = CreateThread(0, 0, go_round, 0, 0, null_mut());
+        while read_volatile(&raw const ROUNDS_LEFT) == 0 {
+            Sleep(1);
+        }
+        check("ended", TerminateThread(forever, 7) != 0 && WaitForSingleObject(forever, INFINITE) == 0);
+        check("its given code", GetExitCodeThread(forever, &mut code) != 0 && code == 7);
+        let rounds = read_volatile(&raw const ROUNDS_LEFT);
+        Sleep(20);
+        check("it went no further", read_volatile(&raw const ROUNDS_LEFT) <= rounds + 1);
+        check("again", TerminateThread(forever, 8) != 0 && GetExitCodeThread(forever, &mut code) != 0 && code == 7);
+        check_error("not a thread", TerminateThread(EVENT, 1) == 0, 6);
+
+        TlsSetValue(SLOT, 7);
+        TlsFree(SLOT);
+        check("slot again", TlsAlloc() == SLOT && TlsGetValue(SLOT) == 0);
+        check_error("bad slot", TlsSetValue(64, 1) == 0, 87);
+
+        // Memory of ended threads must come back: this is more than fits below 2 GB.
+        for _ in 0..40 {
+            let thread = CreateThread(0, 0x800_0000, quick, 0, 0, null_mut());
+            check("big stack", thread != 0 && WaitForSingleObject(thread, INFINITE) == 0);
+            CloseHandle(thread);
+        }
+        // The process continues until its last thread ends, and has its code.
+        CreateThread(0, 0, last, 0, 0, null_mut());
+        ExitThread(1)
+    }
+}

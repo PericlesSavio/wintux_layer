@@ -1,0 +1,9 @@
+target/
+dist/
+# Game files never go into the repository.
+/games/
+/captures/
+# Working notes in Portuguese: requirements, decisions and plans. Official documentation goes in docs/.
+/apoio/
+# Personal helper.
+/retomar-conversa.sh

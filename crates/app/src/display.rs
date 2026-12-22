@@ -1,0 +1,216 @@
+//! The screen: its size, and the surfaces and palettes that the game made with DirectDraw. The pixels are in the
+//! memory of the game, which writes them by itself.
+
+#![deny(unsafe_code)]
+
+use std::collections::BTreeMap;
+
+use wintux_core::pixels::{Format, Palette, Picture};
+
+use crate::guest::{Address, BadAddress};
+
+/// Each object is known by the address that the game has for it.
+#[derive(Default)]
+pub struct Display {
+    pub mode: Mode,
+    /// The window that covers the screen.
+    pub window: u32,
+    /// How many times each `IDirectDraw` is in use.
+    pub draws: BTreeMap<u32, u32>,
+    pub surfaces: BTreeMap<u32, Surface>,
+    pub palettes: BTreeMap<u32, GamePalette>,
+    pub clippers: BTreeMap<u32, Clipper>,
+    /// What was on the screen when the game threw its surface away.
+    last: Option<Picture>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+}
+
+impl Default for Mode {
+    /// The desktop of the time.
+    fn default() -> Self {
+        Self { width: 800, height: 600, format: Format::Rgb565 }
+    }
+}
+
+pub struct GamePalette {
+    pub users: u32,
+    pub colors: Box<Palette>,
+}
+
+/// Says which part of the screen the game may draw on. Our window covers all of it, so nothing is ever cut.
+pub struct Clipper {
+    pub users: u32,
+    pub window: u32,
+}
+
+#[derive(Clone)]
+pub struct Surface {
+    pub users: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    /// Where the pixels are.
+    pub pixels: Address,
+    pub capabilities: u32,
+    /// The color that is not copied.
+    pub key: Option<u32>,
+    pub palette: Option<u32>,
+    pub clipper: Option<u32>,
+    pub is_locked: bool,
+    /// The surfaces that take turns with this one on the screen.
+    pub back: Vec<u32>,
+    /// The surface with the depth of each point, which the game attached to this one.
+    pub depth: Option<u32>,
+    pub is_primary: bool,
+}
+
+/// Part of a surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Surface {
+    /// Bytes from one row to the next one.
+    pub fn pitch(&self) -> u32 {
+        (self.width * self.format.bytes()).next_multiple_of(8)
+    }
+
+    pub fn whole(&self) -> Area {
+        Area { x: 0, y: 0, width: self.width, height: self.height }
+    }
+
+    /// The area between two corners, if it is inside.
+    pub fn area(&self, [left, top, right, bottom]: [i32; 4]) -> Option<Area> {
+        let part = |start: i32, end: i32, limit: u32| {
+            let (start, end) = (u32::try_from(start).ok()?, u32::try_from(end).ok()?);
+            (start < end && end <= limit).then(|| (start, end - start))
+        };
+        let (x, width) = part(left, right, self.width)?;
+        let (y, height) = part(top, bottom, self.height)?;
+        Some(Area { x, y, width, height })
+    }
+
+    pub fn address(&self, x: u32, y: u32) -> Result<Address, BadAddress> {
+        self.pixels.after(y * self.pitch() + x * self.format.bytes())
+    }
+
+    fn read(&self, area: Area) -> Result<Vec<u8>, BadAddress> {
+        let row = (area.width * self.format.bytes()) as usize;
+        let mut data = vec![0; row * area.height as usize];
+        for (y, row) in (area.y..).zip(data.chunks_exact_mut(row)) {
+            self.address(area.x, y)?.read(row)?;
+        }
+        Ok(data)
+    }
+
+    pub fn fill(&self, area: Area, value: u32) -> Result<(), BadAddress> {
+        let mut row = vec![0; (area.width * self.format.bytes()) as usize];
+        self.format.fill(&mut row, value);
+        (area.y..area.y + area.height).try_for_each(|y| self.address(area.x, y)?.write(&row))
+    }
+
+    /// Copies from another surface with the same format, or from this one, stretching if the sizes differ.
+    pub fn copy(&self, to: Area, source: &Self, from: Area, key: Option<u32>) -> Result<(), BadAddress> {
+        // All of it before writing: the two may be the same place.
+        let data = source.read(from)?;
+        let from_row = (from.width * source.format.bytes()) as usize;
+        let mut row = vec![0; (to.width * self.format.bytes()) as usize];
+        for y in 0..to.height {
+            let start = (y * from.height / to.height) as usize * from_row;
+            let target = self.address(to.x, to.y + y)?;
+            if key.is_some() {
+                target.read(&mut row)?;
+            }
+            self.format.copy(&mut row, &data[start..start + from_row], key);
+            target.write(&row)?;
+        }
+        Ok(())
+    }
+}
+
+impl Display {
+    /// What is on the screen now, or was there last. `None` when nothing was ever shown.
+    pub fn picture(&self) -> Option<Picture> {
+        let Some(surface) = self.surfaces.values().find(|surface| surface.is_primary) else { return self.last.clone() };
+        let palette = surface.palette.and_then(|palette| self.palettes.get(&palette));
+        let palette = palette.map_or([0; 256], |palette| *palette.colors);
+        let data = surface.read(surface.whole()).ok()?;
+        let colors = surface.format.colors(&data, &palette).collect();
+        Some(Picture { width: surface.width, height: surface.height, colors })
+    }
+
+    /// Keeps the picture before its surface disappears.
+    pub fn keep_picture(&mut self) {
+        self.last = self.picture();
+    }
+
+    /// Shows the next surface. The pixels change places, so that the game keeps the same objects. `None` when there
+    /// is no other surface.
+    pub fn flip(&mut self, front: u32) -> Option<()> {
+        let back = self.surfaces.get(&front)?.back.clone();
+        let mut free = self.surfaces.get(&front)?.pixels;
+        let last = *back.last()?;
+        // What was on the screen goes to the end of the line.
+        for handle in std::iter::once(last).chain(back.iter().rev().skip(1).copied()).chain([front]) {
+            let surface = self.surfaces.get_mut(&handle)?;
+            std::mem::swap(&mut surface.pixels, &mut free);
+        }
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn surface(pixels: u32, back: Vec<u32>) -> Surface {
+        Surface {
+            users: 1,
+            width: 6,
+            height: 4,
+            format: Format::Indexed,
+            pixels: Address(pixels),
+            capabilities: 0,
+            key: None,
+            palette: None,
+            clipper: None,
+            is_locked: false,
+            back,
+            depth: None,
+            is_primary: false,
+        }
+    }
+
+    #[test]
+    fn flip_shows_each_surface_in_turn() {
+        let surfaces = [(1, surface(10, vec![2, 3])), (2, surface(20, vec![])), (3, surface(30, vec![]))].into();
+        let mut display = Display { surfaces, ..Display::default() };
+        let mut turns = Vec::new();
+        for _ in 0..3 {
+            display.flip(1).unwrap();
+            turns.push([1, 2, 3].map(|handle| display.surfaces[&handle].pixels.0));
+        }
+        assert_eq!(turns, [[20, 30, 10], [30, 10, 20], [10, 20, 30]]);
+        assert_eq!(display.flip(2), None);
+    }
+
+    #[test]
+    fn area_must_be_inside_the_surface() {
+        let surface = surface(0, vec![]);
+        assert_eq!(surface.pitch(), 8);
+        assert_eq!(surface.area([1, 2, 6, 4]), Some(Area { x: 1, y: 2, width: 5, height: 2 }));
+        for corners in [[-1, 0, 2, 2], [0, 0, 7, 1], [0, 0, 1, 5], [2, 0, 2, 1], [3, 0, 1, 1]] {
+            assert_eq!(surface.area(corners), None, "{corners:?}");
+        }
+    }
+}

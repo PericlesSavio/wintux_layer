@@ -1,0 +1,710 @@
+//! Windows of the game and the messages that they receive. Nothing here calls the game.
+
+#![deny(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use wintux_core::input::{Button, Input, Key};
+use wintux_core::text::same_name;
+
+use crate::clock;
+use crate::signal::Signal;
+
+/// A message for a window, or for a thread when `window` is zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Message {
+    pub window: u32,
+    pub number: u32,
+    pub first: u32,
+    pub second: u32,
+    /// Milliseconds since the start.
+    pub time: u32,
+    /// Where the mouse was.
+    pub pointer: (i32, i32),
+}
+
+pub const WM_CREATE: u32 = 0x01;
+pub const WM_DESTROY: u32 = 0x02;
+pub const WM_MOVE: u32 = 0x03;
+pub const WM_SIZE: u32 = 0x05;
+pub const WM_ACTIVATE: u32 = 0x06;
+pub const WM_SETFOCUS: u32 = 0x07;
+pub const WM_PAINT: u32 = 0x0F;
+pub const WM_CLOSE: u32 = 0x10;
+pub const WM_QUIT: u32 = 0x12;
+pub const WM_KILLFOCUS: u32 = 0x08;
+pub const WM_SHOWWINDOW: u32 = 0x18;
+pub const WM_ACTIVATEAPP: u32 = 0x1C;
+pub const WM_SETCURSOR: u32 = 0x20;
+pub const WM_DISPLAYCHANGE: u32 = 0x7E;
+pub const WM_NCCREATE: u32 = 0x81;
+pub const WM_NCDESTROY: u32 = 0x82;
+pub const WM_KEYDOWN: u32 = 0x100;
+pub const WM_KEYUP: u32 = 0x101;
+const WM_CHAR: u32 = 0x102;
+pub const WM_SYSKEYDOWN: u32 = 0x104;
+const WM_SYSKEYUP: u32 = 0x105;
+pub const WM_COMMAND: u32 = 0x111;
+pub const WM_TIMER: u32 = 0x113;
+/// From a key pressed together with Alt to the usual one.
+const WITH_ALT: u32 = 4;
+/// From a button that is pressed to a double click.
+const TO_DOUBLE_CLICK: u32 = 2;
+pub const WM_MOUSEMOVE: u32 = 0x200;
+const WM_LBUTTONDOWN: u32 = 0x201;
+const WM_RBUTTONDOWN: u32 = 0x204;
+const WM_MBUTTONDOWN: u32 = 0x207;
+/// The last of the messages of the mouse in use.
+pub const WM_MBUTTONUP: u32 = 0x208;
+pub const WM_CAPTURECHANGED: u32 = 0x215;
+
+#[derive(Clone)]
+pub struct Class {
+    pub name: String,
+    pub procedure: u32,
+    pub cursor: u32,
+    /// How many bytes each window has for the program to use.
+    pub window_bytes: usize,
+    /// Whether its windows are told about double clicks.
+    pub has_double_clicks: bool,
+}
+
+pub struct Window {
+    pub thread: u32,
+    pub procedure: u32,
+    /// The cursor of its class.
+    pub cursor: u32,
+    pub has_double_clicks: bool,
+    pub module: u32,
+    pub style: u32,
+    pub extended_style: u32,
+    pub id: u32,
+    pub user_data: u32,
+    pub extra: Vec<u8>,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub needs_paint: bool,
+}
+
+pub const WS_VISIBLE: u32 = 0x1000_0000;
+
+/// The messages that wait for one thread.
+struct Queue {
+    messages: VecDeque<Message>,
+    /// The code of `PostQuitMessage`.
+    quit: Option<u32>,
+    changed: Arc<Signal>,
+    /// When the last message that the program took was sent.
+    time: u32,
+}
+
+/// Sends a message from time to time.
+struct Timer {
+    thread: u32,
+    window: u32,
+    number: u32,
+    period: Duration,
+    next: Instant,
+    /// Called in the place of the window, unless it is zero.
+    function: u32,
+}
+
+#[derive(Default)]
+pub struct Windows {
+    classes: Vec<(u16, Class)>,
+    windows: BTreeMap<u32, Window>,
+    queues: BTreeMap<u32, Queue>,
+    created: u32,
+    /// How many times the program showed the cursor, minus how many it hid it. Visible from zero up.
+    pub cursor_count: i32,
+    pub cursor: u32,
+    /// The window that receives the keyboard and the mouse.
+    pub active: Option<u32>,
+    /// The window that asked for everything that the mouse does.
+    pub capture: Option<u32>,
+    pub pointer: (i32, i32),
+    /// Where the program moved the mouse to, until the screen knows it.
+    pub moved: Option<(i32, i32)>,
+    /// How far the mouse went since DirectInput last asked.
+    pub motion: (i32, i32),
+    /// The keys and the buttons that are down.
+    keys: BTreeMap<u8, Key>,
+    /// The last character that each key wrote.
+    characters: BTreeMap<u8, u8>,
+    has_caps_lock: bool,
+    /// What the program knows from its messages: the keys and the buttons that are down, and the ones turned on.
+    known: BTreeSet<u8>,
+    turned_on: BTreeSet<u8>,
+    buttons: Vec<Button>,
+    /// The last click that could become a double one: the window, the button, when and where.
+    clicked: Option<(u32, Button, u32, (i32, i32))>,
+    timers: Vec<Timer>,
+}
+
+/// Which messages the program wants now.
+#[derive(Clone, Copy)]
+pub struct Filter {
+    /// Zero for any window.
+    pub window: u32,
+    pub first: u32,
+    /// Zero together with `first` for any message.
+    pub last: u32,
+}
+
+impl Filter {
+    fn accepts(self, window: u32, number: u32) -> bool {
+        (self.window == 0 || self.window == window)
+            && ((self.first, self.last) == (0, 0) || (self.first..=self.last).contains(&number))
+    }
+}
+
+/// How a program names a class: by its text or by the number that `RegisterClass` returned.
+pub enum ClassName {
+    Text(String),
+    Atom(u16),
+}
+
+/// The numbers of the names that programs register start here.
+const FIRST_ATOM: u16 = 0xC000;
+
+impl Windows {
+    /// Returns the number of the class. `None` when the name is in use.
+    pub fn register(&mut self, class: Class) -> Option<u16> {
+        if self.classes.iter().any(|(_, other)| same_name(&other.name, &class.name)) {
+            return None;
+        }
+        let atom = self.classes.last().map_or(Some(FIRST_ATOM), |(last, _)| last.checked_add(1))?;
+        self.classes.push((atom, class));
+        Some(atom)
+    }
+
+    /// Forgets a class. The windows that it already has keep what they need. `false` when there is no such class.
+    pub fn unregister(&mut self, name: &ClassName) -> bool {
+        let count = self.classes.len();
+        self.classes.retain(|(atom, class)| match name {
+            ClassName::Text(name) => !same_name(&class.name, name),
+            ClassName::Atom(wanted) => atom != wanted,
+        });
+        self.classes.len() < count
+    }
+
+    pub fn class(&self, name: &ClassName) -> Option<Class> {
+        let is_it = |(atom, class): &&(u16, Class)| match name {
+            ClassName::Text(text) => same_name(&class.name, text),
+            ClassName::Atom(number) => atom == number,
+        };
+        self.classes.iter().find(is_it).map(|(_, class)| class.clone())
+    }
+
+    pub fn add(&mut self, window: Window) -> u32 {
+        // Never used again, and unlike any handle of another kind.
+        const FIRST: u32 = 0x1_0000;
+        self.created += 1;
+        let handle = FIRST + self.created * 4;
+        self.windows.insert(handle, window);
+        handle
+    }
+
+    pub fn get(&mut self, handle: u32) -> Option<&mut Window> {
+        self.windows.get_mut(&handle)
+    }
+
+    /// The window that comes right after another one, or the first. The newest is in front.
+    pub fn below(&self, handle: Option<u32>) -> Option<u32> {
+        self.windows.range(..handle.unwrap_or(u32::MAX)).next_back().map(|(&next, _)| next)
+    }
+
+    pub fn remove(&mut self, handle: u32) {
+        self.windows.remove(&handle);
+        if self.active == Some(handle) {
+            self.active = None;
+        }
+        if self.capture == Some(handle) {
+            self.capture = None;
+        }
+        self.timers.retain(|timer| timer.window != handle);
+        self.queues.values_mut().for_each(|queue| queue.messages.retain(|message| message.window != handle));
+    }
+
+    fn queue(&mut self, thread: u32) -> &mut Queue {
+        self.queues.entry(thread).or_insert_with(|| Queue {
+            messages: VecDeque::new(),
+            quit: None,
+            changed: Arc::new(Signal::new(false, false)),
+            time: 0,
+        })
+    }
+
+    pub fn post(&mut self, thread: u32, message: Message) {
+        let queue = self.queue(thread);
+        queue.messages.push_back(message);
+        queue.changed.set();
+    }
+
+    pub fn quit(&mut self, thread: u32, code: u32) {
+        self.queue(thread).quit = Some(code);
+    }
+
+    /// Whether the mouse can be seen: the program chose a cursor and did not hide it.
+    pub fn has_cursor(&self) -> bool {
+        self.cursor != 0 && self.cursor_count >= 0
+    }
+
+    /// When the last message that a thread took was sent.
+    pub fn time(&mut self, thread: u32) -> u32 {
+        self.queue(thread).time
+    }
+
+    /// Makes the message with the character of a key, which is the next one that the thread receives. Returns whether the
+    /// message was of a key.
+    pub fn translate(&mut self, thread: u32, message: Message) -> bool {
+        if matches!(message.number, WM_KEYDOWN | WM_SYSKEYDOWN)
+            && let Some(&character) = u8::try_from(message.first).ok().and_then(|code| self.characters.get(&code))
+        {
+            let number = message.number - WM_KEYDOWN + WM_CHAR;
+            self.queue(thread).messages.push_front(Message { number, first: character.into(), ..message });
+        }
+        matches!(message.number, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
+    }
+
+    /// The keys that are down now, whether the program has heard of them or not.
+    pub fn keys_down(&self) -> impl Iterator<Item = &Key> {
+        self.keys.values()
+    }
+
+    /// The same for the buttons of the mouse.
+    pub fn buttons_down(&self) -> &[Button] {
+        &self.buttons
+    }
+
+    /// Whether a key or a button was down when the thread received its last message.
+    pub fn is_down(&self, code: u8) -> bool {
+        self.known.contains(&code)
+    }
+
+    /// Whether a key was pressed an odd number of times, as `Caps Lock` needs.
+    pub fn is_turned_on(&self, code: u8) -> bool {
+        self.turned_on.contains(&code)
+    }
+
+    /// Learns from a message that the program receives.
+    fn learn(&mut self, message: Message) {
+        let button = |down: u32| message.number.wrapping_sub(down) <= TO_DOUBLE_CLICK;
+        let (code, is_down) = match message.number {
+            WM_KEYDOWN | WM_SYSKEYDOWN => (u8::try_from(message.first).unwrap_or(0), true),
+            WM_KEYUP | WM_SYSKEYUP => (u8::try_from(message.first).unwrap_or(0), false),
+            number if button(WM_LBUTTONDOWN) => (1, number != WM_LBUTTONDOWN + 1),
+            number if button(WM_RBUTTONDOWN) => (2, number != WM_RBUTTONDOWN + 1),
+            number if button(WM_MBUTTONDOWN) => (4, number != WM_MBUTTONDOWN + 1),
+            _ => return,
+        };
+        if !is_down {
+            self.known.remove(&code);
+        } else if self.known.insert(code) && !self.turned_on.remove(&code) {
+            self.turned_on.insert(code);
+        }
+    }
+
+    /// Whether this click and the one before it, which is then forgotten, are a double click.
+    fn is_double_click(&mut self, button: Button, time: u32) -> bool {
+        /// What Windows uses until the user changes it.
+        const LONGEST: u32 = 500;
+        const FARTHEST: u32 = 2;
+        let Some(window) = self.mouse_window() else { return false };
+        let is_double = self.clicked.is_some_and(|(old_window, old_button, old_time, (x, y))| {
+            (old_window, old_button) == (window, button)
+                && time.wrapping_sub(old_time) <= LONGEST
+                && x.abs_diff(self.pointer.0).max(y.abs_diff(self.pointer.1)) <= FARTHEST
+                && self.windows.get(&window).is_some_and(|window| window.has_double_clicks)
+        });
+        self.clicked = (!is_double).then_some((window, button, time, self.pointer));
+        is_double
+    }
+
+    /// Tells the active window what the user did.
+    pub fn receive(&mut self, input: Input, time: u32) {
+        let (number, first, second) = match input {
+            Input::Key { key, is_down } => {
+                let was_down = self.keys.contains_key(&key.code);
+                let has_alt = self.keys.contains_key(&Key::ALT) && !self.keys.contains_key(&Key::CONTROL);
+                if is_down {
+                    self.has_caps_lock ^= key.code == Key::CAPS_LOCK && !was_down;
+                    self.keys.insert(key.code, key);
+                    let character = key.character(
+                        self.keys.contains_key(&Key::SHIFT),
+                        self.has_caps_lock,
+                        self.keys.contains_key(&Key::CONTROL),
+                    );
+                    match character {
+                        Some(character) => self.characters.insert(key.code, character),
+                        None => self.characters.remove(&key.code),
+                    };
+                } else {
+                    self.keys.remove(&key.code);
+                }
+                let is_alone = key.code == Key::ALT && !self.keys.contains_key(&Key::CONTROL);
+                let number = if is_down { WM_KEYDOWN } else { WM_KEYUP };
+                let is_for_system = has_alt || is_alone || key.code == Key::F10;
+                // One repetition, the key, whether it is a later one, Alt, and how the key was and is.
+                let flags = [(key.is_extended, 24), (has_alt, 29), (was_down, 30), (!is_down, 31)];
+                let details = flags
+                    .iter()
+                    .fold(1 | u32::from(key.scan) << 16, |all, &(is_set, bit)| all | u32::from(is_set) << bit);
+                (number + if is_for_system { WITH_ALT } else { 0 }, key.code.into(), details)
+            }
+            Input::Pointer { x, y } => {
+                if self.pointer == (x, y) {
+                    return;
+                }
+                self.motion = (self.motion.0 + x - self.pointer.0, self.motion.1 + y - self.pointer.1);
+                self.pointer = (x, y);
+                (WM_MOUSEMOVE, self.mouse_state(), self.pointer_details())
+            }
+            Input::Button { button, is_down } => {
+                self.buttons.retain(|&other| other != button);
+                if is_down {
+                    self.buttons.push(button);
+                }
+                let is_double = is_down && self.is_double_click(button, time);
+                let number = match button {
+                    Button::Left => WM_LBUTTONDOWN,
+                    Button::Right => WM_RBUTTONDOWN,
+                    Button::Middle => WM_MBUTTONDOWN,
+                };
+                let change = if is_double { TO_DOUBLE_CLICK } else { u32::from(!is_down) };
+                (number + change, self.mouse_state(), self.pointer_details())
+            }
+        };
+        let target = if matches!(input, Input::Key { .. }) { self.active } else { self.mouse_window() };
+        let Some((handle, owner)) = target.and_then(|handle| Some((handle, self.windows.get(&handle)?.thread))) else {
+            return;
+        };
+        let message = Message { window: handle, number, first, second, time, pointer: self.pointer };
+        // The program only knows the last position, however fast the mouse moves.
+        if let Some(last) = self.queue(owner).messages.back_mut()
+            && number == WM_MOUSEMOVE
+            && (last.window, last.number) == (handle, number)
+        {
+            *last = message;
+            return;
+        }
+        self.post(owner, message);
+    }
+
+    /// The user went to another program, which receives what happens from now on.
+    pub fn release_all(&mut self, time: u32) {
+        for key in std::mem::take(&mut self.keys).into_values() {
+            self.receive(Input::Key { key, is_down: false }, time);
+        }
+        for button in std::mem::take(&mut self.buttons) {
+            self.receive(Input::Button { button, is_down: false }, time);
+        }
+    }
+
+    fn mouse_state(&self) -> u32 {
+        let button = |button| match button {
+            Button::Left => 0x01,
+            Button::Right => 0x02,
+            Button::Middle => 0x10,
+        };
+        let key = |code, flag| if self.keys.contains_key(&code) { flag } else { 0 };
+        let buttons: u32 = self.buttons.iter().map(|&pressed| button(pressed)).sum();
+        buttons | key(Key::SHIFT, 0x04) | key(Key::CONTROL, 0x08)
+    }
+
+    /// The window that receives the mouse.
+    fn mouse_window(&self) -> Option<u32> {
+        self.capture.or(self.active)
+    }
+
+    /// The position inside that window, in two numbers of 16 bits.
+    fn pointer_details(&self) -> u32 {
+        let start = self
+            .mouse_window()
+            .and_then(|handle| self.windows.get(&handle))
+            .map_or((0, 0), |window| (window.x, window.y));
+        pair(self.pointer.0 - start.0, self.pointer.1 - start.1)
+    }
+
+    /// What a thread that found no message must wait for.
+    pub fn changed(&mut self, thread: u32) -> Arc<Signal> {
+        Arc::clone(&self.queue(thread).changed)
+    }
+
+    /// The next message. The end of the program comes after what was posted, and painting after everything.
+    pub fn next(&mut self, thread: u32, filter: Filter, remove: bool) -> Option<Message> {
+        let queue = self.queue(thread);
+        let position = queue.messages.iter().position(|message| filter.accepts(message.window, message.number));
+        if let Some(position) = position {
+            let message = queue.messages.get(position).copied();
+            if remove {
+                queue.messages.remove(position);
+                queue.time = message.map_or(queue.time, |message| message.time);
+                message.into_iter().for_each(|message| self.learn(message));
+            }
+            return message;
+        }
+        // Always delivered, whatever the program asked for.
+        if let Some(first) = queue.quit {
+            if remove {
+                queue.quit = None;
+            }
+            return Some(Message { number: WM_QUIT, first, ..Message::default() });
+        }
+        // It comes back until the window is painted.
+        let waits = |(handle, window): &(&u32, &Window)| {
+            window.thread == thread && window.needs_paint && filter.accepts(**handle, WM_PAINT)
+        };
+        if let Some((&window, _)) = self.windows.iter().find(waits) {
+            return Some(Message { window, number: WM_PAINT, ..Message::default() });
+        }
+        // Only when there is nothing else, so a slow program does not receive more than it can handle.
+        let now = Instant::now();
+        let is_due = |timer: &&mut Timer| timer.thread == thread && timer.next <= now;
+        let mut due = self.timers.iter_mut().filter(is_due).filter(|timer| filter.accepts(timer.window, WM_TIMER));
+        let timer = due.next()?;
+        if remove {
+            // The ones that were lost are not made up for.
+            timer.next += timer.period;
+            if timer.next <= now {
+                timer.next = now + timer.period;
+            }
+        }
+        Some(Message {
+            window: timer.window,
+            number: WM_TIMER,
+            first: timer.number,
+            second: timer.function,
+            time: clock::milliseconds(),
+            pointer: self.pointer,
+        })
+    }
+
+    /// Starts a timer, or changes it. Without a window, or with the number zero, it gets a new number. Returns the number.
+    pub fn set_timer(&mut self, thread: u32, window: u32, number: u32, period: Duration, function: u32) -> u32 {
+        let number = if window == 0 || number == 0 {
+            self.timers.iter().map(|timer| timer.number).max().unwrap_or(0) + 1
+        } else {
+            number
+        };
+        self.remove_timer(window, number);
+        self.timers.push(Timer { thread, window, number, period, next: Instant::now() + period, function });
+        number
+    }
+
+    /// `false` when there is no such timer.
+    pub fn remove_timer(&mut self, window: u32, number: u32) -> bool {
+        let count = self.timers.len();
+        self.timers.retain(|timer| (timer.window, timer.number) != (window, number));
+        self.timers.len() < count
+    }
+
+    /// How long until the next timer that a thread is waiting for.
+    pub fn until_timer(&self, thread: u32, filter: Filter) -> Option<Duration> {
+        let wanted = |timer: &&Timer| timer.thread == thread && filter.accepts(timer.window, WM_TIMER);
+        let next = self.timers.iter().filter(wanted).map(|timer| timer.next).min()?;
+        Some(next.saturating_duration_since(Instant::now()))
+    }
+}
+
+/// Two numbers of 16 bits in one, as messages carry them.
+pub fn pair(low: i32, high: i32) -> u32 {
+    low.cast_unsigned() & 0xFFFF | high.cast_unsigned() << 16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANY: Filter = Filter { window: 0, first: 0, last: 0 };
+
+    fn message(window: u32, number: u32) -> Message {
+        Message { window, number, ..Message::default() }
+    }
+
+    #[test]
+    fn messages_come_in_order_and_the_end_comes_last() {
+        let mut windows = Windows::default();
+        windows.quit(1, 5);
+        for number in [0x400, 0x401] {
+            windows.post(1, message(8, number));
+        }
+        windows.post(2, message(8, 0x500));
+        assert_eq!(windows.next(1, ANY, false), Some(message(8, 0x400)));
+        assert_eq!(windows.next(1, Filter { first: 0x401, last: 0x4FF, ..ANY }, true), Some(message(8, 0x401)));
+        assert_eq!(windows.next(1, Filter { window: 4, ..ANY }, false).map(|found| found.number), Some(WM_QUIT));
+        assert_eq!(windows.next(1, ANY, true), Some(message(8, 0x400)));
+        assert_eq!(windows.next(1, ANY, true), Some(Message { first: 5, ..message(0, WM_QUIT) }));
+        assert_eq!(windows.next(1, ANY, true), None);
+    }
+
+    #[test]
+    fn class_is_found_by_name_and_by_number_and_registered_once() {
+        let mut windows = Windows::default();
+        let class = |name: &str| Class {
+            name: name.to_owned(),
+            procedure: 7,
+            cursor: 0,
+            window_bytes: 0,
+            has_double_clicks: false,
+        };
+        let atom = windows.register(class("Game")).unwrap();
+        assert_eq!(windows.register(class("GAME")), None);
+        assert_ne!(windows.register(class("Other")), Some(atom));
+        for name in [ClassName::Text("game".to_owned()), ClassName::Atom(atom)] {
+            assert_eq!(windows.class(&name).map(|class| class.name), Some("Game".to_owned()));
+        }
+        assert!(windows.unregister(&ClassName::Text("gAME".to_owned())));
+        assert!(!windows.unregister(&ClassName::Atom(atom)));
+    }
+
+    fn window() -> Window {
+        Window {
+            thread: 1,
+            procedure: 0,
+            cursor: 0,
+            has_double_clicks: true,
+            module: 0,
+            style: 0,
+            extended_style: 0,
+            id: 0,
+            user_data: 0,
+            extra: Vec::new(),
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+            needs_paint: false,
+        }
+    }
+
+    /// Gives what the user did to an active window, and returns what it receives.
+    fn receive(inputs: &[Input]) -> Vec<(u32, u32, u32)> {
+        let mut windows = Windows::default();
+        windows.active = Some(windows.add(window()));
+        inputs.iter().for_each(|&input| windows.receive(input, 5));
+        let messages = std::iter::from_fn(|| windows.next(1, ANY, true));
+        messages.map(|message| (message.number, message.first, message.second)).collect()
+    }
+
+    fn key(code: u8, scan: u8, is_down: bool) -> Input {
+        let written = [Some(code.to_ascii_lowercase()), Some(code)];
+        Input::Key { key: Key { code, scan, is_extended: false, written }, is_down }
+    }
+
+    #[test]
+    fn keys_say_how_they_were_and_are() {
+        let a = |is_down| key(b'A', 0x1E, is_down);
+        let expected = [(0x100, 0x41, 0x001E_0001), (0x100, 0x41, 0x401E_0001), (0x101, 0x41, 0xC01E_0001)];
+        assert_eq!(receive(&[a(true), a(true), a(false)]), expected);
+        let expected = [(0x104, 0x12, 0x0038_0001), (0x104, 0x41, 0x201E_0001), (0x105, 0x12, 0xE038_0001)];
+        assert_eq!(receive(&[key(Key::ALT, 0x38, true), a(true), key(Key::ALT, 0x38, false)]), expected);
+    }
+
+    #[test]
+    fn keys_write_before_what_comes_next() {
+        let mut windows = Windows::default();
+        windows.active = Some(windows.add(window()));
+        for input in [key(b'A', 0x1E, true), key(b'A', 0x1E, false)] {
+            windows.receive(input, 5);
+        }
+        let down = windows.next(1, ANY, true).unwrap();
+        assert!(windows.translate(1, down));
+        let written = windows.next(1, ANY, true).unwrap();
+        assert_eq!((written.number, written.first, written.second), (WM_CHAR, u32::from(b'a'), down.second));
+        assert!(!windows.translate(1, written));
+        let up = windows.next(1, ANY, true).unwrap();
+        assert!(windows.translate(1, up));
+        assert_eq!(windows.next(1, ANY, true), None);
+    }
+
+    #[test]
+    fn keys_are_as_the_last_message_said() {
+        let mut windows = Windows::default();
+        windows.active = Some(windows.add(window()));
+        let button = |is_down| Input::Button { button: Button::Left, is_down };
+        for input in [key(b'A', 0x1E, true), button(true), key(b'A', 0x1E, false), button(false)] {
+            windows.receive(input, 5);
+        }
+        let mut states = Vec::new();
+        while windows.next(1, ANY, true).is_some() {
+            states.push((windows.is_down(b'A'), windows.is_turned_on(b'A'), windows.is_down(1)));
+        }
+        assert_eq!(states, [(true, true, false), (true, true, true), (false, true, true), (false, true, false)]);
+    }
+
+    #[test]
+    fn timer_waits_for_everything_else_and_repeats() {
+        let mut windows = Windows::default();
+        let handle = windows.add(window());
+        let period = Duration::from_millis(40);
+        assert_eq!(windows.until_timer(1, ANY), None);
+        assert_eq!(windows.set_timer(1, handle, 3, period, 9), 3);
+        assert_eq!(windows.set_timer(1, 0, 3, Duration::from_secs(1000), 0), 4);
+        windows.post(1, message(handle, 0x400));
+        std::thread::sleep(period * 2);
+        assert_eq!(windows.until_timer(1, ANY), Some(Duration::ZERO));
+        let mut numbers = || windows.next(1, ANY, true).map(|message| (message.number, message.first, message.second));
+        assert_eq!(numbers(), Some((0x400, 0, 0)));
+        assert_eq!(numbers(), Some((WM_TIMER, 3, 9)));
+        assert_eq!(numbers(), None);
+        std::thread::sleep(period * 2);
+        assert_eq!(numbers(), Some((WM_TIMER, 3, 9)));
+        assert!(windows.remove_timer(handle, 3));
+        assert!(!windows.remove_timer(handle, 3));
+        std::thread::sleep(period * 2);
+        assert_eq!(windows.next(1, ANY, true), None);
+    }
+
+    #[test]
+    fn two_clicks_in_the_same_place_are_a_double_one() {
+        let clicks = |clicks: &[(u32, i32)]| {
+            let mut windows = Windows::default();
+            windows.active = Some(windows.add(window()));
+            for &(time, x) in clicks {
+                windows.receive(Input::Pointer { x, y: 9 }, time);
+                windows.receive(Input::Button { button: Button::Left, is_down: true }, time);
+                windows.receive(Input::Button { button: Button::Left, is_down: false }, time + 1);
+            }
+            let numbers = std::iter::from_fn(|| windows.next(1, ANY, true)).map(|message| message.number);
+            numbers.filter(|number| matches!(number, 0x201 | 0x203)).collect::<Vec<_>>()
+        };
+        assert_eq!(clicks(&[(0, 5), (500, 7), (600, 7)]), [0x201, 0x203, 0x201]);
+        assert_eq!(clicks(&[(0, 5), (501, 5)]), [0x201, 0x201]);
+        assert_eq!(clicks(&[(0, 5), (100, 8)]), [0x201, 0x201]);
+    }
+
+    #[test]
+    fn mouse_carries_what_is_pressed_and_moves_only_once() {
+        let button = |is_down| Input::Button { button: Button::Right, is_down };
+        let inputs = [
+            Input::Pointer { x: 1, y: 1 },
+            Input::Pointer { x: 3, y: 2 },
+            button(true),
+            Input::Pointer { x: 3, y: 2 },
+            key(Key::SHIFT, 0x2A, true),
+            Input::Pointer { x: 4, y: 2 },
+            button(false),
+        ];
+        let mouse: Vec<_> = receive(&inputs).into_iter().filter(|message| message.0 >= WM_MOUSEMOVE).collect();
+        assert_eq!(mouse, [(0x200, 0, 0x2_0003), (0x204, 2, 0x2_0003), (0x200, 6, 0x2_0004), (0x205, 4, 0x2_0004)]);
+    }
+
+    #[test]
+    fn nothing_stays_pressed_when_the_user_leaves() {
+        let mut windows = Windows::default();
+        windows.active = Some(windows.add(window()));
+        windows.receive(key(b'A', 0x1E, true), 1);
+        windows.receive(Input::Button { button: Button::Left, is_down: true }, 2);
+        windows.release_all(3);
+        windows.release_all(4);
+        let messages = std::iter::from_fn(|| windows.next(1, ANY, true));
+        let found: Vec<_> = messages.map(|message| (message.number, message.time)).collect();
+        assert_eq!(found, [(0x100, 1), (0x201, 2), (0x101, 3), (0x202, 3)]);
+        assert_eq!(windows.time(1), 3);
+    }
+}

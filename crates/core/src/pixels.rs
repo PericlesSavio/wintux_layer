@@ -1,0 +1,117 @@
+//! Pixels as old games store them, and the pictures that people can see.
+
+/// How a pixel is stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// One byte: the number of a color in the palette.
+    Indexed,
+    /// Two bytes: 5 bits of red, 6 of green and 5 of blue.
+    Rgb565,
+}
+
+/// Colors as `0x00RRGGBB`.
+pub type Palette = [u32; 256];
+
+/// Something to show, with colors as `0x00RRGGBB`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub colors: Vec<u32>,
+}
+
+impl Format {
+    pub fn from_bits(bits: u32) -> Option<Self> {
+        match bits {
+            8 => Some(Self::Indexed),
+            16 => Some(Self::Rgb565),
+            _ => None,
+        }
+    }
+
+    pub fn bytes(self) -> u32 {
+        match self {
+            Self::Indexed => 1,
+            Self::Rgb565 => 2,
+        }
+    }
+
+    fn pixel(self, bytes: &[u8]) -> u32 {
+        match (self, bytes) {
+            (Self::Indexed, &[value]) => value.into(),
+            (Self::Rgb565, &[low, high]) => u16::from_le_bytes([low, high]).into(),
+            _ => 0,
+        }
+    }
+
+    /// Fills a row with one value.
+    pub fn fill(self, row: &mut [u8], value: u32) {
+        let bytes = value.to_le_bytes();
+        for pixel in row.chunks_exact_mut(self.bytes() as usize) {
+            pixel.copy_from_slice(&bytes[..self.bytes() as usize]);
+        }
+    }
+
+    /// Copies a row into another one, stretching it if the sizes differ. Pixels with the value `key` stay as they are.
+    pub fn copy(self, to: &mut [u8], from: &[u8], key: Option<u32>) {
+        if key.is_none() && to.len() == from.len() {
+            to.copy_from_slice(from);
+            return;
+        }
+        let size = self.bytes() as usize;
+        let (to_width, from_width) = (to.len() / size, from.len() / size);
+        for (x, pixel) in to.chunks_exact_mut(size).enumerate() {
+            let start = x * from_width / to_width * size;
+            let source = &from[start..start + size];
+            if key != Some(self.pixel(source)) {
+                pixel.copy_from_slice(source);
+            }
+        }
+    }
+
+    /// The colors of a row.
+    pub fn colors(self, row: &[u8], palette: &Palette) -> impl Iterator<Item = u32> {
+        row.chunks_exact(self.bytes() as usize).map(move |bytes| match (self, self.pixel(bytes)) {
+            (Self::Indexed, index) => palette[index as usize],
+            (Self::Rgb565, value) => {
+                // The highest bits are repeated in the lowest ones, so that the maximum becomes 255.
+                let wide = |value: u32, bits: u32| value << (8 - bits) | value >> (2 * bits - 8);
+                wide(value >> 11, 5) << 16 | wide(value >> 5 & 0x3F, 6) << 8 | wide(value & 0x1F, 5)
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_use_the_whole_range() {
+        let mut palette = [0; 256];
+        (0..).zip(&mut palette).for_each(|(index, color)| *color = index * 0x01_0101);
+        assert_eq!(Format::Indexed.colors(&[0, 7, 255], &palette).collect::<Vec<_>>(), [0, 0x07_0707, 0xFF_FFFF]);
+        let row: Vec<u8> = [0xFFFFu16, 0xF800, 0x07E0, 0x001F, 0x8410].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let colors: Vec<u32> = Format::Rgb565.colors(&row, &palette).collect();
+        assert_eq!(colors, [0xFF_FFFF, 0xFF_0000, 0x00_FF00, 0x00_00FF, 0x84_8284]);
+    }
+
+    #[test]
+    fn copy_skips_the_key_and_stretches() {
+        let mut row = [9; 6];
+        Format::Indexed.copy(&mut row, &[1, 2, 3], Some(2));
+        assert_eq!(row, [1, 1, 9, 9, 3, 3]);
+        Format::Indexed.copy(&mut row[..3], &[1, 2, 3, 4, 5, 6], None);
+        assert_eq!(row, [1, 3, 5, 9, 3, 3]);
+        let mut row = [0; 4];
+        Format::Rgb565.copy(&mut row, &[1, 2, 3, 4], Some(0x0201));
+        assert_eq!(row, [0, 0, 3, 4]);
+    }
+
+    #[test]
+    fn fill_uses_the_lowest_bytes_of_the_value() {
+        let mut row = [0; 4];
+        Format::Rgb565.fill(&mut row, 0xAABB_1234);
+        assert_eq!(row, [0x34, 0x12, 0x34, 0x12]);
+    }
+}

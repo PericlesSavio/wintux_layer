@@ -1,0 +1,4 @@
+# Game code is 32-bit, so the program that hosts it is too. i586 has no SSE: old compilers do not keep
+# the 16-byte stack alignment that SSE code relies on. musl gives a static binary with nothing to install.
+[build]
+target = "i586-unknown-linux-musl"

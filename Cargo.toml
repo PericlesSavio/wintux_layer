@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Péricles S."]
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"
+# Sizes and addresses that come from a game must be converted with a check.
+cast_possible_truncation = "warn"
+# Game structures may be unaligned.
+cast_ptr_alignment = "warn"
+# `for x in lock().list()` keeps the lock during the whole loop, which may call the game.
+significant_drop_in_scrutinee = "warn"
+
+[profile.release]
+# A panic must never unwind into game code.
+panic = "abort"

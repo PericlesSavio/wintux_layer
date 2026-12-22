@@ -1,0 +1,283 @@
+//! The settings that the user gives to each game, in a file with one section for each one:
+//!
+//! ```text
+//! [/home/user/games/Game.exe]
+//! # The disc of the game: an image or a folder.
+//! cd = /home/user/discs/Game.iso
+//! # In a window instead of the full screen.
+//! window = yes
+//! # How loud it is, from 0 to 100.
+//! volume = 27
+//! # A fix for some games: the path of the disc, when the game asks the registry for one that was never written.
+//! disc-in-registry = yes
+//! ```
+
+use std::fmt;
+
+/// What is set for one game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub cd: Option<Value>,
+    pub window: Option<bool>,
+    /// From 0 to 100.
+    pub volume: Option<u8>,
+    /// The path of the disc is given to the game when it looks for one in the registry, as its installer wrote it.
+    pub disc_in_registry: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Value {
+    pub text: String,
+    /// The line of the file, from 1.
+    pub line: usize,
+}
+
+/// A line that says nothing that we know. It is ignored.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub line: usize,
+    pub kind: WarningKind,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum WarningKind {
+    UnknownKey(String),
+    NoValue,
+    WrongValue { key: &'static str, expected: &'static str },
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: ", self.line)?;
+        match &self.kind {
+            WarningKind::UnknownKey(key) => write!(f, "'{key}' is not a known setting"),
+            WarningKind::WrongValue { key, expected } => write!(f, "'{key}' must be {expected}"),
+            WarningKind::NoValue => f.write_str("a setting is written as 'name = value'"),
+        }
+    }
+}
+
+pub const CD: &str = "cd";
+pub const WINDOW: &str = "window";
+pub const VOLUME: &str = "volume";
+pub const DISC_IN_REGISTRY: &str = "disc-in-registry";
+const YES: &str = "yes";
+const NO: &str = "no";
+
+/// How `yes` and `no` are written.
+#[must_use]
+pub fn yes_or_no(value: bool) -> &'static str {
+    if value { YES } else { NO }
+}
+
+/// Reads a volume from 0 to 100, with or without `%` at the end.
+#[must_use]
+pub fn read_volume(text: &str) -> Option<u8> {
+    let number = text.strip_suffix('%').unwrap_or(text);
+    number.parse().ok().filter(|&volume| volume <= 100)
+}
+
+enum Line<'a> {
+    /// Empty, or a comment.
+    Nothing,
+    Section(&'a str),
+    Setting(&'a str, &'a str),
+    Unknown,
+}
+
+fn read_line(line: &str) -> Line<'_> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        Line::Nothing
+    } else if let Some(name) = line.strip_prefix('[').and_then(|line| line.strip_suffix(']')) {
+        Line::Section(name)
+    } else {
+        match line.split_once('=') {
+            Some((key, value)) if !value.trim().is_empty() => Line::Setting(key.trim(), value.trim()),
+            _ => Line::Unknown,
+        }
+    }
+}
+
+/// Reads what is set for the game whose section `is_game` accepts. When something is set twice, the last one counts.
+pub fn read(file: &str, is_game: impl Fn(&str) -> bool) -> (Settings, Vec<Warning>) {
+    let (mut settings, mut warnings) = (Settings::default(), Vec::new());
+    let mut is_inside = false;
+    for (line, text) in (1..).zip(file.lines()) {
+        match read_line(text) {
+            Line::Section(name) => is_inside = is_game(name),
+            Line::Setting(CD, value) if is_inside => settings.cd = Some(Value { text: value.to_owned(), line }),
+            Line::Setting(key @ (WINDOW | DISC_IN_REGISTRY), value) if is_inside => {
+                let place = if key == WINDOW { &mut settings.window } else { &mut settings.disc_in_registry };
+                match value {
+                    YES => *place = Some(true),
+                    NO => *place = Some(false),
+                    _ => {
+                        let key = if key == WINDOW { WINDOW } else { DISC_IN_REGISTRY };
+                        warnings
+                            .push(Warning { line, kind: WarningKind::WrongValue { key, expected: "'yes' or 'no'" } });
+                    }
+                }
+            }
+            Line::Setting(VOLUME, value) if is_inside => match read_volume(value) {
+                Some(volume) => settings.volume = Some(volume),
+                None => {
+                    let kind = WarningKind::WrongValue { key: VOLUME, expected: "a number from 0 to 100" };
+                    warnings.push(Warning { line, kind });
+                }
+            },
+            Line::Setting(key, _) if is_inside => {
+                warnings.push(Warning { line, kind: WarningKind::UnknownKey(key.to_owned()) });
+            }
+            Line::Unknown if is_inside => warnings.push(Warning { line, kind: WarningKind::NoValue }),
+            Line::Nothing | Line::Setting(..) | Line::Unknown => {}
+        }
+    }
+    (settings, warnings)
+}
+
+/// Changes a setting of a game and nothing else in the file. `None` if one of them cannot be written in a line.
+pub fn set(file: &str, game: &str, is_game: impl Fn(&str) -> bool, key: &str, value: &str) -> Option<String> {
+    let new = format!("{key} = {value}");
+    let section = format!("[{game}]");
+    let is_written = matches!(read_line(&new), Line::Setting(_, read) if read == value)
+        && matches!(read_line(&section), Line::Section(name) if name == game)
+        && ![game, value].iter().any(|text| text.contains(['\n', '\r']));
+    if !is_written {
+        return None;
+    }
+    let mut lines: Vec<&str> = file.lines().collect();
+    // The last ones are the ones that count.
+    let (mut last_section, mut old, mut is_inside) = (None, None, false);
+    for (at, line) in lines.iter().enumerate() {
+        match read_line(line) {
+            Line::Section(name) => {
+                is_inside = is_game(name);
+                last_section = if is_inside { Some(at) } else { last_section };
+            }
+            Line::Setting(other, _) if is_inside && other == key => old = Some(at),
+            _ => {}
+        }
+    }
+    if let Some(at) = old {
+        lines[at] = &new;
+    } else if let Some(at) = last_section {
+        lines.insert(at + 1, &new);
+    } else {
+        if !lines.is_empty() {
+            lines.push("");
+        }
+        lines.extend([section.as_str(), &new]);
+    }
+    Some(lines.join("\n") + "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::random::for_each_seed;
+
+    const FILE: &str = "# my games\n\n[/a/One.exe]\ncd = /discs/one = 1.iso\n[/b/[Two] #2.exe]\n  speed=9\nnothing\n\
+                        cd=\n[/c/Three.exe]\n# no disc\n";
+
+    fn cd(file: &str, game: &str) -> Option<String> {
+        read(file, |name| name == game).0.cd.map(|cd| cd.text)
+    }
+
+    #[test]
+    fn each_game_has_its_own_settings() {
+        assert_eq!(cd(FILE, "/a/One.exe").as_deref(), Some("/discs/one = 1.iso"));
+        assert_eq!(read(FILE, |name| name == "/c/Three.exe"), (Settings::default(), vec![]));
+        assert_eq!(read(FILE, |_| false), (Settings::default(), vec![]));
+    }
+
+    #[test]
+    fn unknown_lines_are_told_only_to_their_game() {
+        let (settings, warnings) = read(FILE, |name| name == "/b/[Two] #2.exe");
+        assert_eq!(settings, Settings::default());
+        let told: Vec<String> = warnings.iter().map(Warning::to_string).collect();
+        assert_eq!(
+            told,
+            [
+                "line 6: 'speed' is not a known setting",
+                "line 7: a setting is written as 'name = value'",
+                "line 8: a setting is written as 'name = value'"
+            ]
+        );
+    }
+
+    #[test]
+    fn saving_changes_only_one_line() {
+        let save = |file, game: &str, cd| set(file, game, |name| name == game, CD, cd).unwrap();
+        assert_eq!(save(FILE, "/a/One.exe", "/new"), FILE.replace("/discs/one = 1.iso", "/new"));
+        let three = "[/c/Three.exe]\n";
+        assert_eq!(save(FILE, "/c/Three.exe", "/new"), FILE.replace(three, &format!("{three}cd = /new\n")));
+        assert_eq!(save(FILE, "/d.exe", "/new"), format!("{FILE}\n[/d.exe]\ncd = /new\n"));
+        assert_eq!(save("", "/d.exe", "/new"), "[/d.exe]\ncd = /new\n");
+        assert_eq!(save("[/d.exe]\ncd = 1\ncd = 2", "/d.exe", "/new"), "[/d.exe]\ncd = 1\ncd = /new\n");
+    }
+
+    #[test]
+    fn window_is_yes_or_no() {
+        let window = |value: &str| {
+            let (settings, warnings) = read(&format!("[/a.exe]\nwindow = {value}\n"), |_| true);
+            (settings.window, warnings.first().map(Warning::to_string))
+        };
+        for value in [true, false] {
+            assert_eq!(window(yes_or_no(value)), (Some(value), None));
+        }
+        assert_eq!(window("maybe"), (None, Some("line 2: 'window' must be 'yes' or 'no'".to_owned())));
+        // Each setting has its own line.
+        let saved = set(FILE, "/a/One.exe", |name| name == "/a/One.exe", WINDOW, "yes").unwrap();
+        assert_eq!(saved, FILE.replace("One.exe]\n", "One.exe]\nwindow = yes\n"));
+    }
+
+    #[test]
+    fn disc_in_registry_is_yes_or_no() {
+        let file =
+            "[/a.exe]\ndisc-in-registry = yes\n[/b.exe]\ndisc-in-registry = no\n[/c.exe]\ndisc-in-registry = 1\n";
+        let read = |game: &str| read(file, |name| name == game);
+        assert_eq!(read("/a.exe").0.disc_in_registry, Some(true));
+        assert_eq!(read("/b.exe").0.disc_in_registry, Some(false));
+        let (settings, warnings) = read("/c.exe");
+        assert_eq!(settings.disc_in_registry, None);
+        let kind = WarningKind::WrongValue { key: DISC_IN_REGISTRY, expected: "'yes' or 'no'" };
+        assert_eq!(warnings, [Warning { line: 6, kind }]);
+    }
+
+    #[test]
+    fn volume_is_a_percentage() {
+        for (text, volume) in [("0", Some(0)), ("27%", Some(27)), ("100", Some(100))] {
+            assert_eq!(read_volume(text), volume, "{text}");
+        }
+        for text in ["101", "-1", "256", "", "%", "2.5", "10%%", "loud"] {
+            assert_eq!(read_volume(text), None, "{text}");
+        }
+        assert_eq!(read("[/a.exe]\nvolume = 82%\n", |_| true).0.volume, Some(82));
+        let (settings, warnings) = read("[/a.exe]\nvolume = 5\nvolume = loud\n", |_| true);
+        assert_eq!(settings.volume, Some(5));
+        assert_eq!(warnings[0].to_string(), "line 3: 'volume' must be a number from 0 to 100");
+    }
+
+    #[test]
+    fn paths_that_do_not_fit_in_a_line_are_not_saved() {
+        for (game, disc) in [("/a\n.exe", "/a"), ("/a.exe", "/a\n[/b.exe]"), ("/a.exe", "/a "), ("/a.exe", "")] {
+            assert_eq!(set("", game, |_| false, CD, disc), None, "{game:?} {disc:?}");
+        }
+    }
+
+    /// What is saved is what is read later, whatever else is in the file.
+    #[test]
+    fn what_is_saved_is_read_back() {
+        const PIECES: [&str; 12] = ["[", "]", "=", "#", "\n", " ", "cd", "/a", "[/g.exe]\n", "cd = /x\n", "\r\n", "é"];
+        for_each_seed(20_000, |random| {
+            let mut any = |most| -> String {
+                (0..random.below(most)).map(|_| PIECES[random.below(12) as usize]).collect::<String>()
+            };
+            let (file, disc) = (any(20), any(6));
+            if let Some(saved) = set(&file, "/g.exe", |name| name == "/g.exe", CD, &disc) {
+                assert_eq!(cd(&saved, "/g.exe"), Some(disc), "{file:?}");
+            }
+        });
+    }
+}

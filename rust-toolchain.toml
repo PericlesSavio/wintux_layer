@@ -1,0 +1,6 @@
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+# The Windows target compiles the small test programs in crates/app/tests/programs.
+targets = ["i586-unknown-linux-musl", "i686-pc-windows-msvc"]

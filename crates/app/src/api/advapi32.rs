@@ -1,0 +1,222 @@
+//! The registry. It starts empty and lasts while the program runs. These functions return the error instead of
+//! leaving it for `GetLastError`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use wintux_core::registry::{self, Value};
+use wintux_core::text;
+
+use crate::api::error::success;
+use crate::api::kernel32::give_name;
+use crate::api::{Error, Export, export};
+use crate::guest::Address;
+use crate::state::{self, Object};
+
+pub fn exports() -> Vec<Export> {
+    vec![
+        export("GetUserNameA", 8, get_user_name as extern "stdcall" fn(_, _) -> _),
+        export("RegCloseKey", 4, close_key as extern "stdcall" fn(_) -> _),
+        export("RegCreateKeyExA", 36, create_key as extern "stdcall" fn(_, _, _, _, _, _, _, _, _) -> _),
+        export("RegOpenKeyExA", 20, open_key as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("RegQueryValueExA", 24, query_value as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("RegSetValueExA", 24, set_value as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+    ]
+}
+
+/// The limits of Windows: 255 characters for a name and, for the data, more than any game stores.
+const MAX_NAME: u32 = 255;
+const MAX_DATA: u32 = 0x10_0000;
+/// `REG_SZ`, a text.
+const STRING: u32 = 1;
+
+/// The user of Linux, when the game can write that name. Games use it as the name of the player.
+extern "stdcall" fn get_user_name(to: Address, size: Address) -> i32 {
+    const OTHER: &str = "Player";
+    let user = std::env::var("USER").ok().filter(|user| !user.is_empty() && user.len() < 64);
+    let name = user.as_deref().and_then(text::encode).or_else(|| text::encode(OTHER)).unwrap_or_default();
+    success(give_name(&name, to, size, true, Error::INSUFFICIENT_BUFFER))
+}
+
+fn code(result: Result<(), Error>) -> u32 {
+    result.map_or_else(|Error(code)| code, |()| 0)
+}
+
+/// The path of an open key. The highest ones are always open and have fixed numbers.
+fn path_of(key: u32) -> Result<String, Error> {
+    const ROOTS: [&str; 7] = ["hkcr", "hkcu", "hklm", "hku", "hkpd", "hkcc", "hkdd"];
+    if let Some(root) = key.checked_sub(0x8000_0000).and_then(|index| ROOTS.get(index as usize)) {
+        return Ok((*root).to_owned());
+    }
+    let object = state::get().objects().get(key);
+    match object {
+        Some(Object::Key(path)) => Ok(path.to_string()),
+        _ => Err(Error::INVALID_HANDLE),
+    }
+}
+
+/// A name that may be null, which is the same as empty.
+fn read_name(name: Address) -> Result<String, Error> {
+    if name == Address(0) {
+        return Ok(String::new());
+    }
+    Ok(text::decode(&name.read_text(MAX_NAME)?.ok_or(Error::INVALID_PARAMETER)?))
+}
+
+/// Whether the fix is on: the game gets the path of the disc when it looks in the registry for one that its installer
+/// would have written there, such as `SourceDir`.
+static DISC_IN_REGISTRY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the fix may turn on by itself: only while the user decided nothing about it for this game.
+static MAY_TURN_ON: AtomicBool = AtomicBool::new(false);
+
+/// What the user decided, or nothing.
+pub fn decide_disc_in_registry(decided: Option<bool>) {
+    DISC_IN_REGISTRY.store(decided == Some(true), Ordering::Relaxed);
+    MAY_TURN_ON.store(decided.is_none(), Ordering::Relaxed);
+}
+
+pub fn disc_in_registry() -> bool {
+    DISC_IN_REGISTRY.load(Ordering::Relaxed)
+}
+
+fn is_key_of_programs(path: &str) -> bool {
+    ["hklm\\software\\", "hkcu\\software\\"].iter().any(|start| path.starts_with(start))
+}
+
+/// With the fix, the keys of programs exist, so that the value can be asked for.
+fn is_fixed_key(path: &str) -> bool {
+    disc_in_registry() && is_key_of_programs(path)
+}
+
+/// Whether the game looked for what its installer would have written, and did not find it.
+static MISSED: AtomicBool = AtomicBool::new(false);
+
+/// Turns the fix on when the game asks for its disc, with one in the drive, after it looked in the registry for what
+/// its installer would have written: that is why it does not find the disc. Returns whether it did.
+pub fn fix_missing_disc() -> bool {
+    let may = MAY_TURN_ON.load(Ordering::Relaxed);
+    if !may || disc_in_registry() || !MISSED.load(Ordering::Relaxed) || state::get().folder.disc().is_none() {
+        return false;
+    }
+    decide_disc_in_registry(Some(true));
+    let program = &state::get().program.file;
+    if let Err(error) = crate::run::save_disc_in_registry(true, program) {
+        eprintln!("wintux: the fix was not saved: {error}");
+    }
+    eprintln!("wintux: the game asks for its disc, whose path it looked for in the registry: the fix of that is on");
+    state::get().report.add_debug("fix: the disc path in the registry was turned on by itself".to_owned());
+    true
+}
+
+/// A value that says where the disc is, such as `SourceDir` or `CDPath`.
+fn is_disc_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["source", "cd"].iter().any(|word| name.contains(word))
+}
+
+/// With the fix, the value that says where the disc is: `D:\`.
+fn fixed_value(path: &str, name: &str) -> Option<Value> {
+    let name = name.to_ascii_lowercase();
+    (is_fixed_key(path) && is_disc_name(&name)).then(|| {
+        state::get().report.add_debug(format!("fix: registry {path}, value \"{name}\" is the disc, D:\\"));
+        Value { kind: STRING, data: b"D:\\\0".to_vec() }
+    })
+}
+
+fn give_key(path: String, to: Address) -> Result<(), Error> {
+    let key = state::get().objects().add(Object::Key(path.into())).ok_or(Error::NOT_ENOUGH_MEMORY)?;
+    Ok(to.write_u32(key)?)
+}
+
+extern "stdcall" fn create_key(
+    parent: u32,
+    name: Address,
+    _reserved: u32,
+    _class: Address,
+    _options: u32,
+    _access: u32,
+    _security: Address,
+    to: Address,
+    disposition: Address,
+) -> u32 {
+    const CREATED: u32 = 1;
+    const OPENED: u32 = 2;
+    code(path_of(parent).and_then(|parent| {
+        let path = registry::join(&parent, &read_name(name)?);
+        let is_new = state::get().registry().create(&path);
+        if disposition != Address(0) {
+            disposition.write_u32(if is_new { CREATED } else { OPENED })?;
+        }
+        give_key(path, to)
+    }))
+}
+
+extern "stdcall" fn open_key(parent: u32, name: Address, _options: u32, _access: u32, to: Address) -> u32 {
+    code(path_of(parent).and_then(|parent| {
+        let path = registry::join(&parent, &read_name(name)?);
+        if is_fixed_key(&path) {
+            state::get().registry().create(&path);
+        }
+        if !state::get().registry().exists(&path) {
+            MISSED.fetch_or(is_key_of_programs(&path), Ordering::Relaxed);
+            state::get().report.add_not_found(format!("registry: {path}"));
+            return Err(Error::FILE_NOT_FOUND);
+        }
+        give_key(path, to)
+    }))
+}
+
+extern "stdcall" fn close_key(key: u32) -> u32 {
+    code(path_of(key).map(|_| {
+        state::get().objects().remove(key);
+    }))
+}
+
+extern "stdcall" fn set_value(key: u32, name: Address, _reserved: u32, kind: u32, data: Address, size: u32) -> u32 {
+    code(path_of(key).and_then(|path| {
+        if size > MAX_DATA {
+            return Err(Error::INVALID_PARAMETER);
+        }
+        let name = read_name(name)?;
+        let mut bytes = vec![0; size as usize];
+        data.read(&mut bytes)?;
+        let stored = state::get().registry().set(&path, &name, Value { kind, data: bytes });
+        stored.then_some(()).ok_or(Error::FILE_NOT_FOUND)
+    }))
+}
+
+extern "stdcall" fn query_value(
+    key: u32,
+    name: Address,
+    _reserved: u32,
+    kind: Address,
+    data: Address,
+    size: Address,
+) -> u32 {
+    code(path_of(key).and_then(|path| {
+        let name = read_name(name)?;
+        let value = state::get().registry().get(&path, &name).cloned().or_else(|| fixed_value(&path, &name));
+        MISSED.fetch_or(value.is_none() && is_disc_name(&name) && is_key_of_programs(&path), Ordering::Relaxed);
+        let value = value.ok_or_else(|| {
+            state::get().report.add_not_found(format!("registry: {path}, value \"{name}\""));
+            Error::FILE_NOT_FOUND
+        })?;
+        if kind != Address(0) {
+            kind.write_u32(value.kind)?;
+        }
+        if size == Address(0) {
+            // The data can only be asked for together with its size.
+            return if data == Address(0) { Ok(()) } else { Err(Error::INVALID_PARAMETER) };
+        }
+        let needed = u32::try_from(value.data.len()).map_err(|_| Error::INVALID_PARAMETER)?;
+        let available = size.read_u32()?;
+        size.write_u32(needed)?;
+        if data == Address(0) {
+            return Ok(());
+        }
+        if available < needed {
+            return Err(Error::MORE_DATA);
+        }
+        Ok(data.write(&value.data)?)
+    }))
+}

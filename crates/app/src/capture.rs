@@ -1,0 +1,51 @@
+//! Runs a game without a screen and without sound, and saves what it would show or play.
+
+#![deny(unsafe_code)]
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use wintux_core::input::Input;
+use wintux_core::png;
+
+use crate::clock;
+use crate::report;
+use crate::state;
+
+/// What to save, and when if the game does not end before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capture {
+    pub after: Duration,
+    pub file: PathBuf,
+}
+
+/// What the user would do, and when.
+pub type Script = Vec<(Duration, Input)>;
+
+/// Follows the script and ends the game when the time comes.
+pub fn start(capture: &Capture, script: Script) -> std::io::Result<()> {
+    let after = capture.after;
+    let start = Instant::now();
+    std::thread::Builder::new().stack_size(0x4_0000).spawn(move || {
+        let wait_until = |at| std::thread::sleep((start + at).saturating_duration_since(Instant::now()));
+        for (at, input) in script.into_iter().take_while(|(at, _)| *at < after) {
+            wait_until(at);
+            state::get().windows().receive(input, clock::milliseconds());
+        }
+        wait_until(after);
+        report::end(0)
+    })?;
+    Ok(())
+}
+
+/// Saves the sound, when the name of the file ends with `.wav`, or the picture. `end` calls it, whatever the reason to end.
+pub fn save(capture: &Capture) -> Result<(), String> {
+    let is_sound = capture.file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+    let data = if is_sound {
+        report::attempt(|| state::get().try_sound()).and_then(|sound| sound.file()).ok_or("the game played no sound")?
+    } else {
+        let picture = state::get().try_display().and_then(|display| display.picture());
+        png::encode(&picture.ok_or("nothing was on the screen")?)
+    };
+    std::fs::write(&capture.file, data).map_err(|error| format!("{}: {error}", capture.file.display()))
+}
