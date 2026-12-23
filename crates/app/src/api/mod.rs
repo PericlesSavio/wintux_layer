@@ -20,6 +20,8 @@ mod kernel32;
 mod msvcr120;
 mod msvfw32;
 mod ole32;
+mod rpcrt4;
+mod shell32;
 pub mod user32;
 pub mod version;
 mod winmm;
@@ -137,6 +139,8 @@ fn exports(dll: &str) -> Option<&'static [Export]> {
     static KERNEL32: OnceLock<Vec<Export>> = OnceLock::new();
     static MSVFW32: OnceLock<Vec<Export>> = OnceLock::new();
     static OLE32: OnceLock<Vec<Export>> = OnceLock::new();
+    static RPCRT4: OnceLock<Vec<Export>> = OnceLock::new();
+    static SHELL32: OnceLock<Vec<Export>> = OnceLock::new();
     static USER32: OnceLock<Vec<Export>> = OnceLock::new();
     static VERSION: OnceLock<Vec<Export>> = OnceLock::new();
     static WINMM: OnceLock<Vec<Export>> = OnceLock::new();
@@ -156,6 +160,8 @@ fn exports(dll: &str) -> Option<&'static [Export]> {
         "msvcr120.dll" => Some(MSVCR120.get_or_init(msvcr120::exports)),
         "msvfw32.dll" => Some(MSVFW32.get_or_init(msvfw32::exports)),
         "ole32.dll" => Some(OLE32.get_or_init(ole32::exports)),
+        "rpcrt4.dll" => Some(RPCRT4.get_or_init(rpcrt4::exports)),
+        "shell32.dll" => Some(SHELL32.get_or_init(shell32::exports)),
         "user32.dll" => Some(USER32.get_or_init(user32::exports)),
         "version.dll" => Some(VERSION.get_or_init(version::exports)),
         // GOG puts its own `_inmm.dll` in front of this one, to play the music of the disc from files: it is loaded from
@@ -186,6 +192,7 @@ fn name_of_ordinal(dll: &str, number: u16) -> Option<&'static str> {
         ("comctl32.dll", 17) => Some("InitCommonControls"),
         ("dplayx.dll", 2) => Some("DirectPlayEnumerateA"),
         ("dplayx.dll", 4) => Some("DirectPlayLobbyCreateA"),
+        ("dsound.dll", 1) => Some("DirectSoundCreate"),
         _ => None,
     }
 }
@@ -205,5 +212,7 @@ mod tests {
         assert_eq!(by_number, Some("InitCommonControls"));
         let by_number = find("dplayx.dll", &Function::Ordinal(2)).map(|export| export.name);
         assert_eq!(by_number, Some("DirectPlayEnumerateA"));
+        let by_number = find("dsound.dll", &Function::Ordinal(1)).map(|export| export.name);
+        assert_eq!(by_number, Some("DirectSoundCreate"));
     }
 }

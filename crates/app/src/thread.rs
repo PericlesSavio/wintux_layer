@@ -39,6 +39,10 @@ pub struct Thread {
     place: AtomicU32,
 }
 
+/// How many times a thread was suspended, when it was ended in the middle of it: it never runs again. It cannot leave its
+/// stack from where it stopped, so it stays there until the program ends.
+const FOREVER: u32 = u32::MAX;
+
 /// In the game, or in our code but not waiting.
 const RUNNING: u32 = 0;
 /// Waiting for something in our code. It stops, if it was suspended, before going back to the game.
@@ -50,7 +54,8 @@ impl Thread {
     /// The code that `GetExitCodeThread` gives while the thread runs.
     const STILL_ACTIVE: u32 = 259;
 
-    fn new() -> Self {
+    /// A suspended one waits for `ResumeThread` before its first instruction.
+    fn new(is_suspended: bool) -> Self {
         /// Windows uses multiples of four, and zero is never a thread.
         static NEXT_ID: AtomicU32 = AtomicU32::new(0x100);
         let id = NEXT_ID.fetch_add(4, Ordering::Relaxed);
@@ -59,8 +64,8 @@ impl Thread {
             ended: Signal::new(false, true),
             code: AtomicU32::new(Self::STILL_ACTIVE),
             number: AtomicU32::new(0),
-            suspended: AtomicU32::new(0),
-            place: AtomicU32::new(RUNNING),
+            suspended: AtomicU32::new(is_suspended.into()),
+            place: AtomicU32::new(if is_suspended { STOPPED } else { RUNNING }),
         }
     }
 
@@ -112,9 +117,14 @@ pub struct Start {
     pub stack_size: u32,
 }
 
-/// Creates a thread that starts at once. `announce` receives its number before that.
-pub fn spawn<E: From<io::Error>>(start: Start, announce: impl FnOnce(u32) -> Result<(), E>) -> Result<Arc<Thread>, E> {
-    let thread = Arc::new(Thread::new());
+/// Creates a thread that starts at once, or, if suspended, when it is resumed. `announce` receives its number before
+/// that.
+pub fn spawn<E: From<io::Error>>(
+    start: Start,
+    is_suspended: bool,
+    announce: impl FnOnce(u32) -> Result<(), E>,
+) -> Result<Arc<Thread>, E> {
+    let thread = Arc::new(Thread::new(is_suspended));
     announce(thread.id)?;
     let own = Arc::clone(&thread);
     state::get().threads().count += 1;
@@ -138,7 +148,7 @@ pub fn spawn<E: From<io::Error>>(start: Start, announce: impl FnOnce(u32) -> Res
 pub fn spawn_ours(function: extern "stdcall" fn(&Start)) -> io::Result<()> {
     let start = Start { function: 0, argument: 0, stack_size: MIN_STACK };
     std::thread::Builder::new().stack_size(HOST_STACK).spawn(move || {
-        if let Err(error) = run(&Arc::new(Thread::new()), &start, function) {
+        if let Err(error) = run(&Arc::new(Thread::new(false)), &start, function) {
             report::fail(&format!("a thread for the program could not start: {error}"));
             report::end(1);
         }
@@ -171,15 +181,18 @@ pub fn with_whole_precision<T>(calculate: impl FnOnce() -> T) -> T {
 /// Runs the first thread. Returns only if it cannot start.
 pub fn run_first(start: Start) -> Result<std::convert::Infallible, String> {
     state::get().threads().count += 1;
-    run(&Arc::new(Thread::new()), &start, begin_first).map_err(|error| error.to_string())?;
+    run(&Arc::new(Thread::new(false)), &start, begin_first).map_err(|error| error.to_string())?;
     // Another thread is still running: the last one ends the process.
     loop {
         std::thread::park();
     }
 }
 
-/// The first function in the stack of a new thread.
+/// The first function in the stack of a new thread. Libraries learn of it once it runs, as in Windows.
 extern "stdcall" fn begin(start: &Start) {
+    if let Some(thread) = current() {
+        stop_while_suspended(&thread);
+    }
     modules::notify(Reason::ThreadStarts);
     exit(call_game(start.function, [start.argument]))
 }
@@ -288,7 +301,10 @@ pub fn waiting<T>(action: impl FnOnce() -> T) -> T {
 
 /// Suspends a thread, and returns when it is stopped or waiting. Returns how many times it was suspended before.
 pub fn suspend(thread: &Thread) -> u32 {
-    let before = thread.suspended.fetch_add(1, Ordering::SeqCst);
+    let more = |count| (count != FOREVER).then(|| count + 1);
+    let before = thread.suspended.try_update(Ordering::SeqCst, Ordering::SeqCst, more);
+    // One that was ended is not suspended.
+    let Ok(before) = before else { return 0 };
     if before != 0 {
         return before;
     }
@@ -309,8 +325,8 @@ pub fn suspend(thread: &Thread) -> u32 {
 
 /// Returns how many times the thread was suspended before; it runs again at zero.
 pub fn resume(thread: &Thread) -> u32 {
-    let before = thread.suspended.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| count.checked_sub(1));
-    let before = before.unwrap_or(0);
+    let less = |count: u32| if count == FOREVER { None } else { count.checked_sub(1) };
+    let before = thread.suspended.try_update(Ordering::SeqCst, Ordering::SeqCst, less).unwrap_or(0);
     if before == 1 {
         linux::wake_one(&thread.suspended);
     }
@@ -326,9 +342,17 @@ pub fn ask_to_end(thread: &Thread, code: u32) {
     if thread.ended.wait(Some(Duration::ZERO)) {
         return;
     }
-    TO_END.lock().unwrap_or_else(PoisonError::into_inner).insert(thread.id, code);
+    let stay = |count| (count != 0).then_some(FOREVER);
+    let is_suspended = thread.suspended.try_update(Ordering::SeqCst, Ordering::SeqCst, stay).is_ok();
+    if !is_suspended {
+        TO_END.lock().unwrap_or_else(PoisonError::into_inner).insert(thread.id, code);
+    }
     thread.code.store(code, Ordering::Release);
     thread.ended.set();
+    // It will not come to `exit`.
+    if is_suspended && is_last() {
+        api::exit(code);
+    }
 }
 
 /// Ends the current thread if another one asked for it. Called where threads wait, without any lock.
@@ -340,14 +364,16 @@ pub fn end_if_asked() {
     }
 }
 
+/// Counts one thread less, and tells whether it was the last one.
+fn is_last() -> bool {
+    let mut threads = state::get().threads();
+    threads.count -= 1;
+    threads.count == 0
+}
+
 /// Ends the current thread, which must belong to the game.
 pub fn exit(code: u32) -> ! {
-    let is_last = {
-        let mut threads = state::get().threads();
-        threads.count -= 1;
-        threads.count == 0
-    };
-    if is_last {
+    if is_last() {
         api::exit(code);
     }
     modules::notify(Reason::ThreadEnds);

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use wintux_core::input::{Action, Button, Input, Key, Modifiers};
 use wintux_core::keys::{self, Combo, Keys, Name};
 use wintux_core::menu::{Click, Place, Texts};
-use wintux_core::png;
+use wintux_core::{folders, png};
 
 use super::open::Wanted;
 use super::{Part, Window};
@@ -240,12 +240,7 @@ fn pictures_folder() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let config = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
     let text = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
-    let line = text.lines().find_map(|line| line.trim().strip_prefix("XDG_PICTURES_DIR="));
-    let folder = line.map(|value| value.trim_matches('"')).map(|value| match value.strip_prefix("$HOME") {
-        Some(rest) => home.join(rest.trim_start_matches('/')),
-        None => PathBuf::from(value),
-    });
-    Some(folder.filter(|folder| folder.is_absolute()).unwrap_or_else(|| home.join("Pictures")))
+    Some(folders::pictures(&text, &home))
 }
 
 /// The file of the keys of the shortcuts, for all the games: `~/.config/wintux/shortcuts.conf`.

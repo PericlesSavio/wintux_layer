@@ -41,10 +41,12 @@ const PLAY: [u8; 16] = *b"\x20\x6d\xeb\xd1\x23\x89\xd0\x11\x9d\x97\x00\xa0\xc9\x
 const PLAY_4A: [u8; 16] = *b"\x31\xc5\xb1\x0a\x5e\x3e\xd1\x11\xa7\xa6\x00\x00\xf8\x03\xab\xfc";
 const ENUMERATE_CONNECTIONS: usize = 35;
 const CLOSE: usize = 4;
+const GET_PLAYER_ADDRESS: usize = 18;
 const QUERY_INTERFACE: usize = 0;
 const RELEASE: usize = 2;
 const GET_CONNECTION_SETTINGS: usize = 8;
-const NOT_LOBBIED: u32 = 0x8877_0474;
+const NOT_LOBBIED: u32 = 0x8877_042E;
+const UNINITIALIZED: u32 = 0x8877_0140;
 const NO_INTERFACE: u32 = 0x8000_4002;
 const NOT_REGISTERED: u32 = 0x8004_0154;
 
@@ -87,6 +89,8 @@ extern "C" fn start() -> ! {
         let listed = call!(play, ENUMERATE_CONNECTIONS, null() => *const u8, connection as *const () as u32 => u32,
             0 => u32, 0 => u32);
         check("no connections", listed == 0);
+        let asked = call!(play, GET_PLAYER_ADDRESS, 0 => u32, null_mut() => *mut u8, &mut size => *mut u32);
+        check("no player", asked == UNINITIALIZED);
         check("closed", call!(play, CLOSE) == 0);
         check("play released", call!(play, RELEASE) == 0);
         let mut nothing: Object = null_mut();

@@ -9,6 +9,8 @@ use windows::*;
 #[link(name = "winmm", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
     fn waveOutClose(device: u32) -> u32;
+    fn waveOutGetVolume(device: u32, to: *mut u32) -> u32;
+    fn waveOutSetVolume(device: u32, volume: u32) -> u32;
     fn mixerClose(mixer: u32) -> u32;
     fn mixerGetLineInfoA(mixer: u32, line: *mut u8, flags: u32) -> u32;
     fn mixerOpen(to: *mut u32, device: u32, callback: u32, user: u32, flags: u32) -> u32;
@@ -68,6 +70,11 @@ extern "C" fn start() -> ! {
         check("no functions", waveOutOpen(&mut device, WAVE_MAPPER, &mono, 1, 0, CALLBACK_FUNCTION) == 10);
         check("open", waveOutOpen(&mut device, WAVE_MAPPER, &mono, event, 0, CALLBACK_EVENT) == 0 && device != 0);
         check("told it opened", WaitForSingleObject(event, 0) == 0);
+        let mut volume = 0;
+        check("full volume", waveOutGetVolume(device, &mut volume) == 0 && volume == u32::MAX);
+        check("half on the left", waveOutSetVolume(device, 0xFFFF_8000) == 0);
+        check("remembered", waveOutGetVolume(device, &mut volume) == 0 && volume == 0xFFFF_8000);
+        check("volume of nothing", waveOutGetVolume(0x1234, &mut volume) == 5 && waveOutSetVolume(0x1234, 0) == 5);
 
         let mut first = header(&mut *&raw mut FIRST);
         let mut second = header(&mut *&raw mut SECOND);

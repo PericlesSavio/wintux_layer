@@ -51,6 +51,7 @@ unsafe extern "stdcall" {
     fn ReleaseCapture() -> i32;
     fn SetCapture(window: u32) -> u32;
     fn MessageBeep(sound: u32) -> i32;
+    fn BringWindowToTop(window: u32) -> i32;
     fn SetCursor(cursor: u32) -> u32;
     fn SetCursorPos(x: i32, y: i32) -> i32;
     fn SetFocus(window: u32) -> u32;
@@ -199,6 +200,7 @@ unsafe fn window() {
         check("visible", IsWindowVisible(inside) == 1 && IsWindow(inside) == 1 && IsWindow(7) == 0);
         check("no menu", SetMenu(window, 0) == 1 && SetMenu(7, 0) == 0);
         check("beep", MessageBeep(0) == 1);
+        check("to the top", BringWindowToTop(window) == 1 && BringWindowToTop(7) == 0);
         // Its class has no cursor, so the one that the program chose stays.
         SetCursor(0x7F8A);
         DefWindowProcA(window, 0x20, window, 1);

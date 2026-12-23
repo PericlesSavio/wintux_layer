@@ -24,6 +24,7 @@ pub fn exports() -> Vec<Export> {
         export("GetCurrentThreadId", 0, get_current_thread_id as extern "stdcall" fn() -> _),
         export("GetExitCodeThread", 8, get_exit_code_thread as extern "stdcall" fn(_, _) -> _),
         export("InterlockedDecrement", 4, interlocked_decrement as extern "stdcall" fn(_) -> _),
+        export("InterlockedExchange", 8, interlocked_exchange as extern "stdcall" fn(_, _) -> _),
         export("InterlockedIncrement", 4, interlocked_increment as extern "stdcall" fn(_) -> _),
         export("ReleaseMutex", 4, release_mutex as extern "stdcall" fn(_) -> _),
         export("ResetEvent", 4, reset_event as extern "stdcall" fn(_) -> _),
@@ -49,7 +50,6 @@ const WAIT_TIMEOUT: u32 = 258;
 const WAIT_FAILED: u32 = u32::MAX;
 const TLS_OUT_OF_INDEXES: u32 = u32::MAX;
 
-/// The flags would create a stopped thread, which is not supported yet.
 extern "stdcall" fn create_thread(
     _security: Address,
     stack_size: u32,
@@ -64,12 +64,7 @@ extern "stdcall" fn create_thread(
     // Windows looks only at this flag and at whether the size is reserved, which is the same here. The library of C
     // of Revenant gives 1.
     const SUSPENDED: u32 = 0x04;
-    let created = if flags & SUSPENDED == 0 {
-        thread::spawn(Start { function, argument, stack_size }, announce)
-    } else {
-        state::get().report.add_not_found("kernel32.dll: CreateThread, suspended".to_owned());
-        Err(Error::INVALID_PARAMETER)
-    };
+    let created = thread::spawn(Start { function, argument, stack_size }, flags & SUSPENDED != 0, announce);
     value_or(0, created.and_then(|thread| add(Object::Thread(thread))))
 }
 
@@ -302,6 +297,11 @@ extern "stdcall" fn interlocked_increment(number: Address) -> u32 {
 
 extern "stdcall" fn interlocked_decrement(number: Address) -> u32 {
     number.with_shared(|number| number.fetch_sub(1, Ordering::SeqCst).wrapping_sub(1)).unwrap_or(0)
+}
+
+/// Returns the number that was there.
+extern "stdcall" fn interlocked_exchange(number: Address, value: u32) -> u32 {
+    number.with_shared(|number| number.swap(value, Ordering::SeqCst)).unwrap_or(0)
 }
 
 extern "stdcall" fn tls_alloc() -> u32 {

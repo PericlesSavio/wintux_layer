@@ -394,7 +394,7 @@ impl Modules {
             self.connect(&import, base, &mut image)?;
         }
         let outside = |_| LoadError::new(Error::INVALID_ADDRESS, "its memory is not available");
-        let memory = state::get().memory();
+        let mut memory = state::get().memory();
         memory.commit(base, program.size, Access::Write)?;
         Address(base).write(&image).map_err(outside)?;
         memory.commit(base, program.size, Access::Read)?;

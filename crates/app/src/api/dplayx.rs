@@ -17,7 +17,7 @@ pub fn exports() -> Vec<Export> {
 }
 
 /// `DPERR_UNAVAILABLE`.
-const UNAVAILABLE: u32 = 0x8877_03E8;
+const UNAVAILABLE: u32 = 0x8877_00FA;
 
 /// There is no way to play over a network to list: the function of the game is not called.
 extern "stdcall" fn enumerate(_function: u32, _context: u32) -> u32 {
@@ -37,7 +37,7 @@ extern "stdcall" fn lobby_create(_provider: u32, to: Address, _outer: u32, _data
 pub const LOBBY_CLASS: [u8; 16] = *b"\x10\xf8\xe8\x2f\xa5\xb2\xd0\x11\xa7\x87\x00\x00\xf8\x03\xab\xfc";
 
 /// `DPERR_NOTLOBBIED`: the game was not started by a lobby.
-const NOT_LOBBIED: u32 = 0x8877_0474;
+const NOT_LOBBIED: u32 = 0x8877_042E;
 
 /// The lobby of every version: each one only adds functions at the end of the table of the one before.
 const LOBBY: Interface = Interface {
@@ -172,16 +172,25 @@ const PLAY: Interface = Interface {
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
             export("EnumConnections", 20, enumerate_connections as extern "stdcall" fn(_, _, _, _, _) -> _),
             export("Close", 4, close as extern "stdcall" fn(_) -> _),
+            export("GetPlayerAddress", 16, get_player_address as extern "stdcall" fn(_, _, _, _) -> _),
         ]
     },
 };
 
-/// There is no way to reach another computer: the function of the game is not called.
+/// `DPERR_UNINITIALIZED`: no way to reach other computers was chosen.
+const UNINITIALIZED: u32 = 0x8877_0140;
+
+/// There are no players. BHunter asks for the address of one before it shows its menu, and goes on without it.
+extern "stdcall" fn get_player_address(play: u32, _player: u32, _to: Address, _size: Address) -> u32 {
+    if objects().contains_key(&play) { UNINITIALIZED } else { Failure::INVALID_PARAMETERS.0 }
+}
+
 /// No session was opened, so there is none to leave.
 extern "stdcall" fn close(play: u32) -> u32 {
     if objects().contains_key(&play) { 0 } else { Failure::INVALID_PARAMETERS.0 }
 }
 
+/// There is no way to reach another computer: the function of the game is not called.
 extern "stdcall" fn enumerate_connections(
     _play: u32,
     _game: Address,

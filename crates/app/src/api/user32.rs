@@ -37,6 +37,8 @@ use crate::window;
 
 pub fn exports() -> Vec<Export> {
     let mut all = vec![
+        export("BringWindowToTop", 4, bring_window_to_top as extern "stdcall" fn(_) -> _),
+        export("GetDoubleClickTime", 0, get_double_click_time as extern "stdcall" fn() -> _),
         export("BeginPaint", 8, begin_paint as extern "stdcall" fn(_, _) -> _),
         export("ClipCursor", 4, clip_cursor as extern "stdcall" fn(_) -> _),
         export("CallWindowProcA", 20, call_window_proc as extern "stdcall" fn(_, _, _, _, _) -> _),
@@ -261,6 +263,16 @@ fn send(window: u32, number: u32, first: u32, second: u32) -> u32 {
 
 extern "stdcall" fn send_message(window: u32, number: u32, first: u32, second: u32) -> u32 {
     value_or(0, exists(window).map(|()| send(window, number, first, second)))
+}
+
+/// The game has its windows alone on the screen, so the order between them and the others does not change.
+extern "stdcall" fn bring_window_to_top(window: u32) -> i32 {
+    success(exists(window))
+}
+
+/// Milliseconds between two clicks of a double click, as Windows comes.
+extern "stdcall" fn get_double_click_time() -> u32 {
+    500
 }
 
 fn exists(window: u32) -> Result<(), Error> {

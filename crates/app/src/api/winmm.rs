@@ -65,6 +65,8 @@ pub fn exports() -> Vec<Export> {
         export("timeGetTime", 0, time_get_time as extern "stdcall" fn() -> _),
         export("timeKillEvent", 4, time_kill_event as extern "stdcall" fn(_) -> _),
         export("timeSetEvent", 20, time_set_event as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("waveOutGetVolume", 8, wave_out::wave_out_get_volume as extern "stdcall" fn(_, _) -> _),
+        export("waveOutSetVolume", 8, wave_out::wave_out_set_volume as extern "stdcall" fn(_, _) -> _),
         export("waveOutGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
         export("waveOutClose", 4, wave_out::wave_out_close as extern "stdcall" fn(_) -> _),
         export("waveOutOpen", 24, wave_out::wave_out_open as extern "stdcall" fn(_, _, _, _, _, _) -> _),

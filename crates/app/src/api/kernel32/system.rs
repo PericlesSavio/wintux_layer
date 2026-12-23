@@ -1,5 +1,7 @@
 //! What a program asks about the computer and about how it was started. The computer is one with Windows 98.
 
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+
 use wintux_core::text;
 
 use crate::api::error::{TRUE, success, value_or};
@@ -14,6 +16,7 @@ pub fn exports() -> Vec<Export> {
         export("FreeEnvironmentStringsA", 4, free_environment_strings as extern "stdcall" fn(_) -> _),
         export("FreeEnvironmentStringsW", 4, free_environment_strings as extern "stdcall" fn(_) -> _),
         export("GetEnvironmentStrings", 0, get_environment_strings as extern "stdcall" fn() -> _),
+        export("GetEnvironmentVariableA", 12, get_environment_variable as extern "stdcall" fn(_, _, _) -> _),
         export("GetProfileIntA", 12, get_profile_int as extern "stdcall" fn(_, _, _) -> _),
         export("GetStartupInfoA", 4, get_startup_info as extern "stdcall" fn(_) -> _),
         export("GetSystemInfo", 4, get_system_info as extern "stdcall" fn(_)),
@@ -115,25 +118,99 @@ extern "stdcall" fn get_startup_info(to: Address) {
     let _ = to.clear(SIZE).and_then(|()| to.write_u32(SIZE));
 }
 
-/// Nothing of the user goes to the game.
-const ENVIRONMENT: &[u8] = b"PATH=C:\\WINDOWS\0TEMP=C:\\TEMP\0TMP=C:\\TEMP\0windir=C:\\WINDOWS\0\0";
+/// The variables of the environment, as `NAME=value`.
+struct Environment(Vec<Vec<u8>>);
+
+/// The environment of the game, which it can change. Nothing of the user goes to it.
+fn environment() -> MutexGuard<'static, Environment> {
+    static ENVIRONMENT: LazyLock<Mutex<Environment>> = LazyLock::new(|| Mutex::new(Environment::new()));
+    ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Environment {
+    fn new() -> Self {
+        let first: [&[u8]; 4] = [b"PATH=C:\\WINDOWS", b"TEMP=C:\\TEMP", b"TMP=C:\\TEMP", b"windir=C:\\WINDOWS"];
+        Self(first.map(<[u8]>::to_vec).to_vec())
+    }
+
+    /// Names are the same in capitals or not.
+    fn position(&self, name: &[u8]) -> Option<usize> {
+        self.0.iter().position(|line| {
+            line.split_at_checked(name.len())
+                .is_some_and(|(key, rest)| key.eq_ignore_ascii_case(name) && rest.starts_with(b"="))
+        })
+    }
+
+    fn get(&self, name: &[u8]) -> Option<&[u8]> {
+        self.0.get(self.position(name)?)?.get(name.len() + 1..)
+    }
+
+    /// Without a value, removes the variable.
+    fn set(&mut self, name: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
+        if name.is_empty() || name.contains(&b'=') {
+            return Err(Error::INVALID_PARAMETER);
+        }
+        match (self.position(name), value.map(|value| [name, b"=", value].concat())) {
+            (Some(at), Some(line)) => self.0[at] = line,
+            (None, Some(line)) => self.0.push(line),
+            (Some(at), None) => drop(self.0.remove(at)),
+            (None, None) => return Err(Error::ENVVAR_NOT_FOUND),
+        }
+        Ok(())
+    }
+
+    /// Each variable ends with a zero, and one more ends them all.
+    fn block(&self) -> Vec<u8> {
+        let mut block = self.0.iter().flat_map(|line| [line, &b"\0"[..]].concat()).collect::<Vec<u8>>();
+        block.push(0);
+        block
+    }
+}
+
+/// The longest name or value of a variable.
+const VARIABLE_LIMIT: u32 = 32_767;
+
+fn read_variable(from: Address) -> Result<Vec<u8>, Error> {
+    from.read_text(VARIABLE_LIMIT)?.ok_or(Error::INVALID_PARAMETER)
+}
 
 extern "stdcall" fn get_environment_strings() -> u32 {
-    let size = u32::try_from(ENVIRONMENT.len()).unwrap_or(0);
+    let block = environment().block();
+    let size = u32::try_from(block.len()).unwrap_or(0);
     let place = state::get().heaps().take(size).map_err(Error::from);
     value_or(
         0,
         place.and_then(|place| {
-            Address(place).write(ENVIRONMENT).map_err(|BadAddress| Error::NOT_ENOUGH_MEMORY)?;
+            Address(place).write(&block).map_err(|BadAddress| Error::NOT_ENOUGH_MEMORY)?;
             Ok(place)
         }),
     )
 }
 
-/// Accepted and forgotten: `_putenv` of the C library of the game calls it, and keeps its own copy, which is the one
-/// that the game reads. Nothing here reads a variable by its name.
-extern "stdcall" fn set_environment_variable(_name: Address, _value: Address) -> i32 {
-    TRUE
+/// A null value removes the variable.
+extern "stdcall" fn set_environment_variable(name: Address, value: Address) -> i32 {
+    let change = || {
+        let name = read_variable(name)?;
+        let value = if value == Address(0) { None } else { Some(read_variable(value)?) };
+        environment().set(&name, value.as_deref())
+    };
+    success(change())
+}
+
+/// The size of the value without its end, or, when it does not fit, the size that it needs with its end.
+extern "stdcall" fn get_environment_variable(name: Address, to: Address, size: u32) -> u32 {
+    let give = || {
+        let name = read_variable(name)?;
+        let value = environment().get(&name).ok_or(Error::ENVVAR_NOT_FOUND)?.to_vec();
+        let length = u32::try_from(value.len()).map_err(|_| Error::INVALID_PARAMETER)?;
+        if size <= length {
+            return Ok(length + 1);
+        }
+        to.write(&value)?;
+        to.after(length)?.write(&[0])?;
+        Ok(length)
+    };
+    value_or(0, give())
 }
 
 extern "stdcall" fn free_environment_strings(strings: u32) -> i32 {
@@ -194,6 +271,31 @@ extern "stdcall" fn same_pointer(pointer: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variables_are_found_by_their_name_in_capitals_or_not() {
+        let environment = Environment::new();
+        assert_eq!(environment.get(b"TEMP"), Some(&b"C:\\TEMP"[..]));
+        assert_eq!(environment.get(b"windir"), Some(&b"C:\\WINDOWS"[..]));
+        assert_eq!(environment.get(b"WINDIR"), Some(&b"C:\\WINDOWS"[..]));
+        assert_eq!(environment.get(b"TEM"), None);
+        assert_eq!(environment.get(b"__MSVCRT_HEAP_SELECT"), None);
+        assert_eq!(environment.get(b""), None);
+    }
+
+    #[test]
+    fn variables_are_added_changed_and_removed() {
+        let mut environment = Environment::new();
+        assert_eq!(environment.set(b"Game", Some(b"a=b")), Ok(()));
+        assert_eq!(environment.get(b"GAME"), Some(&b"a=b"[..]));
+        assert_eq!(environment.set(b"temp", Some(b"")), Ok(()));
+        assert_eq!(environment.get(b"TEMP"), Some(&b""[..]));
+        assert_eq!(environment.set(b"PATH", None), Ok(()));
+        assert_eq!(environment.set(b"PATH", None), Err(Error::ENVVAR_NOT_FOUND));
+        assert_eq!(environment.set(b"", Some(b"x")), Err(Error::INVALID_PARAMETER));
+        assert_eq!(environment.set(b"a=b", Some(b"x")), Err(Error::INVALID_PARAMETER));
+        assert_eq!(environment.block(), b"temp=\0TMP=C:\\TEMP\0windir=C:\\WINDOWS\0Game=a=b\0\0");
+    }
 
     #[test]
     fn mul_div_rounds_half_away_from_zero() {

@@ -21,6 +21,7 @@ unsafe extern "stdcall" {
         options: u32,
     ) -> u32;
     fn InterlockedDecrement(number: *mut i32) -> i32;
+    fn InterlockedExchange(number: *mut i32, value: i32) -> i32;
     fn InterlockedIncrement(number: *mut i32) -> i32;
     fn SetThreadPriority(thread: u32, priority: i32) -> i32;
     fn TerminateThread(thread: u32, code: u32) -> i32;
@@ -42,6 +43,8 @@ static mut LEAF: u32 = 0;
 static mut BUSY: u32 = 0;
 static mut SLEEPY: u32 = 0;
 static mut STOP_COUNTING: u32 = 0;
+/// Set by the thread that is created suspended, when it runs.
+static mut WOKEN: u32 = 0;
 /// How many times the thread that is ended by another one went round.
 static mut ROUNDS_LEFT: u32 = 0;
 
@@ -163,6 +166,12 @@ extern "stdcall" fn signal_later(_: u32) -> u32 {
     0
 }
 
+extern "stdcall" fn wake(_: u32) -> u32 {
+    // SAFETY: only this thread writes it, and the other one reads it after waiting for this one.
+    unsafe { write_volatile(&raw mut WOKEN, 1) };
+    7
+}
+
 extern "stdcall" fn quick(_: u32) -> u32 {
     0
 }
@@ -203,7 +212,13 @@ extern "C" fn start() -> ! {
         let nested = CreateThread(0, 0, nest, 5, 1, null_mut());
         check("nested threads", WaitForSingleObject(nested, INFINITE) == 0 && read_volatile(&raw const LEAF) == 1);
         let mut code = 0;
-        check_error("suspended", CreateThread(0, 0, nest, 1, 4, null_mut()) == 0, 87);
+        let suspended = CreateThread(0, 0, wake, 0, 4, null_mut());
+        Sleep(30);
+        check("created suspended", suspended != 0 && WaitForSingleObject(suspended, 0) == TIMEOUT);
+        check("does not run", read_volatile(&raw const WOKEN) == 0 && SuspendThread(suspended) == 1);
+        check("resumed", ResumeThread(suspended) == 2 && ResumeThread(suspended) == 1);
+        check("runs", WaitForSingleObject(suspended, INFINITE) == 0 && read_volatile(&raw const WOKEN) == 1);
+        check("ended", GetExitCodeThread(suspended, &mut code) != 0 && code == 7 && ResumeThread(suspended) == 0);
         check("code of ExitThread", GetExitCodeThread(nested, &mut code) != 0 && code == 5);
 
         EVENT = CreateEventA(0, 0, 0, 0);
@@ -247,6 +262,7 @@ extern "C" fn start() -> ! {
             "one more",
             InterlockedIncrement(&mut number) == 2 && InterlockedDecrement(&mut number) == 1 && number == 1,
         );
+        check("exchange", InterlockedExchange(&mut number, 9) == 1 && number == 9);
 
         // Suspended in the code of the game, and when it leaves Windows.
         suspend_counting("suspended busy", count_busily, &raw const BUSY);
@@ -265,6 +281,23 @@ extern "C" fn start() -> ! {
         check("it went no further", read_volatile(&raw const ROUNDS_LEFT) <= rounds + 1);
         check("again", TerminateThread(forever, 8) != 0 && GetExitCodeThread(forever, &mut code) != 0 && code == 7);
         check_error("not a thread", TerminateThread(EVENT, 1) == 0, 6);
+
+        // Ended while they are suspended, before and after they start: they never run, and the program ends without them.
+        write_volatile(&raw mut WOKEN, 0);
+        let unborn = CreateThread(0, 0, wake, 0, 4, null_mut());
+        check("ended before it starts", TerminateThread(unborn, 9) != 0 && WaitForSingleObject(unborn, INFINITE) == 0);
+        check("code of the one that did not start", GetExitCodeThread(unborn, &mut code) != 0 && code == 9);
+        check("not suspended any more", ResumeThread(unborn) == 0 && SuspendThread(unborn) == 0);
+        write_volatile(&raw mut BUSY, 0);
+        let stopped = CreateThread(0, 0, count_busily, 0, 0, null_mut());
+        while read_volatile(&raw const BUSY) < 3 {
+            Sleep(1);
+        }
+        check("ended while suspended", SuspendThread(stopped) == 0 && TerminateThread(stopped, 9) != 0);
+        let counted = read_volatile(&raw const BUSY);
+        check("cannot be resumed", ResumeThread(stopped) == 0);
+        Sleep(20);
+        check("none ran", read_volatile(&raw const WOKEN) == 0 && read_volatile(&raw const BUSY) == counted);
 
         TlsSetValue(SLOT, 7);
         TlsFree(SLOT);

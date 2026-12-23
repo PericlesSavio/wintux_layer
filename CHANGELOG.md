@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 - 2026-12-23
+
+- BHunter opens again: 0.2.0 stopped it at its start.
+- Games that start a thread suspended, or end one while it is suspended, no longer stop or stay open.
+- Games read back the environment variables that they set.
+- More functions of Windows that other games ask for.
+- A game that asks to open a site or a document is told that it cannot, and the report says which one.
+- Games that look for a network get the same errors as in Windows.
+- `--help` tells the current keys of the shortcuts.
+
 ## 0.2.0 - 2026-12-22
 
 - The volume is changed with `PageUp` and `PageDown` and muted with `Delete`, instead of `Ctrl+Alt+Up`, `Ctrl+Alt+Down`

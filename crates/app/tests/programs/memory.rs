@@ -11,6 +11,7 @@ unsafe extern "stdcall" {
     fn IsBadCodePtr(address: u32) -> i32;
     fn IsBadReadPtr(address: u32, size: u32) -> i32;
     fn IsBadWritePtr(address: u32, size: u32) -> i32;
+    fn VirtualProtect(address: u32, size: u32, protection: u32, old: *mut u32) -> i32;
 }
 
 const COMMIT: u32 = 0x1000;
@@ -55,6 +56,22 @@ extern "C" fn start() -> ! {
         check_error("reserved is not usable", region != 0 && written == 0, 998);
         check("part of it", VirtualAlloc(region + 0x5123, 0x1000, COMMIT, READ_WRITE) == region + 0x5000);
         check("two pages", usable(region + 0x5000, 0x2000, 0x77));
+        let mut old = 0;
+        check("protect", VirtualProtect(region + 0x5000, 0x1000, 2, &mut old) != 0 && old == READ_WRITE);
+        check("only read", IsBadWritePtr(region + 0x5000, 1) == 1 && IsBadReadPtr(region + 0x5FFF, 1) == 0);
+        check("the next page is not", IsBadWritePtr(region + 0x6000, 1) == 0);
+        // Windows says 2; here pages that can be read can also run, as in the Windows of the time.
+        check("unprotect", VirtualProtect(region + 0x5000, 0x1000, READ_WRITE, &mut old) != 0 && old & 0x22 != 0);
+        check("written again", IsBadWritePtr(region + 0x5000, 1) == 0);
+        check_error("protect nothing", VirtualProtect(0x1_0000, 0x1000, READ_WRITE, &mut old) == 0, 487);
+        let reserved = VirtualProtect(region + 0x5000, 0x4000, READ_WRITE, &mut old) == 0;
+        check_error("protect what is only reserved", reserved, 487);
+        check("it stays reserved", IsBadReadPtr(region + 0x8000, 1) == 1);
+        const NO_ACCESS: u32 = 1;
+        check("close", VirtualProtect(region + 0x5000, 0x1000, NO_ACCESS, &mut old) != 0);
+        check("closed", IsBadReadPtr(region + 0x5000, 1) == 1);
+        let opened = VirtualProtect(region + 0x5000, 0x2000, READ_WRITE, &mut old) != 0;
+        check("open again", opened && old == NO_ACCESS && *((region + 0x5000) as *const u8) == 0x77);
         let mut information = [0; 7];
         VirtualQuery(region + 0x6123, &mut information, 28);
         check("query committed", information == [region + 0x6000, region, 4, 0x1000, MEM_COMMIT, 4, MEM_PRIVATE]);

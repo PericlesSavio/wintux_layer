@@ -41,6 +41,7 @@ impl Error {
     pub const FILENAME_EXCED_RANGE: Self = Self(206);
     pub const INVALID_FLAGS: Self = Self(1004);
     pub const DIRECTORY: Self = Self(267);
+    pub const ENVVAR_NOT_FOUND: Self = Self(203);
     pub const INVALID_ADDRESS: Self = Self(487);
     pub const NOACCESS: Self = Self(998);
     pub const DLL_INIT_FAILED: Self = Self(1114);

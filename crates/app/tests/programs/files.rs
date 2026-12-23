@@ -10,6 +10,8 @@ use windows::*;
 #[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
     fn FlushFileBuffers(file: u32) -> i32;
+    fn GetFullPathNameA(name: *const i8, size: u32, to: *mut u8, name_at: *mut *mut u8) -> u32;
+    fn SetStdHandle(which: i32, handle: u32) -> i32;
     fn GetFileInformationByHandle(file: u32, information: *mut [u32; 13]) -> i32;
     fn SetEndOfFile(file: u32) -> i32;
 }
@@ -161,6 +163,16 @@ unsafe fn folders() {
         check_error("enter a file", SetCurrentDirectoryA(c"Data\\Map.dat".as_ptr()) == 0, 267);
         check("enter", SetCurrentDirectoryA(c"Saves".as_ptr()) != 0);
         check("where", GetCurrentDirectoryA(64, buffer.as_mut_ptr()) == 8 && text(&buffer) == b"C:\\Saves");
+        let mut name_at = core::ptr::null_mut();
+        let whole = GetFullPathNameA(c"..\\Data\\Map.dat".as_ptr(), 64, buffer.as_mut_ptr(), &mut name_at);
+        check("whole path", whole == 15 && text(&buffer) == b"C:\\Data\\Map.dat");
+        check("its name", name_at == buffer.as_mut_ptr().add(8));
+        let whole = GetFullPathNameA(c"\\".as_ptr(), 64, buffer.as_mut_ptr(), &mut name_at);
+        check("the root has no name", whole == 3 && text(&buffer) == b"C:\\" && name_at.is_null());
+        let whole = GetFullPathNameA(c"New.sav".as_ptr(), 10, buffer.as_mut_ptr(), &mut name_at);
+        check("whole path without room", whole == 17 && text(&buffer) == b"C:\\");
+        check("console", SetStdHandle(-11, GetStdHandle(-11)) == 1);
+        check_error("no console", SetStdHandle(5, 0) == 0, 6);
         let file = open(c"Kept.sav", WRITE, CREATE_ALWAYS);
         check("write in the folder", write(file, b"kept"));
         CloseHandle(file);

@@ -2,6 +2,7 @@
 //! are mixed with the rest by `sound`, which gives them back when they end.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use wintux_core::sound::{Voice, WaveFormat};
 
@@ -100,6 +101,23 @@ pub extern "stdcall" fn wave_out_close(handle: u32) -> u32 {
         event.set();
     }
     0
+}
+
+/// What the game chose, the left side in the low half and the right one in the high half. It is remembered but does not
+/// change the sound: the user changes the volume of all of it in the menu.
+static VOLUME: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Only by the handle of an open device: there are no devices to name by their number.
+pub extern "stdcall" fn wave_out_get_volume(handle: u32, to: Address) -> u32 {
+    let give = || {
+        has_device(handle)?;
+        Ok(to.write_u32(VOLUME.load(Ordering::Relaxed))?)
+    };
+    give().err().unwrap_or(0)
+}
+
+pub extern "stdcall" fn wave_out_set_volume(handle: u32, volume: u32) -> u32 {
+    has_device(handle).map(|()| VOLUME.store(volume, Ordering::Relaxed)).err().unwrap_or(0)
 }
 
 fn flags_of(header: Address) -> Result<(Address, u32), u32> {

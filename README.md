@@ -1,12 +1,10 @@
 # WinTux Layer
 
-Runs 32-bit Windows games from the 95 to the XP era on Linux, one by one; 16-bit games of Windows 3.1 may come later.
-Game code runs directly on the CPU; only the calls to Windows are implemented here. It is not an emulator and not a
-general replacement for Wine.
+Runs 32-bit Windows games from the 95 to the XP era on Linux. The code of the game runs directly on the CPU; WinTux
+Layer implements only its calls to Windows. It is not an emulator, and not a replacement for Wine.
 
-**Status: first games.** Hexplore (1998), StarCraft (1998) and BHunter (1999) are playable; BHunter has minor bugs.
-Expect any other game to stop at something that is not implemented yet.
-See the [compatibility list](docs/COMPATIBILITY.md).
+**Status:** the playable games are in the [compatibility list](docs/COMPATIBILITY.md). Other games are likely to stop at
+something that is not implemented yet.
 
 ![BHunter (1999) running in a window of WinTux Layer, with its menu bar](screenshots/bhunter.png)
 
@@ -35,26 +33,29 @@ tested and reviewed by the author.
 All of them except `--check` may also come after the game: `wintux GAME.EXE --cd GAME.ISO`. Any other argument there is
 for the game, and so is everything after `--`.
 
-While a game runs, `Alt+Enter` changes between the full screen and a window, `PageUp` and `PageDown` change the volume,
-which is shown over the game for a moment, `Delete` mutes it and `F12` saves a picture of the screen in
-`~/Pictures/wintux`. These keys are not seen by the game. Other keys can be chosen in the menu **Shortcuts**, for all the
-games, and are saved in `~/.config/wintux/shortcuts.conf`. The window has a menu, in English, Portuguese or Spanish, for these, the game and its disc, and
-the games played last. Closing the window asks the game to close, so that it can save; closing it again ends the game
-at once. When a game stops because of an error, its report is saved in `~/.local/state/wintux`, and the box that tells
-of it can open that folder or copy the path of the report.
+### In the window
 
-Games can have their disc: an `.iso` image, a `.bin` with its `.cue`, or a folder, in drive `D:`. With a `.cue`, its
-music tracks are played too. Some games need small fixes, which are in the menu **Fixes** and saved for each game.
+- The menu, in English, Portuguese or Spanish, opens a game (also one of the last played), chooses its disc, and changes
+  the sound, the screen, the fixes and the shortcuts.
+- Shortcuts, which the game does not see: `Alt+Enter` full screen, `PageUp` and `PageDown` volume, `Delete` mute, `F12`
+  a picture of the screen, in `~/Pictures/wintux`. Other keys can be chosen in the menu **Shortcuts**.
+- Closing the window asks the game to close, so that it can save; closing it again ends it at once.
+- When a game stops because of an error, a box says where its report was saved, in `~/.local/state/wintux`.
 
-It runs on Wayland or X11, and needs PulseAudio or PipeWire for the sound and `kdialog` or `zenity` for its windows.
-Music of MIDI files is played with a SoundFont bank: FluidR3 GM, from the package `fluid-soundfont-gm` (`soundfont-fluid`
-in Arch), or any bank put in `~/.local/share/soundfonts/default.sf2`.
+### Discs
+
+The disc of a game is in drive `D:`: an `.iso`, a `.cue` with its `.bin`, or a folder. Only a `.cue` has the music
+tracks of the disc. Protected discs are not supported.
+
+### Requirements
+
+Wayland or X11, PulseAudio or PipeWire, and `kdialog` or `zenity` for the boxes. MIDI music needs a SoundFont bank:
+FluidR3 GM, from the package `fluid-soundfont-gm` (`soundfont-fluid` in Arch), or any bank in
+`~/.local/share/soundfonts/default.sf2`.
 
 ## Settings
 
-`--save` writes `~/.config/wintux/games.conf`, which can also be edited. When a game ends, what was chosen in its
-window is written there too: the full screen, the volume and the pointer. Each game has a section with the path of its
-program:
+Each game has a section in `~/.config/wintux/games.conf`, written by `--save` and when the game ends, and editable:
 
     [/home/user/games/Game.exe]
     cd = /home/user/discs/Game.iso
@@ -62,15 +63,11 @@ program:
     volume = 27
     hide-pointer = yes
 
-`hide-pointer`, also in the Screen menu, hides the pointer of the mouse over the game, for games that draw their own
-on top of the one of the system.
+`hide-pointer`, also in the menu **Screen**, hides the pointer of the system over games that draw their own. The command
+line wins over this file.
 
-What is asked in the command line wins over this file: `--window` is the opposite of `--full-screen`. Images are ISO 9660,
-with or without the long names of Joliet; protected discs are not supported.
-
-What a game keeps in the registry of Windows, such as its options and its players, is written beside its program, in
-`wintux.reg`, in the format of the `.reg` files of Windows. The programs of a folder share it. If it is changed by hand
-and can no longer be read, WinTux Layer says so and leaves it as it is.
+The shortcuts are in `~/.config/wintux/shortcuts.conf`, for all the games. What a game keeps in the registry of Windows
+is written beside its program, in `wintux.reg`, in the format of the `.reg` files; the programs of a folder share it.
 
 ## Getting it
 

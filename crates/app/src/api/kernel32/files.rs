@@ -29,6 +29,7 @@ pub fn exports() -> Vec<Export> {
         export("GetFileInformationByHandle", 8, get_file_information as extern "stdcall" fn(_, _) -> _),
         export("GetFileType", 4, get_file_type as extern "stdcall" fn(_) -> _),
         export("GetStdHandle", 4, get_std_handle as extern "stdcall" fn(_) -> _),
+        export("SetStdHandle", 8, set_std_handle as extern "stdcall" fn(_, _) -> _),
         export("ReadFile", 20, read_file as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("SetFilePointer", 16, set_file_pointer as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetEndOfFile", 4, set_end_of_file as extern "stdcall" fn(_) -> _),
@@ -214,6 +215,12 @@ extern "stdcall" fn get_std_handle(which: i32) -> u32 {
         -12 => Objects::ERROR_OUTPUT,
         _ => value_or(INVALID_HANDLE_VALUE, Err(Error::INVALID_HANDLE)),
     }
+}
+
+/// Accepted and forgotten: the C library of the game calls it when it opens its console files, and keeps its own copy.
+/// What the game writes there goes where `GetStdHandle` says.
+extern "stdcall" fn set_std_handle(which: i32, _handle: u32) -> i32 {
+    success(if (-12..=-10).contains(&which) { Ok(()) } else { Err(Error::INVALID_HANDLE) })
 }
 
 /// `BY_HANDLE_FILE_INFORMATION`: the attributes, three times, the drive, the size, the count of links and a number of

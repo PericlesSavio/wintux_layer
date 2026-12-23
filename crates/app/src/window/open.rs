@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use wintux_core::menu::Texts;
-use wintux_core::{pe, recent};
+use wintux_core::{folders, pe, recent};
 
 use super::Window;
 use super::menu::language;
@@ -281,14 +281,8 @@ fn start_folder(wanted: Wanted) -> Option<PathBuf> {
         recent::read(&text).into_iter().map(PathBuf::from).next()
     };
     let game = if program.is_game() { Some(program.file.clone()) } else { last() };
-    let in_game = game.as_deref().and_then(Path::parent);
-    let found = match wanted {
-        Wanted::Game => in_game.and_then(Path::parent),
-        Wanted::Disc | Wanted::DiscFolder => {
-            let disc = program.asked_disc.as_deref().or(program.disc.as_deref());
-            disc.and_then(Path::parent).or(in_game)
-        }
-    };
+    let disc = program.asked_disc.as_deref().or(program.disc.as_deref());
+    let found = folders::start(game.as_deref(), disc, !matches!(wanted, Wanted::Game));
     found.filter(|folder| folder.is_dir()).map(Path::to_owned)
 }
 

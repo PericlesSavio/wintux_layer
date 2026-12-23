@@ -1,8 +1,9 @@
 //! Memory that the game asks for with `VirtualAlloc`.
 
+use std::collections::BTreeSet;
 use std::io;
 
-use wintux_core::regions::{GRANULARITY, Region, Regions, pages};
+use wintux_core::regions::{self, GRANULARITY, PAGE, Region, Regions, pages};
 
 use crate::linux::{self, Access};
 
@@ -20,6 +21,8 @@ pub enum Error {
 #[derive(Default)]
 pub struct Memory {
     regions: Regions,
+    /// The pages with memory behind them that nothing can use, which for Linux are like the ones only reserved.
+    closed: BTreeSet<u32>,
 }
 
 impl Memory {
@@ -46,15 +49,33 @@ impl Memory {
     }
 
     /// Puts memory behind reserved addresses. What was already there keeps its contents.
-    pub fn commit(&self, address: u32, size: u32, access: Access) -> Result<Region, Error> {
+    pub fn commit(&mut self, address: u32, size: u32, access: Access) -> Result<Region, Error> {
         let pages = self.reserved_pages(address, size)?;
         // SAFETY: the pages are inside a region that belongs to the game.
         unsafe { linux::protect(pages.base, pages.size, access) }.map_err(|error| describe(&error))?;
+        self.open(pages);
+        if matches!(access, Access::None) {
+            self.closed.extend((pages.base..pages.base + pages.size).step_by(PAGE as usize));
+        }
         Ok(pages)
     }
 
+    /// Changes what can be done with pages that have memory behind them, by what `/proc/self/maps` says.
+    pub fn protect(&mut self, maps: &str, address: u32, size: u32, access: Access) -> Result<(), Error> {
+        let pages = self.reserved_pages(address, size)?;
+        let has_memory = |page| self.closed.contains(&page) || regions::allows(maps, page, 1, 0);
+        if !(pages.base..pages.base + pages.size).step_by(PAGE as usize).all(has_memory) {
+            return Err(Error::InvalidAddress);
+        }
+        self.commit(address, size, access).map(|_| ())
+    }
+
+    fn open(&mut self, pages: Region) {
+        self.closed.retain(|page| !(pages.base..pages.base + pages.size).contains(page));
+    }
+
     /// Takes the memory away and keeps the addresses. Size zero means the whole region.
-    pub fn decommit(&self, address: u32, size: u32) -> Result<(), Error> {
+    pub fn decommit(&mut self, address: u32, size: u32) -> Result<(), Error> {
         let pages = match size {
             0 => self
                 .regions
@@ -63,6 +84,7 @@ impl Memory {
                 .ok_or(Error::InvalidAddress)?,
             _ => self.reserved_pages(address, size)?,
         };
+        self.open(pages);
         // SAFETY: as in `commit`.
         unsafe { linux::discard(pages.base, pages.size) }.map_err(|error| describe(&error))
     }
@@ -70,6 +92,7 @@ impl Memory {
     /// Gives back a whole region, by its first address.
     pub fn release(&mut self, base: u32) -> Result<(), Error> {
         let region = self.regions.remove(base).ok_or(Error::InvalidAddress)?;
+        self.open(region);
         // SAFETY: the region belonged to the game, which has just given it up.
         unsafe { linux::unmap(region.base, region.size) }.map_err(|error| describe(&error))
     }

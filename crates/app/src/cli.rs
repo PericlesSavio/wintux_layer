@@ -20,8 +20,9 @@ Runs Windows games on Linux. For now, very few games run.
 The game sees its own folder as drive C:. Without a game, a window opens where one can be chosen.
 The options to run a game may also come after it. The other arguments, and all of them after '--', are for the game.
 
-While it runs, Alt+Enter changes between the full screen and a window, Ctrl+Alt+Up and Ctrl+Alt+Down change the
-volume, and Ctrl+Alt+M mutes it. The window has a menu with these and more.
+While it runs, Alt+Enter changes between the full screen and a window, PageUp and PageDown change the volume, Delete
+mutes it and F12 saves a picture of the screen. The window has a menu with these and more, where the keys can be
+changed.
 
 Options:
       --check GAME.EXE    List what the game needs from Windows, without running it
@@ -181,6 +182,16 @@ mod tests {
 
     fn parse_words(words: &[&str]) -> Command {
         parse(words.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn help_tells_the_first_keys_of_the_shortcuts() {
+        let keys = wintux_core::keys::Keys::default();
+        let help = HELP.replace('\n', " ");
+        for name in wintux_core::keys::Name::ALL {
+            let combo = keys.of(name).to_string();
+            assert!(help.contains(&format!("{combo} ")), "{combo} is not in the help");
+        }
     }
 
     #[test]

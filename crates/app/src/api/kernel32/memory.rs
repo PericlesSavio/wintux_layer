@@ -18,6 +18,7 @@ pub fn exports() -> Vec<Export> {
         export("IsBadWritePtr", 8, is_bad_write_ptr as extern "stdcall" fn(_, _) -> _),
         export("VirtualAlloc", 16, virtual_alloc as extern "stdcall" fn(_, _, _, _) -> _),
         export("VirtualFree", 12, virtual_free as extern "stdcall" fn(_, _, _) -> _),
+        export("VirtualProtect", 16, virtual_protect as extern "stdcall" fn(_, _, _, _) -> _),
         export("VirtualQuery", 12, virtual_query as extern "stdcall" fn(_, _, _) -> _),
     ]
 }
@@ -76,6 +77,20 @@ extern "stdcall" fn virtual_free(address: u32, size: u32, kind: u32) -> i32 {
         (MEM_RELEASE, 0) => memory.release(address).map_err(Error::from),
         _ => Err(Error::INVALID_PARAMETER),
     })
+}
+
+/// Changes what can be done with pages of the game, which must have memory behind them, and tells what could be
+/// done with the first one before.
+extern "stdcall" fn virtual_protect(address: u32, size: u32, protection: u32, old: Address) -> i32 {
+    let change = || {
+        let access = access(protection).ok_or(Error::INVALID_PARAMETER)?;
+        let maps = fs::read_to_string("/proc/self/maps")?;
+        let before = regions::mapped_around(&maps, address).map_err(|_| Error::INVALID_ADDRESS)?;
+        old.write_u32(self::protection(before.access))?;
+        state::get().memory().protect(&maps, address, size, access)?;
+        Ok(())
+    };
+    success(change())
 }
 
 /// Fills `MEMORY_BASIC_INFORMATION` for the pages from `address` that are alike. Linux says how each page can be used:

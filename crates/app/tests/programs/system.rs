@@ -46,6 +46,8 @@ unsafe extern "stdcall" {
     fn GetCurrentProcessId() -> u32;
     fn GetDriveTypeA(root: *const i8) -> u32;
     fn GetEnvironmentStrings() -> *const u8;
+    fn GetEnvironmentVariableA(name: *const i8, to: *mut u8, size: u32) -> u32;
+    fn SetEnvironmentVariableA(name: *const i8, value: *const i8) -> i32;
     fn GetFileType(file: u32) -> u32;
     fn GetLocalTime(to: *mut [u16; 8]);
     fn QueryPerformanceCounter(to: *mut u64) -> i32;
@@ -82,7 +84,18 @@ unsafe extern "stdcall" {
     fn CharNextA(text: *const u8) -> *const u8;
     fn CharPrevA(start: *const u8, text: *const u8) -> *const u8;
     fn CharUpperA(text: *mut u8) -> *mut u8;
+    fn GetDoubleClickTime() -> u32;
     fn SystemParametersInfoA(action: u32, number: u32, data: *mut u32, change: u32) -> i32;
+}
+
+#[link(name = "rpcrt4", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "stdcall" {
+    fn UuidFromStringA(text: *const i8, to: *mut [u8; 16]) -> u32;
+}
+
+#[link(name = "shell32", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "stdcall" {
+    fn ShellExecuteA(window: u32, verb: *const i8, file: *const i8, parameters: u32, folder: u32, show: i32) -> u32;
 }
 
 #[link(name = "imm32", kind = "raw-dylib", import_name_type = "undecorated")]
@@ -149,7 +162,7 @@ unsafe fn computer() {
             ICInfo(u32::from_le_bytes(*b"vidc"), u32::from_le_bytes(*b"iv41"), null::<u8>().cast_mut()) == 0,
         );
         let mut lobby = 7;
-        check("no network", DirectPlayLobbyCreateA(0, &mut lobby, 0, 0, 0) == 0x8877_03E8 && lobby == 0);
+        check("no network", DirectPlayLobbyCreateA(0, &mut lobby, 0, 0, 0) == 0x8877_00FA && lobby == 0);
         check("multiply and divide", MulDiv(10, 96, 72) == 13 && MulDiv(-3, 1, 2) == -2 && MulDiv(1, 1, 0) == -1);
         check("one drive", GetLogicalDrives() == 4);
         check("its kind", GetDriveTypeA(c"C:\\".as_ptr()) == 3 && GetDriveTypeA(null()) == 3);
@@ -163,6 +176,26 @@ unsafe fn computer() {
         check("error mode", SetErrorMode(5) == 0 && SetErrorMode(0) == 5);
         let environment = GetEnvironmentStrings();
         check("environment", environment.read() == b'P' && FreeEnvironmentStringsA(environment) == 1);
+        let mut value = [0xFF; 16];
+        let found = GetEnvironmentVariableA(c"temp".as_ptr(), value.as_mut_ptr(), 16);
+        check("a variable", found == 7 && value[..8] == *b"C:\\TEMP\0");
+        value = [0xFF; 16];
+        let found = GetEnvironmentVariableA(c"TEMP".as_ptr(), value.as_mut_ptr(), 7);
+        check("a variable without room", found == 8 && value[0] == 0xFF);
+        check_error("no variable", GetEnvironmentVariableA(c"HOME".as_ptr(), value.as_mut_ptr(), 16) == 0, 203);
+        check("set a variable", SetEnvironmentVariableA(c"Game".as_ptr(), c"on".as_ptr()) == 1);
+        let found = GetEnvironmentVariableA(c"GAME".as_ptr(), value.as_mut_ptr(), 16);
+        check("what was set", found == 2 && value[..3] == *b"on\0");
+        check("remove it", SetEnvironmentVariableA(c"Game".as_ptr(), core::ptr::null()) == 1);
+        check_error("removed", GetEnvironmentVariableA(c"Game".as_ptr(), value.as_mut_ptr(), 16) == 0, 203);
+        check("double click", GetDoubleClickTime() == 500);
+        let mut uuid = [0xFF; 16];
+        let read = UuidFromStringA(c"6B29FC40-CA47-1067-B31D-00DD010662DA".as_ptr(), &mut uuid);
+        check("uuid", read == 0 && uuid[..4] == [0x40, 0xFC, 0x29, 0x6B] && uuid[8..10] == [0xB3, 0x1D]);
+        check("no uuid", UuidFromStringA(c"6B29FC40".as_ptr(), &mut uuid) == 1705);
+        check("uuid of zeros", UuidFromStringA(null(), &mut uuid) == 0 && uuid == [0; 16]);
+        let opened = ShellExecuteA(0, c"open".as_ptr(), c"http://example.com".as_ptr(), 0, 0, 1);
+        check("nothing opens documents", opened == 31);
     }
 }
 

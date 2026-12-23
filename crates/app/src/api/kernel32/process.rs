@@ -20,6 +20,7 @@ pub fn exports() -> Vec<Export> {
         export("CreateProcessA", 40, create_process as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _) -> _),
         export("ExitProcess", 4, exit_process as extern "stdcall" fn(_) -> _),
         export("GetCommandLineA", 0, get_command_line as extern "stdcall" fn() -> _),
+        export("GetFullPathNameA", 16, get_full_path_name as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetCurrentDirectoryA", 8, get_current_directory as extern "stdcall" fn(_, _) -> _),
         export("GetWindowsDirectoryA", 8, get_windows_directory as extern "stdcall" fn(_, _) -> _),
         export("GetSystemDirectoryA", 8, get_system_directory as extern "stdcall" fn(_, _) -> _),
@@ -111,6 +112,27 @@ extern "stdcall" fn get_current_directory(size: u32, buffer: Address) -> u32 {
         return needed;
     }
     value_or(0, buffer.write(&path).map(|()| needed - 1).map_err(Error::from))
+}
+
+/// The whole path of a file, from the current folder, without checking that it exists. The size of the path without its
+/// end, or, when it does not fit, the size that it needs with its end. `name_at` receives where the name of the file
+/// starts, after the last `\`.
+extern "stdcall" fn get_full_path_name(name: Address, size: u32, buffer: Address, name_at: Address) -> u32 {
+    let give = || {
+        let path = ansi(&read_path(name)?);
+        let needed = length(&path);
+        if size < needed {
+            return Ok(needed);
+        }
+        buffer.write(&path)?;
+        if name_at != Address(0) {
+            let start = path.iter().rposition(|&byte| byte == b'\\').map_or(0, |at| at + 1);
+            let is_root = start == path.len() - 1;
+            name_at.write_u32(if is_root { 0 } else { buffer.0 + length(&path[..start]) })?;
+        }
+        Ok(needed - 1)
+    };
+    value_or(0, give())
 }
 
 /// The same as in the environment, `windir`.
