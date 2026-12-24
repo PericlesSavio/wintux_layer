@@ -16,6 +16,7 @@ use crate::capture::Capture;
 use crate::display::Display;
 use crate::file::OpenFile;
 use crate::folder::GameFolder;
+use crate::graph::Graphs;
 use crate::guest::Address;
 use crate::heaps::Heaps;
 use crate::memory::Memory;
@@ -48,6 +49,7 @@ pub struct State {
     sound: Mutex<Sound>,
     music: Mutex<Player>,
     sequencer: Mutex<Sequencer>,
+    graphs: Mutex<Graphs>,
     timers: Mutex<Timers>,
     heaps: Mutex<Heaps>,
     memory: Mutex<Memory>,
@@ -101,6 +103,7 @@ pub fn start(program: Program, folder: GameFolder, report: Report, capture: Opti
         sound: Mutex::default(),
         music: Mutex::default(),
         sequencer: Mutex::default(),
+        graphs: Mutex::default(),
         timers: Mutex::default(),
         heaps: Mutex::default(),
         memory: Mutex::default(),
@@ -141,7 +144,16 @@ impl State {
         report::attempt(|| self.windows.try_lock().ok())
     }
 
+    /// The surfaces, with everything already painted on them.
     pub fn display(&self) -> MutexGuard<'_, Display> {
+        let mut display = self.display_to_draw();
+        let Display { scene, surfaces, .. } = &mut *display;
+        scene.paint(surfaces);
+        display
+    }
+
+    /// The surfaces, only to add more to the scene: what was drawn before may not be there yet.
+    pub fn display_to_draw(&self) -> MutexGuard<'_, Display> {
         let _turn = lock(&self.display_turn);
         lock(&self.display)
     }
@@ -167,6 +179,10 @@ impl State {
 
     pub fn sequencer(&self) -> MutexGuard<'_, Sequencer> {
         self.sequencer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn graphs(&self) -> MutexGuard<'_, Graphs> {
+        lock(&self.graphs)
     }
 
     pub fn music(&self) -> MutexGuard<'_, Player> {
@@ -220,6 +236,8 @@ pub enum Object {
     File(Arc<OpenFile>),
     Search(Arc<Mutex<Search>>),
     Event(Arc<Signal>),
+    /// With the most waits that it may end.
+    Semaphore(Arc<Signal>, u32),
     Lock(Arc<Lock>),
     /// The path of a key of the registry.
     Key(Arc<str>),

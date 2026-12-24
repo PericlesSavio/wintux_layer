@@ -1,10 +1,15 @@
 //! Windows and messages.
 
+mod desktop;
 mod dialogs;
 mod edit;
+mod leftovers;
 mod menus;
+mod modes;
+mod rects;
 mod resources;
 mod system;
+mod wide;
 
 pub use system::system_color;
 mod text;
@@ -24,6 +29,7 @@ use crate::api::{Export, export};
 use crate::api::{advapi32, gdi32};
 use crate::call::call_game;
 use crate::clock;
+use crate::fixes;
 use crate::guest::{Address, BadAddress};
 use crate::messages::{
     Class, ClassName, Filter, Message, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY,
@@ -44,6 +50,8 @@ pub fn exports() -> Vec<Export> {
         export("CallWindowProcA", 20, call_window_proc as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("CreateWindowExA", 48, create_window as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _, _, _) -> _),
         export("DefWindowProcA", 16, default_procedure as extern "stdcall" fn(_, _, _, _) -> _),
+        export("DefMDIChildProcA", 16, default_procedure as extern "stdcall" fn(_, _, _, _) -> _),
+        export("DefFrameProcA", 20, default_frame_procedure as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("DestroyWindow", 4, destroy_window as extern "stdcall" fn(_) -> _),
         export("DispatchMessageA", 4, dispatch_message as extern "stdcall" fn(_) -> _),
         export("EndPaint", 8, end_paint as extern "stdcall" fn(_, _) -> _),
@@ -54,14 +62,20 @@ pub fn exports() -> Vec<Export> {
         export("GetFocus", 0, get_focus as extern "stdcall" fn() -> _),
         export("GetWindowTextA", 12, get_window_text as extern "stdcall" fn(_, _, _) -> _),
         export("SetWindowTextA", 8, set_window_text as extern "stdcall" fn(_, _) -> _),
-        export("GetClientRect", 8, get_client_rect as extern "stdcall" fn(_, _) -> _),
         export("ClientToScreen", 8, client_to_screen as extern "stdcall" fn(_, _) -> _),
         export("GetCursorPos", 4, get_cursor_pos as extern "stdcall" fn(_) -> _),
+        export("SetActiveWindow", 4, set_active_window as extern "stdcall" fn(_) -> _),
         export("GetDC", 4, get_dc as extern "stdcall" fn(_) -> _),
         // The windows of games have no frame: the whole window is the same as its inside.
         export("GetWindowDC", 4, get_dc as extern "stdcall" fn(_) -> _),
         export("GetForegroundWindow", 0, get_active_window as extern "stdcall" fn() -> _),
         export("GetAsyncKeyState", 4, get_async_key_state as extern "stdcall" fn(_) -> _),
+        export("FrameRect", 12, frame_rect as extern "stdcall" fn(_, _, _) -> _),
+        export("InvertRect", 8, invert_rect as extern "stdcall" fn(_, _) -> _),
+        export("SendInput", 12, send_input as extern "stdcall" fn(_, _, _) -> _),
+        export("SetKeyboardState", 4, set_keyboard_state as extern "stdcall" fn(_) -> _),
+        export("GetKeyboardLayout", 4, get_keyboard_layout as extern "stdcall" fn(_) -> _),
+        export("GetKeyboardLayoutList", 8, get_keyboard_layout_list as extern "stdcall" fn(_, _) -> _),
         export("GetKeyboardState", 4, get_keyboard_state as extern "stdcall" fn(_) -> _),
         export("GetKeyState", 4, get_key_state as extern "stdcall" fn(_) -> _),
         export("GetMessageA", 16, get_message as extern "stdcall" fn(_, _, _, _) -> _),
@@ -75,6 +89,8 @@ pub fn exports() -> Vec<Export> {
         export("IsIconic", 4, is_iconic as extern "stdcall" fn(_) -> _),
         export("KillTimer", 8, kill_timer as extern "stdcall" fn(_, _) -> _),
         export("LoadCursorA", 8, load_shared as extern "stdcall" fn(_, _) -> _),
+        export("LoadImageA", 24, load_image as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("DestroyIcon", 4, destroy_icon as extern "stdcall" fn(_) -> _),
         export("LoadIconA", 8, load_shared as extern "stdcall" fn(_, _) -> _),
         export("MessageBeep", 4, message_beep as extern "stdcall" fn(_) -> _),
         export("ToAscii", 20, to_ascii as extern "stdcall" fn(_, _, _, _, _) -> _),
@@ -115,11 +131,16 @@ pub fn exports() -> Vec<Export> {
         export("ValidateRect", 8, validate_rect as extern "stdcall" fn(_, _) -> _),
         export("WaitMessage", 0, wait_message as extern "stdcall" fn() -> _),
     ];
+    all.extend(desktop::exports());
     all.extend(dialogs::exports());
+    all.extend(leftovers::exports());
     all.extend(system::exports());
     all.extend(resources::exports());
     all.extend(menus::exports());
+    all.extend(modes::exports());
+    all.extend(rects::exports());
     all.extend(text::exports());
+    all.extend(wide::exports());
     all
 }
 
@@ -164,14 +185,20 @@ extern "stdcall" fn unregister_class(name: Address, _module: u32) -> i32 {
 }
 
 fn register(class: Address) -> Result<u16, Error> {
-    // `WNDCLASSA`. The icon, the brush and the menu have no use without a desktop.
+    const NAME: u32 = 36;
+    register_named(class, read_class_name(Address(class.after(NAME)?.read_u32()?)))
+}
+
+fn register_named(class: Address, name: Result<ClassName, Error>) -> Result<u16, Error> {
+    // `WNDCLASSA`. The icon and the menu have no use without a desktop.
     const CS_DBLCLKS: u32 = 8;
-    let [style, procedure, _, window_bytes, _, _, cursor, _, _, name] = class.read_numbers()?;
-    let ClassName::Text(name) = read_class_name(Address(name))? else { return Err(Error::INVALID_PARAMETER) };
+    let [style, procedure, _, window_bytes, _, _, cursor, background] = class.read_numbers()?;
+    let ClassName::Text(name) = name? else { return Err(Error::INVALID_PARAMETER) };
     // Windows 9x has the same limit for these bytes.
     let window_bytes = usize::try_from(window_bytes).ok().filter(|&size| size <= 0x1_0000);
     let window_bytes = window_bytes.ok_or(Error::INVALID_PARAMETER)?;
-    let class = Class { name, procedure, cursor, window_bytes, has_double_clicks: style & CS_DBLCLKS != 0 };
+    let has_double_clicks = style & CS_DBLCLKS != 0;
+    let class = Class { name, procedure, cursor, background, window_bytes, has_double_clicks };
     state::get().windows().register(class).ok_or(Error::CLASS_ALREADY_EXISTS)
 }
 
@@ -189,17 +216,26 @@ extern "stdcall" fn create_window(
     module: u32,
     parameter: u32,
 ) -> u32 {
-    let place = choose_place([x, y, width, height]);
-    let created = read_class_name(class).and_then(|name| {
+    let text = title.read_text(MAX_TEXT).ok().flatten().unwrap_or_default();
+    let [x, y, width, height] = [x, y, width, height].map(i32::cast_unsigned);
+    let details = [parameter, module, menu, parent, height, width, y, x, style, title.0, class.0, extended_style];
+    create(read_class_name(class), text, details)
+}
+
+/// Creates a window from the numbers of its `CREATESTRUCT`, whose texts are read already.
+fn create(name: Result<ClassName, Error>, text: Vec<u8>, mut details: [u32; 12]) -> u32 {
+    let [_, module, menu, parent, height, width, y, x, style, _, _, extended_style] = details;
+    let place = choose_place([x, y, width, height].map(u32::cast_signed));
+    let created = name.and_then(|name| {
         let [x, y, width, height] = place;
         let handle = {
             let mut windows = state::get().windows();
             let class = windows.class(&name).or_else(|| edit::class(&name)).ok_or(Error::CANNOT_FIND_WND_CLASS)?;
-            let text = title.read_text(MAX_TEXT).ok().flatten().unwrap_or_default();
             windows.add(Window {
                 thread: thread(),
                 procedure: class.procedure,
                 cursor: class.cursor,
+                background: class.background,
                 has_double_clicks: class.has_double_clicks,
                 module,
                 // It appears after it is ready.
@@ -219,8 +255,7 @@ extern "stdcall" fn create_window(
             })
         };
         let [x, y, width, height] = place.map(i32::cast_unsigned);
-        // `CREATESTRUCTA`.
-        let details = [parameter, module, menu, parent, height, width, y, x, style, title.0, class.0, extended_style];
+        details[4..8].copy_from_slice(&[height, width, y, x]);
         tell_created(handle, &details)
     });
     let handle = value_or(0, created);
@@ -240,7 +275,9 @@ fn choose_place([x, y, width, height]: [i32; 4]) -> [i32; 4] {
 fn tell_created(handle: u32, details: &[u32; 12]) -> Result<u32, Error> {
     let place = state::get().heaps().take(48)?;
     Address(place).write_numbers(details)?;
-    let is_accepted = send(handle, WM_NCCREATE, 0, place) != 0 && send(handle, WM_CREATE, 0, place) != u32::MAX;
+    let is_accepted = desktop::tell_hook_of_new(handle, place)?
+        && send(handle, WM_NCCREATE, 0, place) != 0
+        && send(handle, WM_CREATE, 0, place) != u32::MAX;
     state::get().heaps().give_back(place);
     if is_accepted {
         return Ok(handle);
@@ -262,6 +299,9 @@ fn send(window: u32, number: u32, first: u32, second: u32) -> u32 {
 }
 
 extern "stdcall" fn send_message(window: u32, number: u32, first: u32, second: u32) -> u32 {
+    if let Some(answer) = dialogs::send_to_item(window, number, first, second) {
+        return answer;
+    }
     value_or(0, exists(window).map(|()| send(window, number, first, second)))
 }
 
@@ -416,6 +456,15 @@ fn def_window_proc(window: u32, number: u32, first: u32, second: u32) -> u32 {
             if Address(second).write(&text).is_ok() { length } else { 0 }
         }
         WM_CTLCOLOREDIT => gdi32::box_colors(first),
+        // Returns whether it was painted.
+        WM_ERASEBKGND if !uses_direct_draw() => {
+            let found =
+                state::get().windows().get(window).map(|window| (window.background, window.width, window.height));
+            let painted = found.filter(|(brush, _, _)| *brush != 0);
+            painted
+                .is_some_and(|(brush, width, height)| gdi32::fill_rect(first, [0, 0, width, height], brush).is_ok())
+                .into()
+        }
         WM_GETTEXTLENGTH => {
             state::get().windows().get(window).map_or(0, |window| u32::try_from(window.text.len()).unwrap_or(0))
         }
@@ -446,6 +495,11 @@ extern "stdcall" fn default_procedure(window: u32, number: u32, first: u32, seco
     def_window_proc(window, number, first, second)
 }
 
+/// The frame of the windows inside another one has nothing of its own here.
+extern "stdcall" fn default_frame_procedure(window: u32, _inside: u32, number: u32, first: u32, second: u32) -> u32 {
+    def_window_proc(window, number, first, second)
+}
+
 /// Calls the procedure of a window that a program replaced with its own, which then gives it what it does not handle.
 extern "stdcall" fn call_window_proc(procedure: u32, window: u32, number: u32, first: u32, second: u32) -> u32 {
     call_game(procedure, [window, number, first, second])
@@ -457,15 +511,19 @@ const WM_SETTEXT: u32 = 0x0C;
 const WM_GETTEXT: u32 = 0x0D;
 const WM_GETTEXTLENGTH: u32 = 0x0E;
 const WM_CTLCOLOREDIT: u32 = 0x133;
+const WM_ERASEBKGND: u32 = 0x14;
 
 extern "stdcall" fn get_window_text(window: u32, to: Address, size: i32) -> i32 {
-    if exists(window).is_err() || size <= 0 {
+    if size <= 0 {
         return 0;
     }
-    send(window, WM_GETTEXT, size.cast_unsigned(), to.0).cast_signed()
+    send_message(window, WM_GETTEXT, size.cast_unsigned(), to.0).cast_signed()
 }
 
 extern "stdcall" fn set_window_text(window: u32, text: Address) -> i32 {
+    if let Some(result) = dialogs::set_text(window, text) {
+        return result;
+    }
     if let Err(error) = exists(window) {
         return success(Err(error));
     }
@@ -496,6 +554,9 @@ extern "stdcall" fn get_focus() -> u32 {
 }
 
 extern "stdcall" fn destroy_window(window: u32) -> i32 {
+    if dialogs::close(window) {
+        return TRUE;
+    }
     success(exists(window).map(|()| {
         show(window, false);
         send(window, WM_DESTROY, 0, 0);
@@ -532,6 +593,7 @@ fn show(handle: u32, is_visible: bool) -> bool {
         (was_visible, is_active)
     };
     if was_visible != is_visible {
+        follow_windows();
         send(handle, WM_SHOWWINDOW, is_visible.into(), 0);
     }
     if is_visible && !is_active {
@@ -557,7 +619,35 @@ extern "stdcall" fn move_window(window: u32, x: i32, y: i32, width: i32, height:
     TRUE
 }
 
+/// Moves a window, changes its size, and shows or hides it, or only what the flags allow (`SetWindowPos`). The order
+/// between windows does not change.
+fn change_place(handle: u32, [x, y, width, height]: [i32; 4], flags: u32) -> i32 {
+    const SAME_SIZE: u32 = 0x1;
+    const SAME_PLACE: u32 = 0x2;
+    const SHOW: u32 = 0x40;
+    const HIDE: u32 = 0x80;
+    let is_changed = state::get().windows().get(handle).map(|window| {
+        let before = (window.x, window.y, window.width, window.height);
+        if flags & SAME_PLACE == 0 {
+            (window.x, window.y) = (x, y);
+        }
+        if flags & SAME_SIZE == 0 {
+            (window.width, window.height) = (width.max(0), height.max(0));
+        }
+        before != (window.x, window.y, window.width, window.height)
+    });
+    let Some(is_changed) = is_changed else { return success(Err(Error::INVALID_WINDOW_HANDLE)) };
+    if is_changed {
+        tell_place(handle);
+    }
+    if flags & (SHOW | HIDE) != 0 {
+        show(handle, flags & SHOW != 0);
+    }
+    TRUE
+}
+
 fn tell_place(handle: u32) {
+    follow_windows();
     let place = state::get().windows().get(handle).map(|window| [window.x, window.y, window.width, window.height]);
     if let Some([x, y, width, height]) = place {
         send(handle, WM_SIZE, 0, pair(width, height));
@@ -578,15 +668,6 @@ pub fn cover_screen(handle: u32) {
 }
 
 /// Our windows have no border, so the inside is everything.
-extern "stdcall" fn get_client_rect(window: u32, to: Address) -> i32 {
-    let size = state::get().windows().get(window).map(|window| [window.width, window.height]);
-    success(
-        size.ok_or(Error::INVALID_WINDOW_HANDLE).and_then(|[width, height]| {
-            Ok(to.write_numbers(&[0, 0, width.cast_unsigned(), height.cast_unsigned()])?)
-        }),
-    )
-}
-
 /// The windows of games start where the screen starts, as `GetWindowRect` says, and have no frame: a point in one is
 /// the same point of the screen.
 extern "stdcall" fn client_to_screen(window: u32, _point: Address) -> i32 {
@@ -596,6 +677,21 @@ extern "stdcall" fn client_to_screen(window: u32, _point: Address) -> i32 {
 
 extern "stdcall" fn get_active_window() -> u32 {
     state::get().windows().active.unwrap_or(0)
+}
+
+/// Returns the window that was active. One inside another cannot be.
+extern "stdcall" fn set_active_window(window: u32) -> u32 {
+    let old = {
+        let mut windows = state::get().windows();
+        match windows.get(window) {
+            Some(found) if found.style & WS_CHILD == 0 => windows.active.unwrap_or(0),
+            _ => return value_or(0, Err(Error::INVALID_WINDOW_HANDLE)),
+        }
+    };
+    if old != window {
+        set_focus(window);
+    }
+    old
 }
 
 /// The keyboard goes to the active window, or to a window inside it that has the focus. Returns the window that had
@@ -683,6 +779,32 @@ extern "stdcall" fn get_keyboard_state(to: Address) -> i32 {
     success(to.write(&states).map_err(Error::from))
 }
 
+extern "stdcall" fn set_keyboard_state(from: Address) -> i32 {
+    let mut states = [0; 256];
+    success(from.read(&mut states).map_err(Error::from).map(|()| state::get().windows().set_keys(&states)))
+}
+
+/// The program presses keys as if it were the user. Returns how many of the actions were done.
+extern "stdcall" fn send_input(count: u32, from: Address, size: u32) -> u32 {
+    const KEYBOARD: u32 = 1;
+    const IS_EXTENDED: u32 = 1;
+    const IS_UP: u32 = 2;
+    let mut done = 0;
+    for index in 0..count {
+        let Some(place) = index.checked_mul(size).and_then(|distance| from.after(distance).ok()) else { break };
+        let Ok([kind, key, flags]) = place.read_numbers() else { break };
+        if kind != KEYBOARD {
+            state::get().report.add_not_found("user32.dll: SendInput of the mouse".to_owned());
+            continue;
+        }
+        let [code, _, scan, _] = key.to_le_bytes();
+        let key = Key { code, scan, is_extended: flags & IS_EXTENDED != 0, written: [None; 2] };
+        state::get().windows().receive(Input::Key { key, is_down: flags & IS_UP == 0 }, clock::milliseconds());
+        done += 1;
+    }
+    done
+}
+
 /// Whether a key is down at this moment. The other half, whether it was pressed since the last call, is not
 /// reliable even in Windows, and is not given.
 extern "stdcall" fn get_async_key_state(code: i32) -> i16 {
@@ -739,7 +861,7 @@ extern "stdcall" fn adjust_window_rect_ex(rect: Address, style: u32, has_menu: i
 }
 
 extern "stdcall" fn is_window(window: u32) -> i32 {
-    exists(window).is_ok().into()
+    (exists(window).is_ok() || dialogs::is_box(window)).into()
 }
 
 /// Visible only when the windows that it is inside of are too.
@@ -782,11 +904,23 @@ extern "stdcall" fn is_child(parent: u32, window: u32) -> i32 {
 
 /// The first window of the screen, or of inside another one.
 extern "stdcall" fn get_top_window(parent: u32) -> u32 {
-    if parent == 0 { state::get().windows().below(None).unwrap_or(0) } else { 0 }
+    let windows = state::get().windows();
+    let found = if parent == 0 { windows.below(None) } else { windows.children(parent).last().copied() };
+    found.unwrap_or(0)
 }
 
 extern "stdcall" fn get_window(window: u32, relation: u32) -> u32 {
     const NEXT: u32 = 2;
+    const INSIDE: u32 = 5;
+    if relation == INSIDE {
+        // The one in front, which is the newest.
+        return state::get().windows().children(window).last().copied().unwrap_or(0);
+    }
+    if relation == NEXT
+        && let Some(next) = state::get().windows().next_inside(window)
+    {
+        return next.unwrap_or(0);
+    }
     if relation != NEXT {
         state::get().report.add_not_found(format!("user32.dll: GetWindow with the relation {relation}"));
         return 0;
@@ -875,6 +1009,31 @@ extern "stdcall" fn fill_rect(context: u32, rect: Address, brush: u32) -> i32 {
     success(fill())
 }
 
+/// The edge of a rectangle, one dot wide.
+extern "stdcall" fn frame_rect(context: u32, rect: Address, brush: u32) -> i32 {
+    let frame = || {
+        let [left, top, right, bottom] = rect.read_numbers::<4>()?.map(u32::cast_signed);
+        for side in [
+            [left, top, right, top + 1],
+            [left, bottom - 1, right, bottom],
+            [left, top, left + 1, bottom],
+            [right - 1, top, right, bottom],
+        ] {
+            gdi32::fill_rect(context, side, brush)?;
+        }
+        Ok(())
+    };
+    success(frame())
+}
+
+extern "stdcall" fn invert_rect(context: u32, rect: Address) -> i32 {
+    let invert = || {
+        let rect = rect.read_numbers::<4>()?.map(u32::cast_signed);
+        gdi32::invert_rect(context, rect)
+    };
+    success(invert())
+}
+
 /// Only the cursor is kept: it is the one of the window, which is the only one of its class in the games. The icon and
 /// the background have no use without a desktop.
 extern "stdcall" fn set_class_long(window: u32, index: i32, value: u32) -> u32 {
@@ -895,14 +1054,61 @@ extern "stdcall" fn set_class_long(window: u32, index: i32, value: u32) -> u32 {
     }
 }
 
-/// Our screen has no other drawing than the one of DirectDraw, so every context is the same one.
-const CONTEXT: u32 = gdi32::SCREEN;
-
-extern "stdcall" fn get_dc(_window: u32) -> u32 {
-    CONTEXT
+/// The screen of DirectDraw has no other drawing, so every context of a window is the same one. Without it, each
+/// window is painted in its place.
+/// The keyboard is said to be the one of the language of the user, which is in both halves of the number.
+extern "stdcall" fn get_keyboard_layout(_thread: u32) -> u32 {
+    let language = wintux_core::text::windows_language(&crate::window::language());
+    language << 16 | language
 }
 
-extern "stdcall" fn release_dc(_window: u32, _context: u32) -> i32 {
+/// Without a place for them, how many there are: one.
+extern "stdcall" fn get_keyboard_layout_list(count: u32, to: Address) -> u32 {
+    if count == 0 { 1 } else { value_or(0, to.write_u32(get_keyboard_layout(0)).map(|()| 1).map_err(Error::from)) }
+}
+
+extern "stdcall" fn get_dc(window: u32) -> u32 {
+    if window == 0 || uses_direct_draw() {
+        return gdi32::SCREEN;
+    }
+    match drawn_place(window) {
+        Some(place) => gdi32::window_context(window, place),
+        None => value_or(0, Err(Error::INVALID_WINDOW_HANDLE)),
+    }
+}
+
+/// Where the drawings of a window go: nowhere when it is hidden.
+fn drawn_place(window: u32) -> Option<[i32; 4]> {
+    let is_shown = is_window_visible(window) != FALSE;
+    let [left, top, right, bottom] = state::get().windows().place(window)?;
+    Some(if is_shown { [left, top, right, bottom] } else { [left, top, left, top] })
+}
+
+/// A window moved, or was shown or hidden, and with it the ones inside: the contexts that programs kept go along.
+fn follow_windows() {
+    for window in gdi32::window_owners() {
+        if let Some(place) = drawn_place(window) {
+            gdi32::move_contexts(window, place);
+        }
+    }
+}
+
+fn uses_direct_draw() -> bool {
+    !state::get().display().draws.is_empty()
+}
+
+/// All that is on the screen is painted again.
+pub fn paint_all() {
+    let mut windows = state::get().windows();
+    for handle in windows.visible() {
+        if let Some(window) = windows.get(handle) {
+            window.needs_paint = true;
+        }
+    }
+}
+
+extern "stdcall" fn release_dc(_window: u32, context: u32) -> i32 {
+    gdi32::release_context(context);
     TRUE
 }
 
@@ -915,22 +1121,38 @@ extern "stdcall" fn begin_paint(window: u32, to: Address) -> u32 {
         0,
         size.ok_or(Error::INVALID_WINDOW_HANDLE).and_then(|[width, height]| {
             // `PAINTSTRUCT`: the context, whether to erase, the area to paint, and what only Windows uses.
+            let context = get_dc(window);
+            let is_erased = uses_direct_draw() || send(window, WM_ERASEBKGND, context, 0) != 0;
             let mut numbers = [0; 16];
-            numbers[0] = CONTEXT;
+            numbers[..2].copy_from_slice(&[context, (!is_erased).into()]);
             numbers[4..6].copy_from_slice(&[width, height]);
             to.write_numbers(&numbers)?;
-            Ok(CONTEXT)
+            Ok(context)
         }),
     )
 }
 
-extern "stdcall" fn end_paint(_window: u32, _paint: Address) -> i32 {
-    TRUE
+extern "stdcall" fn end_paint(window: u32, paint: Address) -> i32 {
+    paint.read_u32().map_or(FALSE, |context| release_dc(window, context))
 }
 
 /// Icons and cursors do not appear yet: each one is known by the number or the name that the program gave.
 extern "stdcall" fn load_shared(_module: u32, name: u32) -> u32 {
     name
+}
+
+/// Only the cursors and the icons, as above.
+extern "stdcall" fn load_image(module: u32, name: u32, kind: u32, _width: i32, _height: i32, _flags: u32) -> u32 {
+    const BITMAP: u32 = 0;
+    if kind == BITMAP {
+        state::get().report.add_not_found("user32.dll: LoadImageA of a bitmap".to_owned());
+        return value_or(0, Err(Error::RESOURCE_NAME_NOT_FOUND));
+    }
+    load_shared(module, name)
+}
+
+extern "stdcall" fn destroy_icon(_icon: u32) -> i32 {
+    TRUE
 }
 
 /// From an `ICONINFO`: whether it is an icon, the point of the cursor that points, and its mask and colors. Without
@@ -994,8 +1216,15 @@ extern "stdcall" fn show_cursor(is_visible: i32) -> i32 {
 extern "stdcall" fn get_system_metrics(index: i32) -> i32 {
     let mode = state::get().display().mode;
     match index {
-        0 => mode.width.cast_signed(),
-        1 => mode.height.cast_signed(),
+        // The screen, and the inside of a window that fills it.
+        0 | 16 => mode.width.cast_signed(),
+        1 | 17 => mode.height.cast_signed(),
+        // The title, the menu and the frame of a window, which ours do not have; and whether Windows is the version for
+        // finding defects.
+        // The bars that move what a window shows, and an icon.
+        2 | 3 => 16,
+        11 | 12 => 32,
+        4..=8 | 15 | 22 | 32 | 33 => 0,
         _ => {
             state::get().report.add_not_found(format!("GetSystemMetrics {index}"));
             0
@@ -1031,6 +1260,9 @@ extern "stdcall" fn message_box(_window: u32, message: Address, title: Address, 
     let read = |from: Address| from.read_text(LIMIT).ok().flatten().map(|text| decode(&text)).unwrap_or_default();
     let (title, message) = (read(title), read(message));
     state::get().report.add_message(&format!("{title}: {message}"));
+    if fixes::is_known_message(&message) {
+        return OK.into();
+    }
     // The game asks for its disc, and gets it in the drive at once: the first button tries again.
     if advapi32::fix_missing_disc() {
         return i32::from(match kind & 0x0F {

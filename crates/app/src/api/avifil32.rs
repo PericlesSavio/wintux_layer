@@ -1,4 +1,5 @@
-//! `avifil32.dll`: reading the videos of games (`.avi`), a stream of pictures or of sound at a time.
+//! `avifil32.dll`: reading the videos of games (`.avi`), a stream of pictures or of sound at a time. The pictures are
+//! decompressed by the codecs of `msvfw32`.
 
 #![deny(unsafe_code)]
 
@@ -9,7 +10,8 @@ use wintux_core::avi::{self, ReadError, Stream};
 use wintux_core::bytes::u32_at;
 
 use crate::api::kernel32::{locate_existing, read_path};
-use crate::api::{Export, export};
+use crate::api::wide::{address_of, narrow};
+use crate::api::{Export, export, msvfw32};
 use crate::guest::Address;
 use crate::state;
 
@@ -17,6 +19,16 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("AVIFileExit", 0, file_exit as extern "stdcall" fn()),
         export("AVIFileInit", 0, file_init as extern "stdcall" fn()),
+        export("AVIFileGetStream", 16, file_stream as extern "stdcall" fn(_, _, _, _) -> _),
+        export("AVIFileOpenA", 16, file_open as extern "stdcall" fn(_, _, _, _) -> _),
+        export("AVIFileOpenW", 16, file_open_wide as extern "stdcall" fn(_, _, _, _) -> _),
+        export("AVIFileRelease", 4, file_release as extern "stdcall" fn(_) -> _),
+        export("AVIStreamGetFrame", 8, frame as extern "stdcall" fn(_, _) -> _),
+        export("AVIStreamGetFrameClose", 4, frames_close as extern "stdcall" fn(_) -> _),
+        export("AVIStreamGetFrameOpen", 8, frames_open as extern "stdcall" fn(_, _) -> _),
+        export("AVIStreamInfoW", 12, stream_info_wide as extern "stdcall" fn(_, _, _) -> _),
+        export("AVIStreamOpenFromFileW", 24, stream_open_wide as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("AVIStreamStart", 4, stream_start as extern "stdcall" fn(_) -> _),
         export("AVIStreamInfoA", 12, stream_info as extern "stdcall" fn(_, _, _) -> _),
         export("AVIStreamLength", 4, stream_length as extern "stdcall" fn(_) -> _),
         export("AVIStreamOpenFromFileA", 24, stream_open as extern "stdcall" fn(_, _, _, _, _, _) -> _),
@@ -31,9 +43,13 @@ const NO_DATA: u32 = 0x8004_4071;
 const BUFFER_TOO_SMALL: u32 = 0x8004_4074;
 const BAD_PARAMETER: u32 = 0x8004_4066;
 
-/// A stream that the game opened, with the whole file.
+/// A whole file and what it has.
+type File = Arc<(Vec<u8>, Vec<Stream>)>;
+
+/// A stream that the game opened.
+#[derive(Clone)]
 struct Open {
-    file: Arc<(Vec<u8>, Vec<Stream>)>,
+    file: File,
     number: usize,
 }
 
@@ -57,28 +73,223 @@ fn code(result: Result<(), u32>) -> u32 {
     result.err().unwrap_or(0)
 }
 
+/// The files that the game opened, by the numbers that it has, as the streams.
+fn files() -> MutexGuard<'static, (u32, BTreeMap<u32, File>)> {
+    static FILES: Mutex<(u32, BTreeMap<u32, File>)> = Mutex::new((0x5C00_0000, BTreeMap::new()));
+    FILES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The pictures of a stream, decompressed one after the other.
+struct Frames {
+    open: Open,
+    codec: u32,
+    /// The picture to decompress next: each one changes the one before it.
+    next: u32,
+    /// The last picture, in the memory of the game: its format, its colors and its points.
+    place: Address,
+    colors_end: u32,
+}
+
+fn all_frames() -> MutexGuard<'static, (u32, BTreeMap<u32, Frames>)> {
+    static FRAMES: Mutex<(u32, BTreeMap<u32, Frames>)> = Mutex::new((0x5D00_0000, BTreeMap::new()));
+    FRAMES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Nothing to prepare, or to end.
 extern "stdcall" fn file_init() {}
 
 extern "stdcall" fn file_exit() {}
 
-/// `AVIStreamOpenFromFileA(to, path, kind, number, mode, handler)`: the stream of that kind and number, or of any kind
-/// when it is zero.
+fn read_file(path: Address) -> Result<File, u32> {
+    let data = read_path(path).and_then(|path| Ok(locate_existing(&path)?.read()?)).map_err(|_| FILE_OPEN)?;
+    let Some(all) = avi::read(&data) else {
+        state::get().report.add_not_found("avifil32.dll: a file that is not a video".to_owned());
+        return Err(FILE_OPEN);
+    };
+    Ok(Arc::new((data, all)))
+}
+
+/// Gives the program the stream of that kind and number, or of any kind when it is zero.
+fn open_stream(file: File, kind: u32, number: u32, to: Address) -> Result<(), u32> {
+    let found = file.1.iter().enumerate().filter(|(_, stream)| kind == 0 || stream.kind() == kind);
+    let number = found.map(|(index, _)| index).nth(usize::try_from(number).unwrap_or(usize::MAX)).ok_or(NO_DATA)?;
+    let mut streams = streams();
+    streams.0 += 1;
+    let handle = streams.0;
+    streams.1.insert(handle, Open { file, number });
+    to.write_u32(handle).map_err(|_| BAD_PARAMETER)
+}
+
+/// `AVIFileOpenA(to, path, mode, handler)`: only to read.
+extern "stdcall" fn file_open(to: Address, path: Address, mode: u32, _handler: u32) -> u32 {
+    /// `OF_WRITE`, `OF_READWRITE` and `OF_CREATE`.
+    const WRITES: u32 = 0x1 | 0x2 | 0x1000;
+    let open = || {
+        to.write_u32(0).map_err(|_| BAD_PARAMETER)?;
+        if mode & WRITES != 0 {
+            state::get().report.add_not_found("avifil32.dll: AVIFileOpen, to write a video".to_owned());
+            return Err(FILE_OPEN);
+        }
+        let file = read_file(path)?;
+        let mut files = files();
+        files.0 += 1;
+        let handle = files.0;
+        files.1.insert(handle, file);
+        to.write_u32(handle).map_err(|_| BAD_PARAMETER)
+    };
+    code(open())
+}
+
+extern "stdcall" fn file_open_wide(to: Address, path: Address, mode: u32, handler: u32) -> u32 {
+    file_open(to, narrow(path).at(), mode, handler)
+}
+
+/// What is left of the uses of the file. Its streams go on without it.
+extern "stdcall" fn file_release(file: u32) -> u32 {
+    files().1.remove(&file);
+    0
+}
+
+extern "stdcall" fn file_stream(file: u32, to: Address, kind: u32, number: u32) -> u32 {
+    let file = files().1.get(&file).cloned().ok_or(BAD_PARAMETER);
+    code(file.and_then(|file| {
+        to.write_u32(0).map_err(|_| BAD_PARAMETER)?;
+        open_stream(file, kind, number, to)
+    }))
+}
+
+/// Prepares to decompress the pictures of a stream, into the format of the program or, without one, the usual one of
+/// the codec. Zero without a codec for them.
+extern "stdcall" fn frames_open(stream: u32, wanted: Address) -> u32 {
+    /// `AVIGETFRAMEF_BESTDISPLAYFMT`: a number in place of a format.
+    const BEST_FOR_SCREEN: u32 = 1;
+    /// The colors of 256.
+    const MOST_COLORS: u32 = 1024;
+    let Ok(open) = with_stream(stream, |open| Ok(open.clone())) else { return 0 };
+    if open.stream().kind() != avi::VIDEO {
+        return 0;
+    }
+    let input = address_of(&open.stream().format);
+    let has_format = wanted != Address(0) && wanted.0 != BEST_FOR_SCREEN;
+    let codec = msvfw32::ic_locate(0, 0, input, if has_format { wanted } else { Address(0) }, 0);
+    if codec == 0 {
+        return 0;
+    }
+    let prepare = || {
+        let mut format = vec![0u8; (msvfw32::HEADER_SIZE + MOST_COLORS) as usize];
+        if has_format {
+            let mut header = [0; msvfw32::HEADER_SIZE as usize];
+            wanted.read(&mut header).ok()?;
+            format[..header.len()].copy_from_slice(&header);
+            let colors = header_number(&header, 14) >> 16;
+            // The colors, or the masks of each one, are after the header.
+            let rest = if colors <= 8 { MOST_COLORS } else { 12 };
+            let _ = wanted.after(msvfw32::HEADER_SIZE).and_then(|place| {
+                let start = msvfw32::HEADER_SIZE as usize;
+                place.read(&mut format[start..start + rest as usize])
+            });
+        } else {
+            let to = u32::try_from(format.as_mut_ptr().expose_provenance()).ok()?;
+            let made = msvfw32::ic_send_message(codec, msvfw32::GET_FORMAT, input.0, to);
+            if made < 0 {
+                return None;
+            }
+            let mut written = vec![0; format.len()];
+            Address(to).read(&mut written).ok()?;
+            format = written;
+        }
+        let [width, height, bits] = [4, 8, 14].map(|at| header_number(&format, at));
+        let bits = bits & 0xFFFF;
+        let colors_end = msvfw32::HEADER_SIZE + if bits <= 8 { MOST_COLORS } else { 0 };
+        let row = width.checked_mul(bits)?.div_ceil(32) * 4;
+        let size = row.checked_mul(height.cast_signed().unsigned_abs())?.checked_add(colors_end)?;
+        let place = Address(state::get().heaps().take(size).ok()?);
+        place.clear(size).ok()?;
+        place.write(&format[..colors_end as usize]).ok()?;
+        Some(Frames { open, codec, next: 0, place, colors_end })
+    };
+    let Some(frames) = prepare() else {
+        msvfw32::ic_close(codec);
+        return 0;
+    };
+    let mut all = all_frames();
+    all.0 += 1;
+    let handle = all.0;
+    all.1.insert(handle, frames);
+    handle
+}
+
+fn header_number(format: &[u8], at: u32) -> u32 {
+    u32_at(format, at).unwrap_or(0)
+}
+
+/// Where the picture is, until the next one takes its place. Zero without one.
+extern "stdcall" fn frame(frames: u32, position: i32) -> u32 {
+    let mut all = all_frames();
+    let Some(frames) = all.1.get_mut(&frames) else { return 0 };
+    let Some(position) = u32::try_from(position).ok().filter(|&at| at < frames.open.stream().length()) else {
+        return 0;
+    };
+    if position + 1 < frames.next {
+        frames.next = 0;
+    }
+    let mut input = frames.open.stream().format.clone();
+    let Ok(points) = frames.place.after(frames.colors_end) else { return 0 };
+    while frames.next <= position {
+        let Ok((data, _)) = frames.open.stream().read(&frames.open.file.0, frames.next, 1, u32::MAX) else { return 0 };
+        frames.next += 1;
+        // A picture without data is the same as the one before.
+        if data.is_empty() {
+            continue;
+        }
+        // The size of the data, in the header.
+        const SIZE: std::ops::Range<usize> = 20..24;
+        if let Some(size) = input.get_mut(SIZE) {
+            size.copy_from_slice(&u32::try_from(data.len()).unwrap_or(0).to_le_bytes());
+        }
+        let (input, data) = (address_of(&input), address_of(&data));
+        if msvfw32::ic_decompress(frames.codec, 0, input, data, frames.place, points) != 0 {
+            return 0;
+        }
+    }
+    frames.place.0
+}
+
+extern "stdcall" fn frames_close(frames: u32) -> u32 {
+    let Some(frames) = all_frames().1.remove(&frames) else { return BAD_PARAMETER };
+    msvfw32::ic_close(frames.codec);
+    state::get().heaps().give_back(frames.place.0);
+    0
+}
+
+extern "stdcall" fn stream_open_wide(
+    to: Address,
+    path: Address,
+    kind: u32,
+    number: u32,
+    mode: u32,
+    handler: u32,
+) -> u32 {
+    stream_open(to, narrow(path).at(), kind, number, mode, handler)
+}
+
+/// The number of its first picture or piece of sound.
+extern "stdcall" fn stream_start(stream: u32) -> i32 {
+    let start = with_stream(stream, |open| Ok(header_number(&open.stream().header, 28)));
+    start.map_or(-1, |start| start.try_into().unwrap_or(-1))
+}
+
+/// `AVISTREAMINFOW`, which has longer characters in the name.
+extern "stdcall" fn stream_info_wide(stream: u32, to: Address, size: u32) -> u32 {
+    const INFO_SIZE: usize = 204;
+    give_info(stream, to, size, INFO_SIZE)
+}
+
+/// `AVIStreamOpenFromFileA(to, path, kind, number, mode, handler)`: the stream of that kind and number.
 extern "stdcall" fn stream_open(to: Address, path: Address, kind: u32, number: u32, _mode: u32, _handler: u32) -> u32 {
     let open = || {
         to.write_u32(0).map_err(|_| BAD_PARAMETER)?;
-        let data = read_path(path).and_then(|path| Ok(locate_existing(&path)?.read()?)).map_err(|_| FILE_OPEN)?;
-        let Some(all) = avi::read(&data) else {
-            state::get().report.add_not_found("avifil32.dll: a file that is not a video".to_owned());
-            return Err(FILE_OPEN);
-        };
-        let found = all.iter().enumerate().filter(|(_, stream)| kind == 0 || stream.kind() == kind);
-        let number = found.map(|(index, _)| index).nth(usize::try_from(number).unwrap_or(usize::MAX)).ok_or(NO_DATA)?;
-        let mut streams = streams();
-        streams.0 += 1;
-        let handle = streams.0;
-        streams.1.insert(handle, Open { file: Arc::new((data, all)), number });
-        to.write_u32(handle).map_err(|_| BAD_PARAMETER)
+        open_stream(read_file(path)?, kind, number, to)
     };
     code(open())
 }
@@ -97,6 +308,10 @@ extern "stdcall" fn stream_length(stream: u32) -> i32 {
 /// pieces and of its pictures. The name is left empty.
 extern "stdcall" fn stream_info(stream: u32, to: Address, size: u32) -> u32 {
     const INFO_SIZE: usize = 140;
+    give_info(stream, to, size, INFO_SIZE)
+}
+
+fn give_info(stream: u32, to: Address, size: u32, whole_size: usize) -> u32 {
     let info = with_stream(stream, |open| {
         let stream = open.stream();
         let header = |at| u32_at(&stream.header, at).unwrap_or(0);
@@ -108,11 +323,11 @@ extern "stdcall" fn stream_info(stream: u32, to: Address, size: u32) -> u32 {
         numbers.extend([header(44)]);
         numbers.extend(rectangle);
         let mut bytes: Vec<u8> = numbers.iter().flat_map(|number| number.to_le_bytes()).collect();
-        bytes.resize(INFO_SIZE, 0);
+        bytes.resize(whole_size, 0);
         Ok(bytes)
     });
     code(info.and_then(|bytes| {
-        let size = usize::try_from(size).unwrap_or(0).min(INFO_SIZE);
+        let size = usize::try_from(size).unwrap_or(0).min(whole_size);
         to.write(&bytes[..size]).map_err(|_| BAD_PARAMETER)
     }))
 }

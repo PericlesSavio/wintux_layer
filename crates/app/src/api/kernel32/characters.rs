@@ -1,12 +1,13 @@
 //! Texts and kinds of characters, in the only code page that exists here: 1252.
 //!
-//! The "W" functions fail with the same error as in Windows 98, which has the names and not the functions. Libraries
+//! The "W" functions of this file fail with the same error as in Windows 98, which has the names and not the functions. Libraries
 //! of the time then use the "A" ones.
 
 use wintux_core::text;
 
-use crate::api::error::{Error, success, value_or};
+use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export};
+use crate::call::call_game;
 use crate::guest::Address;
 use crate::state;
 
@@ -14,25 +15,38 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("CompareStringA", 24, compare_string as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("CompareStringW", 24, wide_with_6 as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("EnumSystemLocalesA", 8, enum_system_locales as extern "stdcall" fn(_, _) -> _),
         export("GetACP", 0, get_acp as extern "stdcall" fn() -> _),
         export("GetCPInfo", 8, get_cp_info as extern "stdcall" fn(_, _) -> _),
         export("GetLocaleInfoA", 16, get_locale_info as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetLocaleInfoW", 16, wide_with_4 as extern "stdcall" fn(_, _, _, _) -> _),
+        export("IsDBCSLeadByte", 4, is_first_of_two as extern "stdcall" fn(_) -> _),
+        export("IsDBCSLeadByteEx", 8, is_first_of_two_in as extern "stdcall" fn(_, _) -> _),
+        export("IsValidCodePage", 4, is_valid_code_page as extern "stdcall" fn(_) -> _),
+        export("IsValidLocale", 8, is_valid_locale as extern "stdcall" fn(_, _) -> _),
+        export("GetCommandLineW", 0, wide_with_0 as extern "stdcall" fn() -> _),
         export("GetEnvironmentStringsW", 0, wide_with_0 as extern "stdcall" fn() -> _),
         export("GetOEMCP", 0, get_oem_cp as extern "stdcall" fn() -> _),
         export("GetStringTypeA", 20, get_string_type as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("GetStringTypeW", 16, wide_with_4 as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetSystemDefaultLangID", 0, get_system_default_lang_id as extern "stdcall" fn() -> _),
+        export("GetThreadLocale", 0, get_user_default_lcid as extern "stdcall" fn() -> _),
         export("GetUserDefaultLCID", 0, get_user_default_lcid as extern "stdcall" fn() -> _),
         export("LCMapStringA", 24, lc_map_string as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("LCMapStringW", 24, wide_with_6 as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("MultiByteToWideChar", 24, multi_byte_to_wide_char as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("WideCharToMultiByte", 32, wide_char_to_multi_byte as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
+        export("lstrcat", 8, lstrcat as extern "stdcall" fn(_, _) -> _),
         export("lstrcatA", 8, lstrcat as extern "stdcall" fn(_, _) -> _),
+        export("lstrcmp", 8, lstrcmp as extern "stdcall" fn(_, _) -> _),
         export("lstrcmpA", 8, lstrcmp as extern "stdcall" fn(_, _) -> _),
         export("lstrcmpiA", 8, lstrcmpi as extern "stdcall" fn(_, _) -> _),
+        export("lstrcpy", 8, lstrcpy as extern "stdcall" fn(_, _) -> _),
         export("lstrcpyA", 8, lstrcpy as extern "stdcall" fn(_, _) -> _),
         export("lstrcpynA", 12, lstrcpyn as extern "stdcall" fn(_, _, _) -> _),
+        export("lstrlen", 4, lstrlen as extern "stdcall" fn(_) -> _),
         export("lstrlenA", 4, lstrlen as extern "stdcall" fn(_) -> _),
+        export("lstrlenW", 4, lstrlen_wide as extern "stdcall" fn(_) -> _),
     ]
 }
 
@@ -57,8 +71,30 @@ extern "stdcall" fn get_acp() -> u32 {
     ANSI
 }
 
-extern "stdcall" fn get_oem_cp() -> u32 {
+pub extern "stdcall" fn get_oem_cp() -> u32 {
     OEM
+}
+
+extern "stdcall" fn is_valid_code_page(page: u32) -> i32 {
+    [ANSI, OEM].contains(&page).into()
+}
+
+extern "stdcall" fn is_valid_locale(language: u32, _is_installed: u32) -> i32 {
+    text::languages().any(|known| known == language).into()
+}
+
+/// Gives the program the number of each language, as text, until it asks to stop.
+extern "stdcall" fn enum_system_locales(callback: u32, _flags: u32) -> i32 {
+    const SIZE: u32 = 9;
+    let Ok(place) = state::get().heaps().take(SIZE) else { return success(Err(Error::NOT_ENOUGH_MEMORY)) };
+    for language in text::languages() {
+        let is_written = Address(place).write(format!("{language:08X}\0").as_bytes()).is_ok();
+        if !is_written || call_game(callback, [place]) == 0 {
+            break;
+        }
+    }
+    state::get().heaps().give_back(place);
+    TRUE
 }
 
 /// The language of the user, as Linux says it.
@@ -68,23 +104,35 @@ extern "stdcall" fn get_user_default_lcid() -> u32 {
 
 /// The language of the system, which here is the one of the user. A language number ("LANGID") is the lower half of
 /// the number of the language with its way of sorting.
+/// No character of the code page 1252 takes two bytes.
+extern "stdcall" fn is_first_of_two(_byte: u32) -> i32 {
+    FALSE
+}
+
+/// Nor of the one of MS-DOS.
+extern "stdcall" fn is_first_of_two_in(_page: u32, _byte: u32) -> i32 {
+    FALSE
+}
+
 extern "stdcall" fn get_system_default_lang_id() -> u32 {
     get_user_default_lcid() & 0xFFFF
 }
 
 /// Tells one thing about a language: for now, its short name, such as `PTB`, which installers put in the names of
-/// their files. Returns how many characters it wrote, with the zero; without space, how many it needs.
+/// their files, and its code page, which here is the same for all. Returns how many characters it wrote, with the zero; without space, how many it needs.
 extern "stdcall" fn get_locale_info(language: u32, kind: u32, to: Address, space: u32) -> u32 {
     const USER_DEFAULT: u32 = 0x0400;
     const SYSTEM_DEFAULT: u32 = 0x0800;
     const NO_USER_OVERRIDE: u32 = 0x8000_0000;
     const SHORT_NAME: u32 = 3;
+    const CODE_PAGE: u32 = 0x1004;
     let language = match language {
         USER_DEFAULT | SYSTEM_DEFAULT => get_user_default_lcid(),
         language => language,
     };
     let answer = match kind & !NO_USER_OVERRIDE {
-        SHORT_NAME => text::short_language_name(language).ok_or(Error::INVALID_PARAMETER),
+        SHORT_NAME => text::short_language_name(language).map(str::to_owned).ok_or(Error::INVALID_PARAMETER),
+        CODE_PAGE => Ok(ANSI.to_string()),
         kind => {
             state::get().report.add_not_found(format!("kernel32.dll: GetLocaleInfoA, what 0x{kind:x}"));
             Err(Error::INVALID_FLAGS)
@@ -134,7 +182,7 @@ fn check_page(page: u32) -> Result<(), Error> {
 }
 
 /// Writes a converted text and returns how many characters it has. Without space, only counts them.
-fn write_converted(to: Address, space: u32, bytes: &[u8], character_size: usize) -> Result<u32, Error> {
+pub(super) fn write_converted(to: Address, space: u32, bytes: &[u8], character_size: usize) -> Result<u32, Error> {
     let count = u32::try_from(bytes.len() / character_size).map_err(|_| Error::INVALID_PARAMETER)?;
     if space == 0 {
         return Ok(count);
@@ -326,6 +374,11 @@ extern "stdcall" fn lstrlen(text: Address) -> u32 {
     text.read_text(MAX_TEXT).ok().flatten().and_then(|text| u32::try_from(text.len()).ok()).unwrap_or(0)
 }
 
+extern "stdcall" fn lstrlen_wide(text: Address) -> u32 {
+    let text = text.read_wide_text().unwrap_or_default();
+    u32::try_from(text.encode_utf16().count()).unwrap_or(0)
+}
+
 extern "stdcall" fn lstrcpy(to: Address, from: Address) -> Address {
     copy_text(to, 0, from)
 }
@@ -362,11 +415,11 @@ fn compare_texts(first: Address, second: Address, is_case_ignored: bool) -> i32 
     compare(&read(first), &read(second), is_case_ignored) as i32
 }
 
-extern "stdcall" fn lstrcmp(first: Address, second: Address) -> i32 {
+pub extern "stdcall" fn lstrcmp(first: Address, second: Address) -> i32 {
     compare_texts(first, second, false)
 }
 
-extern "stdcall" fn lstrcmpi(first: Address, second: Address) -> i32 {
+pub extern "stdcall" fn lstrcmpi(first: Address, second: Address) -> i32 {
     compare_texts(first, second, true)
 }
 

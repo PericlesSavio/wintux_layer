@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use wintux_core::exception::{self, Trap, code};
 
 use crate::call::call_game;
+use crate::fixes;
 use crate::guest::{self, Address, BadAddress};
 use crate::linux;
 use crate::report;
@@ -118,6 +119,12 @@ pub extern "stdcall" fn raise_exception(_code: u32, _flags: u32, _count: u32, _p
     naked_asm!("ud2", ".byte 1")
 }
 
+/// Stops for a debugger, which here does not exist: the program receives a breakpoint, as with `RaiseException`.
+#[unsafe(naked)]
+pub extern "stdcall" fn debug_break() {
+    naked_asm!("push 0", "push 0", "push 0", "push 0x80000003", "call {raise}", "ret", raise = sym raise_exception)
+}
+
 /// `RtlUnwind(target_frame, target_address, record, result)`.
 #[unsafe(naked)]
 pub extern "stdcall" fn rtl_unwind(_frame: u32, _address: u32, _record: Address, _result: u32) {
@@ -171,6 +178,10 @@ extern "C" fn on_signal(_signal: i32, _information: *const c_void, context: *mut
     if registers.fs & 0xFFFF != teb::game_selector() {
         // Not a thread of the game.
         redirect(registers, registers.esp - 0x100, our_failure, [registers.eip, registers.fault_address]);
+        return;
+    }
+    if let Some(instruction) = fixes::continue_at(registers.eip, registers.ebx) {
+        registers.eip = instruction;
         return;
     }
     if registers.eip == address_of(resume as *const ()) {
@@ -380,11 +391,22 @@ fn read_frame(frame: u32) -> Result<(u32, u32), Damaged> {
     Ok((next, Address(frame).after(4)?.read_u32()?))
 }
 
+/// The handler of our own frames, which wants no exception.
+extern "C" fn pass_on(_record: u32, _frame: u32, _context: u32, _other: u32) -> u32 {
+    CONTINUE_SEARCH
+}
+
 /// Returns the answer of the handler and the frame that it may have written.
 fn call_handler(handler: u32, record: Address, frame: u32, context: Address) -> (u32, u32) {
     let mut other_frame = 0u32;
     let other = address_of((&raw mut other_frame).cast());
+    // As in Windows, the newest frame is one of the system, and not one of the game: the C++ library changes the next
+    // one of whatever it finds there.
+    let handlers = teb::get(teb::HANDLERS);
+    let mut link = [handlers, address_of(pass_on as *const ())];
+    teb::set(teb::HANDLERS, address_of((&raw mut link).cast()));
     let answer = call_game(handler, [record.0, frame, context.0, other]);
+    teb::set(teb::HANDLERS, handlers);
     // SAFETY: the variable is alive; the game wrote it through its address.
     (answer, unsafe { (&raw const other_frame).read_volatile() })
 }

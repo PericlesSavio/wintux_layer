@@ -67,6 +67,21 @@ impl Address {
         Ok(None)
     }
 
+    /// Copies a text of characters of 16 bits that ends with a zero, without the zero.
+    pub fn read_wide_text(self) -> Result<String, BadAddress> {
+        let mut units = Vec::new();
+        let mut place = self;
+        loop {
+            let mut unit = [0; 2];
+            place.read(&mut unit)?;
+            if unit == [0; 2] {
+                return Ok(String::from_utf16_lossy(&units));
+            }
+            units.push(u16::from_le_bytes(unit));
+            place = place.after(2)?;
+        }
+    }
+
     /// Fills with zeros.
     pub fn clear(self, size: u32) -> Result<(), BadAddress> {
         const ZEROS: [u8; 0x1000] = [0; 0x1000];

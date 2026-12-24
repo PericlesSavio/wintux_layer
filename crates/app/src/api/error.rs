@@ -19,6 +19,7 @@ impl Error {
     pub const INVALID_HANDLE: Self = Self(6);
     pub const NOT_ENOUGH_MEMORY: Self = Self(8);
     pub const WRITE_PROTECT: Self = Self(19);
+    pub const SHARING_VIOLATION: Self = Self(32);
     pub const NO_MORE_FILES: Self = Self(18);
     pub const GEN_FAILURE: Self = Self(31);
     pub const BAD_LENGTH: Self = Self(24);
@@ -47,7 +48,10 @@ impl Error {
     pub const DLL_INIT_FAILED: Self = Self(1114);
     pub const INVALID_WINDOW_HANDLE: Self = Self(1400);
     pub const CANNOT_FIND_WND_CLASS: Self = Self(1407);
+    pub const CONTROL_ID_NOT_FOUND: Self = Self(1421);
     pub const CLASS_ALREADY_EXISTS: Self = Self(1410);
+    pub const NO_MORE_ITEMS: Self = Self(259);
+    pub const TOO_MANY_POSTS: Self = Self(298);
     pub const INVALID_INDEX: Self = Self(1413);
 }
 

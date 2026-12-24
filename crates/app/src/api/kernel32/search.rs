@@ -2,7 +2,7 @@
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wintux_core::path::{Drive, WindowsPath};
 use wintux_core::{pattern, text};
@@ -23,7 +23,7 @@ pub fn exports() -> Vec<Export> {
     ]
 }
 
-extern "stdcall" fn find_first_file(path: Address, data: Address) -> u32 {
+pub extern "stdcall" fn find_first_file(path: Address, data: Address) -> u32 {
     value_or(INVALID_HANDLE_VALUE, start(path, data))
 }
 
@@ -89,16 +89,24 @@ fn describe(name: &str, details: &Details, drive: Drive) -> Option<[u8; FIND_DAT
     Some(data)
 }
 
+const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
+
+/// The opposite of `file_time`. `None` before 1970.
+pub fn system_time(time: u64) -> Option<SystemTime> {
+    let since_1970 = time.checked_sub(SECONDS_FROM_1601_TO_1970 * 10_000_000)?;
+    let nanoseconds = u32::try_from(since_1970 % 10_000_000 * 100).ok()?;
+    UNIX_EPOCH.checked_add(Duration::new(since_1970 / 10_000_000, nanoseconds))
+}
+
 /// Time as Windows counts it: units of 100 nanoseconds since 1601.
 pub fn file_time(time: SystemTime) -> u64 {
-    const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
     let since_1970 = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     (since_1970.as_secs().saturating_add(SECONDS_FROM_1601_TO_1970))
         .saturating_mul(10_000_000)
         .saturating_add(u64::from(since_1970.subsec_nanos() / 100))
 }
 
-extern "stdcall" fn find_next_file(handle: u32, data: Address) -> i32 {
+pub extern "stdcall" fn find_next_file(handle: u32, data: Address) -> i32 {
     let object = state::get().objects().get(handle);
     success(match object {
         Some(Object::Search(search)) => {
@@ -123,12 +131,14 @@ extern "stdcall" fn find_close(handle: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn time_counts_from_1601() {
         // Microsoft's own constant for 1970, in "Converting a time_t value to a FILETIME".
         assert_eq!(file_time(UNIX_EPOCH), 116_444_736_000_000_000);
-        assert_eq!(file_time(UNIX_EPOCH + Duration::from_nanos(1_000_000_300)), 116_444_736_010_000_003);
+        let later = UNIX_EPOCH + Duration::from_nanos(1_000_000_300);
+        assert_eq!(file_time(later), 116_444_736_010_000_003);
+        assert_eq!(system_time(116_444_736_010_000_003), Some(later));
+        assert_eq!(system_time(0), None);
     }
 }

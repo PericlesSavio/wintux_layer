@@ -6,6 +6,7 @@ use crate::guest::Address;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("DebugBreak", 0, exception::debug_break as extern "stdcall" fn()),
         export("RaiseException", 16, exception::raise_exception as extern "stdcall" fn(_, _, _, _) -> _),
         export("RtlUnwind", 16, exception::rtl_unwind as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetUnhandledExceptionFilter", 4, set_filter as extern "stdcall" fn(_) -> _),

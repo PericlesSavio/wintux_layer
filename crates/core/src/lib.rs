@@ -2,8 +2,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adpcm;
 pub mod avi;
 pub mod bytes;
+pub mod calendar;
+pub mod cinepak;
 pub mod command_line;
 pub mod cue;
 pub mod cursor;
@@ -26,6 +29,7 @@ pub mod matrix;
 pub mod menu;
 pub mod midi;
 pub mod midi_stream;
+pub mod mp3;
 pub mod order;
 pub mod path;
 pub mod pattern;
@@ -36,11 +40,13 @@ pub mod pointer;
 pub mod pulse;
 #[cfg(test)]
 mod random;
+pub mod raster;
 pub mod recent;
 pub mod regions;
 pub mod registry;
 pub mod resources;
 pub mod riff;
+pub mod scan;
 pub mod settings;
 pub mod sound;
 pub mod soundfont;
@@ -52,4 +58,5 @@ pub mod uuid;
 pub mod video;
 pub mod view;
 pub mod wayland;
+pub mod wmv9;
 pub mod x11;

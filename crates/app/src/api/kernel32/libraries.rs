@@ -23,7 +23,7 @@ pub fn exports() -> Vec<Export> {
 /// Longest name of a function.
 const MAX_NAME: u32 = 4096;
 
-extern "stdcall" fn load_library(name: Address) -> u32 {
+pub extern "stdcall" fn load_library(name: Address) -> u32 {
     value_or(
         0,
         read_path_text(name).and_then(|name| {
@@ -39,7 +39,7 @@ extern "stdcall" fn free_library(module: u32) -> i32 {
     success(modules::free_library(module).then_some(()).ok_or(Error::INVALID_HANDLE))
 }
 
-extern "stdcall" fn get_module_handle(name: Address) -> u32 {
+pub extern "stdcall" fn get_module_handle(name: Address) -> u32 {
     if name == Address(0) {
         return state::get().modules().program();
     }

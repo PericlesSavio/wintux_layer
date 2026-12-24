@@ -1,6 +1,6 @@
 //! Files and folders.
 
-use std::fs::{self, File};
+use std::fs::{self, File, FileTimes};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -20,13 +20,20 @@ use crate::state::{self, Object, Objects};
 pub fn exports() -> Vec<Export> {
     vec![
         export("CloseHandle", 4, close_handle as extern "stdcall" fn(_) -> _),
+        export("RemoveDirectoryA", 4, remove_directory as extern "stdcall" fn(_) -> _),
         export("CreateDirectoryA", 8, create_directory as extern "stdcall" fn(_, _) -> _),
         export("CreateFileA", 28, create_file as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
+        export("MoveFileA", 8, move_file as extern "stdcall" fn(_, _) -> _),
+        export("CopyFileA", 12, copy_file as extern "stdcall" fn(_, _, _) -> _),
         export("DeleteFileA", 4, delete_file as extern "stdcall" fn(_) -> _),
         export("GetFileAttributesA", 4, get_file_attributes as extern "stdcall" fn(_) -> _),
         export("SetFileAttributesA", 8, set_file_attributes as extern "stdcall" fn(_, _) -> _),
         export("GetFileSize", 8, get_file_size as extern "stdcall" fn(_, _) -> _),
         export("GetFileInformationByHandle", 8, get_file_information as extern "stdcall" fn(_, _) -> _),
+        export("GetFileTime", 16, get_file_time as extern "stdcall" fn(_, _, _, _) -> _),
+        export("SetFileTime", 16, set_file_time as extern "stdcall" fn(_, _, _, _) -> _),
+        export("LockFile", 20, lock_file as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("UnlockFile", 20, lock_file as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("GetFileType", 4, get_file_type as extern "stdcall" fn(_) -> _),
         export("GetStdHandle", 4, get_std_handle as extern "stdcall" fn(_) -> _),
         export("SetStdHandle", 8, set_std_handle as extern "stdcall" fn(_, _) -> _),
@@ -114,7 +121,7 @@ pub fn make_windows_folder(path: &WindowsPath) -> Result<(), Error> {
 }
 
 /// Sharing, security and flags are accepted and ignored: a single program uses these files.
-extern "stdcall" fn create_file(
+pub extern "stdcall" fn create_file(
     path: Address,
     access: u32,
     _share: u32,
@@ -241,6 +248,48 @@ extern "stdcall" fn get_file_information(file: u32, to: Address) -> i32 {
     }))
 }
 
+/// The times that the game does not want have no address.
+extern "stdcall" fn get_file_time(file: u32, created: Address, accessed: Address, modified: Address) -> i32 {
+    success(open_file(file).and_then(|open| {
+        let (details, _) = open.details()?;
+        let times = [(created, details.created), (accessed, details.accessed), (modified, details.modified)];
+        for (to, time) in times.into_iter().filter(|(to, _)| *to != Address(0)) {
+            let (low, high) = halves(time.map_or(0, search::file_time));
+            to.write_numbers(&[low, high])?;
+        }
+        Ok(())
+    }))
+}
+
+/// Linux does not keep a time of creation that can be changed. The times that stay as they are have no address.
+extern "stdcall" fn set_file_time(file: u32, _created: Address, accessed: Address, modified: Address) -> i32 {
+    let read = |from: Address| {
+        if from == Address(0) {
+            return Ok::<_, Error>(None);
+        }
+        let [low, high] = from.read_numbers()?;
+        Ok(Some(search::system_time(u64::from(high) << 32 | u64::from(low)).ok_or(Error::INVALID_PARAMETER)?))
+    };
+    let change = || {
+        let file = open_file(file)?;
+        let OpenFile::Linux(linux) = &*file else { return Err(Error::ACCESS_DENIED) };
+        let mut times = FileTimes::new();
+        if let Some(time) = read(accessed)? {
+            times = times.set_accessed(time);
+        }
+        if let Some(time) = read(modified)? {
+            times = times.set_modified(time);
+        }
+        Ok(linux.set_times(times)?)
+    };
+    success(change())
+}
+
+/// Locks a part of a file from other programs, or gives it back: there are none.
+extern "stdcall" fn lock_file(file: u32, _low: u32, _high: u32, _size_low: u32, _size_high: u32) -> i32 {
+    success(open_file(file).map(drop))
+}
+
 extern "stdcall" fn get_file_type(file: u32) -> u32 {
     const UNKNOWN: u32 = 0;
     const DISK: u32 = 1;
@@ -274,16 +323,21 @@ pub fn read_into(file: u32, data: Address, size: u32) -> (u32, Result<(), Error>
 
 extern "stdcall" fn write_file(file: u32, data: Address, size: u32, count: Address, _overlapped: Address) -> i32 {
     success(count.write_u32(0).map_err(Error::from).and_then(|()| {
-        let object = state::get().objects().get(file).ok_or(Error::INVALID_HANDLE)?;
-        let (done, result) = match object {
-            Object::Output => copy_out(&mut io::stdout().lock(), data, size),
-            Object::ErrorOutput => copy_out(&mut io::stderr().lock(), data, size),
-            Object::File(file) => copy_out(&mut &*file, data, size),
-            _ => (0, Err(Error::INVALID_HANDLE)),
-        };
+        let (done, result) = write_from(file, data, size);
         count.write_u32(done)?;
         result
     }))
+}
+
+/// Writes to a file, and returns how many bytes, also when it fails in the middle.
+pub fn write_from(file: u32, data: Address, size: u32) -> (u32, Result<(), Error>) {
+    let Some(object) = state::get().objects().get(file) else { return (0, Err(Error::INVALID_HANDLE)) };
+    match object {
+        Object::Output => copy_out(&mut io::stdout().lock(), data, size),
+        Object::ErrorOutput => copy_out(&mut io::stderr().lock(), data, size),
+        Object::File(file) => copy_out(&mut &*file, data, size),
+        _ => (0, Err(Error::INVALID_HANDLE)),
+    }
 }
 
 /// Copies from a file to the game until `size` bytes or the end of the file. Returns how many were copied, also
@@ -326,7 +380,7 @@ fn copy_out(file: &mut impl Write, data: Address, size: u32) -> (u32, Result<(),
 }
 
 /// The file ends where its position is, growing or shrinking. Files of the disc cannot change.
-extern "stdcall" fn set_end_of_file(handle: u32) -> i32 {
+pub extern "stdcall" fn set_end_of_file(handle: u32) -> i32 {
     success(open_file(handle).and_then(|file| match &*file {
         OpenFile::Linux(linux) => Ok(linux.set_len((&*file).stream_position()?)?),
         OpenFile::Disc { .. } => Err(Error::ACCESS_DENIED),
@@ -411,7 +465,63 @@ pub extern "stdcall" fn delete_file(path: Address) -> i32 {
     }))
 }
 
-extern "stdcall" fn create_directory(path: Address, _security: Address) -> i32 {
+/// Gives a file or a folder another name or place, where nothing may be.
+pub extern "stdcall" fn move_file(from: Address, to: Address) -> i32 {
+    let rename = || {
+        let (from, to) = (read_path(from)?, read_path(to)?);
+        check_writable(&from)?;
+        check_writable(&to)?;
+        let Item::Linux(from) = locate_existing(&from)? else { return Err(Error::WRITE_PROTECT) };
+        match locate(&to)? {
+            Place::Absent(Some(to)) => Ok(fs::rename(from, to)?),
+            Place::Absent(None) => Err(Error::WRITE_PROTECT),
+            Place::Exists(_) => Err(Error::ALREADY_EXISTS),
+            Place::NoFolder => Err(Error::PATH_NOT_FOUND),
+        }
+    };
+    success(rename())
+}
+
+/// Copies a file, over the one that is there unless the program does not want it.
+extern "stdcall" fn copy_file(from: Address, to: Address, must_be_new: i32) -> i32 {
+    let copy = || {
+        let (from, to) = (read_path(from)?, read_path(to)?);
+        let from = locate_existing(&from)?;
+        if from.is_folder() {
+            return Err(Error::ACCESS_DENIED);
+        }
+        make_windows_folder(&to)?;
+        check_writable(&to)?;
+        let to = match locate(&to)? {
+            Place::Exists(_) if must_be_new != 0 => return Err(Error::FILE_EXISTS),
+            Place::Exists(item) if item.is_folder() => return Err(Error::ACCESS_DENIED),
+            Place::Exists(Item::Linux(to)) | Place::Absent(Some(to)) => to,
+            Place::Exists(Item::Disc(..)) | Place::Absent(None) => return Err(Error::WRITE_PROTECT),
+            Place::NoFolder => return Err(Error::PATH_NOT_FOUND),
+        };
+        // Opening the same file to write would empty it before it is read.
+        if matches!(&from, Item::Linux(from) if fs::canonicalize(from).ok() == fs::canonicalize(&to).ok()) {
+            return Err(Error::SHARING_VIOLATION);
+        }
+        io::copy(&mut &from.open(false)?, &mut File::create(to)?)?;
+        Ok(())
+    };
+    success(copy())
+}
+
+/// Only an empty folder, as in Windows.
+pub extern "stdcall" fn remove_directory(path: Address) -> i32 {
+    success(read_path(path).and_then(|path| {
+        check_writable(&path)?;
+        let Item::Linux(path) = locate_existing(&path)? else { return Err(Error::WRITE_PROTECT) };
+        if !fs::symlink_metadata(&path)?.is_dir() {
+            return Err(Error::DIRECTORY);
+        }
+        Ok(fs::remove_dir(path)?)
+    }))
+}
+
+pub extern "stdcall" fn create_directory(path: Address, _security: Address) -> i32 {
     success(read_path(path).and_then(|path| match locate(&path)? {
         Place::Absent(place) => Ok(fs::create_dir(place.ok_or(Error::WRITE_PROTECT)?)?),
         Place::Exists(_) => Err(Error::ALREADY_EXISTS),
@@ -419,7 +529,7 @@ extern "stdcall" fn create_directory(path: Address, _security: Address) -> i32 {
     }))
 }
 
-extern "stdcall" fn get_file_attributes(path: Address) -> u32 {
+pub extern "stdcall" fn get_file_attributes(path: Address) -> u32 {
     value_or(
         INVALID_FILE_ATTRIBUTES,
         read_path(path).and_then(|path| Ok(attributes(&locate_existing(&path)?.details()?, path.drive))),
@@ -428,7 +538,7 @@ extern "stdcall" fn get_file_attributes(path: Address) -> u32 {
 
 /// Only read-only is kept, as the permission to write of the owner. Hidden, system and archive have nothing to do in
 /// Linux, and folders are not read-only in Windows either.
-extern "stdcall" fn set_file_attributes(path: Address, attributes: u32) -> i32 {
+pub extern "stdcall" fn set_file_attributes(path: Address, attributes: u32) -> i32 {
     let change = || {
         let path = read_path(path)?;
         check_writable(&path)?;

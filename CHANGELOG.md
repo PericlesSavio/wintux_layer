@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.3.0 - 2026-12-23
+
+- Starships Unlimited v3 is playable.
+- Valhalla Chronicles is playable, without its opening film.
+- The Reap is playable.
+- Syndicate 2049 is playable, without the logo in video of its opening.
+- Eternal Daughter and Noitu Love are playable.
+- Icarus is playable. Its music needs its second disc, as a `.cue` with its `.bin`.
+- Legend of the Ancient Dragon is playable, with the registry of its installer in a file beside it.
+- Ancient Evil is playable, without its films, which are in Indeo 5. Its music needs its disc, as a
+  `.cue` with its `.bin`.
+- Nox is playable, alone: there is no network.
+- Arcturus is playable, with its disc and without its films, which are in Indeo 5.
+- MetalHeart is playable, with its films.
+- Direct3D draws: triangles, lines and points that the game already placed on the screen (DirectX 6), with textures,
+  depth, transparency and fog. It is done by the processor, by up to eight of its cores at once.
+- The mouse is no longer lost, in games that read it by DirectInput, when it moved before the game started to read it.
+- The mouse can be read as a list of what it did, by DirectInput, as the keyboard already was.
+- Games that wait for DirectInput to tell them that the mouse moved, or that make DirectSound by COM, work.
+- Games that ask how long every track of a disc is, the data too, play its music.
+- In a window, the mouse of games that take it to a place now and then is no longer kept away from the pointer.
+- Videos in Cinepak are shown, the codec of most videos of the time, and `wvsprintfA` writes texts.
+- Games that draw their windows without DirectDraw show them, and one with a single small window fills the screen,
+  without the empty desktop around it.
+- `msvcrt.dll`, the C library of Windows 98, for the games that count on the one of Windows. The file that comes with a
+  game is used when there is one.
+- Boxes of the desktop for what games ask of Windows: a menu that opens over the game, a line of text, a file or a
+  color. A file has to be in the folder of the game.
+- `msacm32.dll` turns compressed sounds (MS ADPCM and IMA ADPCM) into plain ones.
+- The mathematics of games that lower the precision of the processor is right: a result could be lost before it reached
+  the game.
+- Music in MP3 files is played, in games that use DirectShow.
+- Games in which a thread waits for what another one keeps taking no longer stop: the threads have critical sections
+  and mutexes in the order in which they came.
+- Games write with the fonts that they bring, and draw in memory before they show it.
+- Programs made for Windows XP, whose texts have 16 bits, find their functions, and DirectInput 8 and DirectSound 8.
+- Direct3D 8 draws what the game already placed on the screen, in 16 and 32 bits, and DirectDraw has modes of 32 bits.
+- Programs made with Visual C++ 2003 or later are told that the computer has Windows XP.
+- A program that reads a little after the end of a block of memory finds zeros there, as in Windows.
+- A game that asks again and again for the mouse, by DirectInput, no longer loses what the mouse did in between.
+- Errors that a C++ program throws and catches itself, inside another one, no longer end it.
+- Videos in Windows Media Video 9 are shown, in games that read them by Video for Windows.
+- `avifil32.dll` gives the pictures of a video already decompressed, in Cinepak, in Windows Media
+  Video 9 and in the codecs of 256 colors.
+- `--check` no longer fails with the programs that use `msvcrt.dll`.
+- The volume that a game chooses for all its sounds, such as *Overall* in Starships Unlimited, works.
+
 ## 0.2.1 - 2026-12-23
 
 - BHunter opens again: 0.2.0 stopped it at its start.

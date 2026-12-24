@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Windows aligns to 8 bytes.
 const ALIGNMENT: u32 = 8;
-/// Left unused after each block, for games that write a few bytes too many.
-const GAP: u32 = 16;
+/// Left unused after each block, for games that write a few bytes too many, or that read one item after the last one:
+/// enough for a text of the C++ library.
+const GAP: u32 = 32;
 
 #[derive(Clone, Copy)]
 struct Block {

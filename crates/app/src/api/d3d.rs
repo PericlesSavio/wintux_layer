@@ -1,5 +1,5 @@
-//! Direct3D of DirectX 6, which DirectDraw gives. It draws nothing: games that draw their pictures by themselves, such
-//! as Revenant with `Software3D`, still create its objects and ask what they can do.
+//! Direct3D of DirectX 6, which DirectDraw gives. It has the device that draws in software, for games that place the
+//! corners on the screen by themselves; lights and materials are only accepted. The drawing is in `d3d_draw`.
 
 #![deny(unsafe_code)]
 
@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::api::com::{Failure, code, count, free, new_object, refuse_interface};
 use wintux_core::matrix::{self, Matrix};
 
+use crate::api::d3d_draw::{self, Corners, Order};
 use crate::api::{Interface, ddraw, export};
 use crate::call::call_game;
 use crate::guest::Address;
@@ -20,18 +21,27 @@ fn objects() -> MutexGuard<'static, BTreeMap<u32, u32>> {
     OBJECTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn give_new(interface: &Interface, to: Address) -> Result<(), Failure> {
+/// An object with one user.
+pub fn new_counted(interface: &Interface) -> Result<u32, Failure> {
     let object = new_object(interface)?;
     objects().insert(object, 1);
-    Ok(to.write_u32(object)?)
+    Ok(object)
 }
 
-extern "stdcall" fn add_ref(object: u32) -> u32 {
+fn give_new(interface: &Interface, to: Address) -> Result<(), Failure> {
+    Ok(to.write_u32(new_counted(interface)?)?)
+}
+
+pub fn is_last_user(object: u32) -> bool {
+    objects().get(&object) == Some(&1)
+}
+
+pub extern "stdcall" fn add_ref(object: u32) -> u32 {
     count(objects().get_mut(&object), true)
 }
 
 /// The last user of an object lets it go, with the states that it had.
-extern "stdcall" fn release(object: u32) -> u32 {
+pub extern "stdcall" fn release(object: u32) -> u32 {
     let is_freed = {
         let mut objects = objects();
         let left = count(objects.get_mut(&object), false);
@@ -48,7 +58,7 @@ extern "stdcall" fn release(object: u32) -> u32 {
 }
 
 /// Gives the same object for the interfaces that it has, which differ by their first number.
-fn query_interface(object: u32, id: Address, to: Address, interfaces: &[u32]) -> u32 {
+pub fn query_interface(object: u32, id: Address, to: Address, interfaces: &[u32]) -> u32 {
     let mut bytes = [0; 16];
     code(id.read(&mut bytes).map_err(Failure::from).and_then(|()| {
         let first = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
@@ -61,10 +71,16 @@ fn query_interface(object: u32, id: Address, to: Address, interfaces: &[u32]) ->
     }))
 }
 
-/// The surface of each texture, which has one more user while the texture is there.
-fn textures() -> MutexGuard<'static, BTreeMap<u32, u32>> {
-    static TEXTURES: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
+/// The surfaces of each texture, from the largest one, which have one more user while the texture is there. Only the
+/// textures of Direct3D 8 have more than one.
+fn textures() -> MutexGuard<'static, BTreeMap<u32, Vec<u32>>> {
+    static TEXTURES: Mutex<BTreeMap<u32, Vec<u32>>> = Mutex::new(BTreeMap::new());
     TEXTURES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The texture that a surface is a level of.
+pub fn texture_with(surface: u32) -> Option<u32> {
+    textures().iter().find(|(_, surfaces)| surfaces.contains(&surface)).map(|(texture, _)| *texture)
 }
 
 /// `IID_IDirect3DTexture2`, as it is in memory.
@@ -72,10 +88,14 @@ pub const TEXTURE2_ID: [u8; 16] = *b"\x02\x15\x28\x93\xf8\x8c\xd0\x11\x89\xab\x0
 
 /// The texture of a surface, which a game asks of the surface.
 pub fn new_texture(surface: u32, to: Address) -> Result<(), Failure> {
-    let object = new_object(&TEXTURE)?;
-    objects().insert(object, 1);
-    textures().insert(object, surface);
     ddraw::surface_add_ref(surface);
+    new_texture_of(&TEXTURE, vec![surface], to)
+}
+
+/// A texture that takes these surfaces, each one with a user for it.
+pub fn new_texture_of(interface: &Interface, surfaces: Vec<u32>, to: Address) -> Result<(), Failure> {
+    let object = new_counted(interface)?;
+    textures().insert(object, surfaces);
     Ok(to.write_u32(object)?)
 }
 
@@ -99,18 +119,15 @@ extern "stdcall" fn texture_query_interface(texture: u32, id: Address, to: Addre
 
 /// The picture of another texture becomes the one of this texture.
 extern "stdcall" fn load(texture: u32, source: u32) -> u32 {
-    let surfaces = {
-        let textures = textures();
-        textures.get(&texture).copied().zip(textures.get(&source).copied())
-    };
+    let surfaces = surface_of(texture).zip(surface_of(source));
     code(surfaces.ok_or(Failure::INVALID_PARAMETERS).and_then(|(target, source)| ddraw::load(target, source)))
 }
 
-/// The last user of the texture lets its surface go.
-extern "stdcall" fn texture_release(texture: u32) -> u32 {
+/// The last user of the texture lets its surfaces go.
+pub extern "stdcall" fn texture_release(texture: u32) -> u32 {
     let left = release(texture);
-    let surface = if left == 0 { textures().remove(&texture) } else { None };
-    if let Some(surface) = surface {
+    let surfaces = if left == 0 { textures().remove(&texture) } else { None };
+    for surface in surfaces.into_iter().flatten() {
         ddraw::surface_release(surface);
     }
     left
@@ -146,6 +163,8 @@ const DIRECT3D: Interface = Interface {
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
             export("EnumDevices", 12, enumerate_devices as extern "stdcall" fn(_, _, _) -> _),
+            export("FindDevice", 12, find_device as extern "stdcall" fn(_, _, _) -> _),
+            export("EnumZBufferFormats", 16, enumerate_depth_formats as extern "stdcall" fn(_, _, _, _) -> _),
             export("CreateDevice", 20, create_device as extern "stdcall" fn(_, _, _, _, _) -> _),
             export("CreateViewport", 12, create_viewport as extern "stdcall" fn(_, _, _) -> _),
             export("CreateMaterial", 12, create_material as extern "stdcall" fn(_, _, _) -> _),
@@ -224,9 +243,59 @@ extern "stdcall" fn enumerate_devices(_direct3d: u32, callback: u32, context: u3
     code(result)
 }
 
-/// A device that draws on a surface. Nothing is drawn: it only answers.
-extern "stdcall" fn create_device(_direct3d: u32, _kind: Address, _surface: u32, to: Address, _outer: u32) -> u32 {
-    code(give_new(&DEVICE, to))
+/// Finds the only device, by its number or in any other way that it fits. The size of the answer must be set.
+extern "stdcall" fn find_device(_direct3d: u32, search: Address, to: Address) -> u32 {
+    const SEARCH_SIZE: u32 = 92;
+    const BY_NUMBER: u32 = 2;
+    const NUMBER: u32 = 16;
+    const ANSWER_SIZE: u32 = 524;
+    let find = || -> Result<(), Failure> {
+        let mut number = [0; 16];
+        search.after(NUMBER)?.read(&mut number)?;
+        let [size, flags, is_card] = search.read_numbers()?;
+        if size != SEARCH_SIZE || to.read_u32()? != ANSWER_SIZE {
+            return Err(Failure::INVALID_PARAMETERS);
+        }
+        const BY_CARD: u32 = 4;
+        if (flags & BY_NUMBER != 0 && number != SOFTWARE_DEVICE) || (flags & BY_CARD != 0 && is_card != 0) {
+            return Err(Failure::NOT_FOUND);
+        }
+        let answer = [&SOFTWARE_DEVICE[..], &device_description(false), &device_description(true)].concat();
+        Ok(to.after(4)?.write(&answer)?)
+    };
+    code(find())
+}
+
+/// Tells the game about the only format for depth, as `DDPIXELFORMAT`: 16 bits.
+extern "stdcall" fn enumerate_depth_formats(_direct3d: u32, _kind: Address, callback: u32, context: u32) -> u32 {
+    const DEPTH: u32 = 0x400;
+    tell_formats(&[[32, DEPTH, 0, 16, 0, 0xFFFF, 0, 0]], callback, context)
+}
+
+/// Calls the game with each format, until it says that it is enough.
+fn tell_formats(formats: &[[u32; 8]], callback: u32, context: u32) -> u32 {
+    const GO_ON: u32 = 1;
+    let Ok(place) = state::get().heaps().take(32) else { return Failure::OUT_OF_MEMORY.0 };
+    let mut result = Ok(());
+    for format in formats {
+        result = Address(place).write_numbers(format).map_err(Failure::from);
+        if result.is_err() || call_game(callback, [place, context]) != GO_ON {
+            break;
+        }
+    }
+    state::get().heaps().give_back(place);
+    code(result)
+}
+
+/// A device that draws on a surface, which has one more user while the device is there.
+extern "stdcall" fn create_device(_direct3d: u32, _kind: Address, surface: u32, to: Address, _outer: u32) -> u32 {
+    code(new_object(&DEVICE).and_then(|device| {
+        objects().insert(device, 1);
+        if ddraw::surface_add_ref(surface) != 0 {
+            set_state(device, Group::Target, 0, surface);
+        }
+        Ok(to.write_u32(device)?)
+    }))
 }
 
 const DEVICE: Interface = Interface {
@@ -286,6 +355,8 @@ const DEVICE: Interface = Interface {
             export("BeginScene", 4, scene as extern "stdcall" fn(_) -> _),
             export("EndScene", 4, scene as extern "stdcall" fn(_) -> _),
             export("SetCurrentViewport", 8, set_current_viewport as extern "stdcall" fn(_, _) -> _),
+            export("DrawPrimitive", 24, draw_primitive as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+            export("DrawIndexedPrimitive", 32, draw_indexed as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
             export("GetRenderState", 12, get_render_state as extern "stdcall" fn(_, _, _) -> _),
             export("SetRenderState", 12, set_render_state as extern "stdcall" fn(_, _, _) -> _),
             export("GetLightState", 12, get_light_state as extern "stdcall" fn(_, _, _) -> _),
@@ -317,9 +388,39 @@ extern "stdcall" fn delete_viewport(_device: u32, viewport: u32) -> u32 {
     }
 }
 
-/// Nothing is drawn, so the viewport where it would be is only checked.
-extern "stdcall" fn set_current_viewport(_device: u32, viewport: u32) -> u32 {
-    if objects().contains_key(&viewport) { 0 } else { Failure::INVALID_PARAMETERS.0 }
+/// The device draws only in the part of the surface that the viewport says.
+extern "stdcall" fn set_current_viewport(device: u32, viewport: u32) -> u32 {
+    if !objects().contains_key(&viewport) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    set_state(device, Group::Viewport, 0, viewport)
+}
+
+/// Draws triangles, lines or points from corners that come one after the other.
+extern "stdcall" fn draw_primitive(
+    device: u32,
+    kind: u32,
+    format: u32,
+    corners: Address,
+    count: u32,
+    _flags: u32,
+) -> u32 {
+    code(d3d_draw::draw(device, kind, Corners { format, from: corners, count, size: None }, None))
+}
+
+/// The same, with the corners in the order of a list of numbers of 16 bits.
+extern "stdcall" fn draw_indexed(
+    device: u32,
+    kind: u32,
+    format: u32,
+    corners: Address,
+    count: u32,
+    order: Address,
+    order_count: u32,
+    _flags: u32,
+) -> u32 {
+    let corners = Corners { format, from: corners, count, size: None };
+    code(d3d_draw::draw(device, kind, corners, Some(Order { from: order, count: order_count, first: 0 })))
 }
 
 /// The same as `EnumDevices` says, in the size that the game gives.
@@ -379,6 +480,10 @@ const VIEWPORT: Interface = Interface {
             export("QueryInterface", 12, viewport_query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
+            export("SetViewport", 8, set_viewport as extern "stdcall" fn(_, _) -> _),
+            export("SetViewport2", 8, set_viewport as extern "stdcall" fn(_, _) -> _),
+            export("Clear", 16, clear as extern "stdcall" fn(_, _, _, _) -> _),
+            export("Clear2", 28, clear2 as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
             export("SetBackground", 8, set_background as extern "stdcall" fn(_, _) -> _),
             export("GetBackground", 12, get_background as extern "stdcall" fn(_, _, _) -> _),
         ]
@@ -388,6 +493,38 @@ const VIEWPORT: Interface = Interface {
 /// `IUnknown` and `IDirect3DViewport`, `2` and `3`, by their first number: each one adds to the one before.
 extern "stdcall" fn viewport_query_interface(viewport: u32, id: Address, to: Address) -> u32 {
     query_interface(viewport, id, to, &[0, 0x4417_C146, 0x9328_1500, 0xB0AB_3B61])
+}
+
+/// The part of the surface: its corner and its size, which both versions of `D3DVIEWPORT` have after their size. The
+/// rest is for corners that Direct3D would place.
+extern "stdcall" fn set_viewport(viewport: u32, from: Address) -> u32 {
+    if !objects().contains_key(&viewport) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    code(from.read_numbers::<5>().map_err(Failure::from).map(|numbers| {
+        for (kind, number) in (0..).zip(&numbers[1..]) {
+            set_state(viewport, Group::Area, kind, *number);
+        }
+    }))
+}
+
+/// Fills parts of the viewport with the nearest color that has no material: black, and with the farthest depth.
+extern "stdcall" fn clear(viewport: u32, count: u32, areas: Address, what: u32) -> u32 {
+    clear2(viewport, count, areas, what, 0, 1.0, 0)
+}
+
+/// The same, with the color and the depth that the game wants.
+extern "stdcall" fn clear2(
+    viewport: u32,
+    count: u32,
+    areas: Address,
+    what: u32,
+    color: u32,
+    depth: f32,
+    _stencil: u32,
+) -> u32 {
+    let device = device_of_viewport(viewport).ok_or(Failure::INVALID_PARAMETERS);
+    code(device.and_then(|device| d3d_draw::clear((device, viewport), Some((areas, count)), what, color, depth)))
 }
 
 /// The colors of a surface that light reaches. Nothing is lit here.
@@ -414,14 +551,14 @@ extern "stdcall" fn material_query_interface(material: u32, id: Address, to: Add
     query_interface(material, id, to, &[0, 0x4417_C144, 0x9328_1503, 0xCA9C_46F4])
 }
 
-/// The states of each device that the game chose, by their group and kind. Nothing is drawn with them yet.
+/// The states of each device that the game chose, by their group and kind.
 fn states() -> MutexGuard<'static, BTreeMap<(u32, Group, u32), u32>> {
     static STATES: Mutex<BTreeMap<(u32, Group, u32), u32>> = Mutex::new(BTreeMap::new());
     STATES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Group {
+pub enum Group {
     Light,
     Render,
     /// Of the stage of textures with this number.
@@ -430,6 +567,18 @@ enum Group {
     Texture,
     /// The material of the background of a viewport.
     Background,
+    /// The surface of a device.
+    Target,
+    /// The viewport of a device.
+    Viewport,
+    /// The corner and the size of a viewport, or of a device of Direct3D 8, which is its own viewport.
+    Area,
+    /// Of Direct3D 8: the format of the corners.
+    Corners,
+    /// The buffer with the corners, and the size of each one.
+    Stream,
+    /// The buffer with the numbers of the corners, and the corner that is the number zero.
+    Order,
 }
 
 impl Group {
@@ -457,26 +606,66 @@ impl Group {
             (Self::Stage(stage), 11) => stage,
             (Self::Stage(_), 12..=14) => WRAP,
             (Self::Stage(_), 16..=18 | 21) => POINT,
-            // Render states are zero until the game chooses them: nothing is drawn with them.
+            // Depth is used if the surface has it, textures are deep, colors change along the triangle, and only
+            // the triangles that turn as a clock are drawn.
+            (Self::Render, 4 | 7 | 14) => 1,
+            (Self::Render, 9 | 19) => 2,
+            (Self::Render, 20) => 1,
+            (Self::Render, 22) => 3,
+            (Self::Render, 23) => 4,
+            (Self::Render, 25) => 8,
+            // Where fog ends.
+            (Self::Render, 37) => 1.0_f32.to_bits(),
             _ => 0,
         }
     }
 }
 
-fn set_state(device: u32, group: Group, kind: u32, value: u32) -> u32 {
+pub fn set_state(device: u32, group: Group, kind: u32, value: u32) -> u32 {
     if !objects().contains_key(&device) {
         return Failure::INVALID_PARAMETERS.0;
     }
-    states().insert((device, group, kind), value);
+    let old = states().insert((device, group, kind), value);
+    if old != Some(value) {
+        d3d_draw::forget_style();
+    }
     0
+}
+
+/// What the game chose, or what was there before.
+pub fn state_of(device: u32, group: Group, kind: u32) -> u32 {
+    states().get(&(device, group, kind)).copied().unwrap_or_else(|| group.default(kind))
+}
+
+/// The viewports with their devices.
+fn device_of_viewport(viewport: u32) -> Option<u32> {
+    let states = states();
+    let mut current = states.iter().filter(|&(&(_, group, _), _)| group == Group::Viewport);
+    current.find(|&(_, &current)| current == viewport).map(|(&(device, _, _), _)| device)
+}
+
+/// The surface of a texture.
+pub fn surface_of(texture: u32) -> Option<u32> {
+    textures().get(&texture)?.first().copied()
+}
+
+pub fn surfaces_of(texture: u32) -> Vec<u32> {
+    textures().get(&texture).cloned().unwrap_or_default()
+}
+
+/// Everything that was chosen for a device, which it no longer has.
+pub fn take_states(device: u32) -> Vec<(Group, u32, u32)> {
+    d3d_draw::forget_style();
+    let mut states = states();
+    let chosen = states.extract_if(.., |&(owner, _, _), _| owner == device);
+    chosen.map(|((_, group, kind), value)| (group, kind, value)).collect()
 }
 
 fn get_state(device: u32, group: Group, kind: u32, to: Address) -> u32 {
     if !objects().contains_key(&device) {
         return Failure::INVALID_PARAMETERS.0;
     }
-    let value = states().get(&(device, group, kind)).copied().unwrap_or_else(|| group.default(kind));
-    code(to.write_u32(value).map_err(Failure::from))
+    code(to.write_u32(state_of(device, group, kind)).map_err(Failure::from))
 }
 
 /// The last user of the device lets its states, matrices and textures go.
@@ -486,8 +675,13 @@ extern "stdcall" fn device_release(device: u32) -> u32 {
         .filter(|&(&(owner, group, _), _)| owner == device && group == Group::Texture)
         .map(|(_, &texture)| texture)
         .collect();
+    let surface = state_of(device, Group::Target, 0);
     let left = release(device);
     if left == 0 {
+        d3d_draw::forget_style();
+        if surface != 0 {
+            ddraw::surface_release(surface);
+        }
         transforms().retain(|&(owner, _), _| owner != device);
         for texture in textures.into_iter().filter(|&texture| texture != 0) {
             texture_release(texture);
@@ -496,8 +690,8 @@ extern "stdcall" fn device_release(device: u32) -> u32 {
     left
 }
 
-/// Nothing is drawn, so a scene only begins and ends.
-extern "stdcall" fn scene(device: u32) -> u32 {
+/// Drawing is done at once, so a scene only begins and ends.
+pub extern "stdcall" fn scene(device: u32) -> u32 {
     if objects().contains_key(&device) { 0 } else { Failure::INVALID_PARAMETERS.0 }
 }
 
@@ -505,20 +699,26 @@ extern "stdcall" fn set_render_state(device: u32, kind: u32, value: u32) -> u32 
     set_state(device, Group::Render, kind, value)
 }
 
-extern "stdcall" fn get_render_state(device: u32, kind: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_render_state(device: u32, kind: u32, to: Address) -> u32 {
     get_state(device, Group::Render, kind, to)
 }
 
 extern "stdcall" fn set_stage_state(device: u32, stage: u32, kind: u32, value: u32) -> u32 {
+    // How the texture goes on after its sides, for both at once.
+    const BEYOND: u32 = 12;
+    if kind == BEYOND {
+        set_state(device, Group::Stage(stage), 13, value);
+        set_state(device, Group::Stage(stage), 14, value);
+    }
     set_state(device, Group::Stage(stage), kind, value)
 }
 
-extern "stdcall" fn get_stage_state(device: u32, stage: u32, kind: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_stage_state(device: u32, stage: u32, kind: u32, to: Address) -> u32 {
     get_state(device, Group::Stage(stage), kind, to)
 }
 
 /// The device keeps the texture of a stage, or none, and lets the one before go.
-extern "stdcall" fn set_texture(device: u32, stage: u32, texture: u32) -> u32 {
+pub extern "stdcall" fn set_texture(device: u32, stage: u32, texture: u32) -> u32 {
     if !objects().contains_key(&device) || (texture != 0 && !textures().contains_key(&texture)) {
         return Failure::INVALID_PARAMETERS.0;
     }
@@ -526,6 +726,7 @@ extern "stdcall" fn set_texture(device: u32, stage: u32, texture: u32) -> u32 {
         add_ref(texture);
     }
     let old = states().insert((device, Group::Texture, stage), texture);
+    d3d_draw::forget_style();
     if let Some(old) = old.filter(|&old| old != 0) {
         texture_release(old);
     }
@@ -533,7 +734,7 @@ extern "stdcall" fn set_texture(device: u32, stage: u32, texture: u32) -> u32 {
 }
 
 /// The texture of a stage, which then has one more user, or zero.
-extern "stdcall" fn get_texture(device: u32, stage: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_texture(device: u32, stage: u32, to: Address) -> u32 {
     if !objects().contains_key(&device) {
         return Failure::INVALID_PARAMETERS.0;
     }
@@ -624,16 +825,14 @@ extern "stdcall" fn get_background(viewport: u32, to: Address, is_set: Address) 
 }
 
 /// The formats that a surface of DirectDraw can have, as `DDPIXELFORMAT`: 16 bits with 5 for red, 6 for green and 5
-/// for blue.
+/// for blue, with 5 for each one and one for opaque or not, or with 4 for each one and 4 for how opaque it is.
 extern "stdcall" fn enumerate_texture_formats(_device: u32, callback: u32, context: u32) -> u32 {
     const RGB: u32 = 0x40;
-    let format = [32, RGB, 0, 16, 0xF800, 0x07E0, 0x001F, 0];
-    let Ok(place) = state::get().heaps().take(32) else { return Failure::OUT_OF_MEMORY.0 };
-    let result = Address(place).write_numbers(&format).map_err(Failure::from).map(|()| {
-        call_game(callback, [place, context]);
-    });
-    state::get().heaps().give_back(place);
-    code(result)
+    const ALPHA_PIXELS: u32 = 1;
+    let plain = [32, RGB, 0, 16, 0xF800, 0x07E0, 0x001F, 0];
+    let see_through = [32, RGB | ALPHA_PIXELS, 0, 16, 0x0F00, 0x00F0, 0x000F, 0xF000];
+    let opaque_or_not = [32, RGB | ALPHA_PIXELS, 0, 16, 0x7C00, 0x03E0, 0x001F, 0x8000];
+    tell_formats(&[plain, opaque_or_not, see_through], callback, context)
 }
 
 /// A light, which lights nothing here.

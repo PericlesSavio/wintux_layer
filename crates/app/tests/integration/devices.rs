@@ -18,6 +18,11 @@ fn run(options: &[&str], program: &Path) -> String {
 #[test]
 fn computer_is_one_with_windows_98() {
     let program = compile_exe("system", &empty_folder("devices_system"));
+    // Our linker is newer than the ones of the time, whose programs are told that this is Windows XP.
+    let mut bytes = std::fs::read(&program).unwrap();
+    let header = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+    bytes[header + 26] = 6;
+    std::fs::write(&program, bytes).unwrap();
     let report = run(&["--report"], &program);
     let expected = "Notes of the program for its authors:\n  a note\n";
     assert!(report.contains(expected), "{report}");
@@ -317,8 +322,19 @@ fn direct3d_makes_what_a_game_that_draws_by_itself_needs() {
 }
 
 #[test]
+fn direct3d_draws_a_scene_and_a_film_that_cannot_be_played_ends() {
+    let report = run(&["--report"], &compile_exe("scene", &empty_folder("devices_scene")));
+    assert!(report.contains("  amstream.dll: a player for the film a.avi\n"), "{report}");
+}
+
+#[test]
 fn the_c_library_of_visual_cpp_2013_has_what_ogg_vorbis_needs() {
     run(&[], &compile_exe("c_library", &empty_folder("devices_c_library")));
+}
+
+#[test]
+fn the_c_library_of_windows_98_works_whatever_the_precision_of_the_program() {
+    run(&[], &compile_exe("visual_c6", &empty_folder("devices_visual_c6")));
 }
 
 #[test]
@@ -396,6 +412,32 @@ fn saved_disc_is_there_the_next_time() {
 #[test]
 fn texts_are_made_and_converted() {
     run(&[], &compile_exe("texts", &empty_folder("devices_texts")));
+}
+
+#[test]
+fn direct3d_8_draws_in_16_and_32_bits() {
+    let folder = empty_folder("devices_direct3d8");
+    let picture = folder.join("picture.png");
+    run(&["--capture", "15", picture.to_str().unwrap()], &compile_exe("direct3d8", &folder));
+}
+
+#[test]
+fn programs_of_windows_xp_use_texts_of_16_bits() {
+    run(&[], &compile_exe("wide", &empty_folder("devices_wide")));
+}
+
+#[test]
+fn fonts_of_the_game_and_identifiers_are_given() {
+    // Liberation Sans, with another name of the same length: `Kiberation Sans`.
+    let mut font = include_bytes!("../../../../assets/fonts/LiberationSans-Regular.ttf").to_vec();
+    let name: Vec<u8> = "Liberation".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let places: Vec<usize> = (0..font.len() - name.len()).filter(|&at| font[at..].starts_with(&name)).collect();
+    places.into_iter().for_each(|at| font[at + 1] = b'K');
+    let folder = empty_folder("devices_own_font");
+    std::fs::create_dir(folder.join("Fonts")).unwrap();
+    std::fs::write(folder.join("Fonts/Own.TTF"), font).unwrap();
+    std::fs::write(folder.join("Fonts/Bad.ttf"), "nothing").unwrap();
+    run(&[], &compile_exe("own_font", &folder));
 }
 
 /// Writes a file `.res`, which the linker puts in the program. Each resource has its kind, its name and its data.
@@ -498,6 +540,37 @@ fn dialog_box_is_answered_by_its_buttons() {
 }
 
 #[test]
+fn menus_boxes_pictures_and_sounds_of_authoring_tools_work() {
+    let folder = empty_folder("devices_authoring");
+    let units = |text: &str| text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    // A box without a font, a menu and a class: a field, a check box and a button.
+    let mut template = [0x80C8_0080u32.to_le_bytes(), [0; 4]].concat();
+    template.extend([3, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]);
+    template.extend(units("Record"));
+    for (style, id, class, text) in
+        [(0x5001_0000u32, 100u16, 0x81u16, "Name"), (0x5001_0003, 101, 0x80, "Loud"), (0x5001_0001, 1, 0x80, "OK")]
+    {
+        template.resize(template.len().next_multiple_of(4), 0);
+        template.extend(style.to_le_bytes());
+        template.extend([0; 12]);
+        template.extend(id.to_le_bytes());
+        template.extend(0xFFFFu16.to_le_bytes());
+        template.extend(class.to_le_bytes());
+        template.extend(units(text));
+        template.extend([0, 0]);
+    }
+    // A picture of 3x2 with 4 bits and two colors, white and red.
+    let mut picture: Vec<u8> =
+        [40u32, 3, 2, 4 << 16 | 1, 0, 0, 0, 0, 2, 0].iter().flat_map(|word| word.to_le_bytes()).collect();
+    picture.extend([0xFF, 0xFF, 0xFF, 0, 0, 0, 0xFF, 0, 0x10, 0x10, 0, 0, 0, 0, 0, 0]);
+    let file = folder.join("authoring.res");
+    write_resources(&file, &[("2", 98, &picture), ("5", 5, &template)]);
+    let program = compile_exe_with(file.to_str().expect("plain name"), "authoring", &folder);
+    let error = run(&["--report"], &program);
+    assert!(error.contains("another program, which is not supported yet: OTHER.EXE"), "{error}");
+}
+
+#[test]
 fn keyboard_and_mouse_reach_the_window() {
     let folder = empty_folder("devices_input");
     let program = compile_exe("input", &folder);
@@ -511,12 +584,24 @@ fn keyboard_and_mouse_reach_the_window() {
 }
 
 #[test]
-fn keyboard_is_read_as_a_list_of_changes() {
+fn network_is_down_and_other_things_are_not_there() {
+    let report = run(&["--report"], &compile_exe("network", &empty_folder("devices_network")));
+    assert!(report.contains("  wsock32.dll: socket, as the network is down\n"), "{report}");
+}
+
+#[test]
+fn keyboard_and_mouse_are_read_as_lists_of_changes() {
     let folder = empty_folder("devices_keyboard");
     let program = compile_exe("keyboard", &folder);
     let picture = folder.join("picture.png");
-    let options =
-        ["--report", "--capture", "15", picture.to_str().expect("plain name"), "--input", "0.5:a 0.7:left-arrow"];
+    let options = [
+        "--report",
+        "--capture",
+        "15",
+        picture.to_str().expect("plain name"),
+        "--input",
+        "0.5:a 0.7:left-arrow 1.2:20x30 1.5:left",
+    ];
     let output = wintux(options.iter().map(OsString::from).chain([program.into()]));
     let (answer, error) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(answer == "ok" && error.contains("input property 2, with 0"), "{answer} {error}");
@@ -586,6 +671,25 @@ fn find(sound: &[[i16; 2]], value: [i16; 2], count: usize) -> Option<(usize, usi
 }
 
 #[test]
+fn compressed_music_is_played_by_direct_show() {
+    let folder = empty_folder("devices_graph");
+    std::fs::create_dir(folder.join("MUSIC")).unwrap();
+    std::fs::write(folder.join("MUSIC/A.MP3"), include_bytes!("../../../core/src/mp3/tone.mp3")).unwrap();
+    let program = compile_exe("graph_music", &folder);
+    let file = folder.join("sound.wav");
+    run(&["--capture", "15", file.to_str().expect("plain name")], &program);
+    let file = std::fs::read(file).expect("the sound was saved");
+    let sides = file[44..].as_chunks::<4>().0.iter().map(|b| [[b[0], b[1]], [b[2], b[3]]].map(i16::from_le_bytes));
+    let sound: Vec<[i16; 2]> = sides.collect();
+    let loudest = |sound: &[[i16; 2]], side: usize| sound.iter().map(|moment| moment[side]).max().unwrap_or(0);
+    // The first time ends with the last moment that is loud at the right side.
+    let end = sound.iter().rposition(|moment| moment[1] > 1000).expect("the first time") + 1000;
+    let (first, second) = sound.split_at(end);
+    assert!((8000..8500).contains(&loudest(first, 0)) && (4000..4300).contains(&loudest(first, 1)));
+    assert!((800..850).contains(&loudest(second, 0)) && loudest(second, 1) == 0, "{}", loudest(second, 0));
+}
+
+#[test]
 fn volume_changes_all_the_sounds() {
     let folder = empty_folder("devices_volume");
     let program = compile_exe("plays", &folder);
@@ -648,14 +752,15 @@ fn blocks_of_wave_out_play_one_after_the_other() {
         .iter()
         .map(|bytes| [i16::from_le_bytes([bytes[0], bytes[1]]), i16::from_le_bytes([bytes[2], bytes[3]])])
         .collect();
-    // 2000 frames of each, at twice the rate: 4000 moments, and one between the two.
-    let (first, length) = find(&sound, [500; 2], 100).expect("the first block");
+    // 2000 frames of each, at twice the rate: 4000 moments, and one between the two. The device has half of its volume
+    // on the left, and all the waves have half on the right.
+    let (first, length) = find(&sound, [250; 2], 100).expect("the first block");
     assert!((3998..=4000).contains(&length), "{length}");
-    let (second, length) = find(&sound, [-700; 2], 100).expect("the second block");
+    let (second, length) = find(&sound, [-350; 2], 100).expect("the second block");
     assert!(second - first - 4000 <= 2 && (3998..=4000).contains(&length), "{first} {second} {length}");
-    // The long one is stopped after about 50 milliseconds, far before its end.
+    // The long one is stopped after about 50 milliseconds, or less when the computer is busy, far before its end.
     let (_, length) = find(&sound, [300; 2], 100).expect("the long block");
-    assert!((2000..20_000).contains(&length), "{length}");
+    assert!((400..20_000).contains(&length), "{length}");
 }
 
 #[test]

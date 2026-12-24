@@ -35,7 +35,7 @@ pub fn check(program: &Path) -> Result<Report, String> {
     let mut pending = imports;
     while let Some(import) = pending.pop() {
         let dll = dll_name(&import.dll);
-        let Some(file) = files.get(&dll).filter(|_| !api::has(&dll)) else {
+        let Some(file) = files.get(&dll).filter(|_| !api::has(&dll) || api::prefers_file(&dll)) else {
             report.windows.entry(dll).or_default().extend(import.functions);
             continue;
         };

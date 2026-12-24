@@ -93,7 +93,7 @@ extern "C" fn start() -> ! {
             &mut device => *mut Object, 0 => u32)
                 == 0,
         );
-        check("formats", call!(device, 8, texture_format as *const () as u32 => u32, 0 => u32) == 0 && FORMATS == 1);
+        check("formats", call!(device, 8, texture_format as *const () as u32 => u32, 0 => u32) == 0 && FORMATS == 3);
         check("16 bits", FORMAT[3] == 16);
 
         // The device keeps the viewport until it lets it go.
@@ -210,10 +210,7 @@ extern "C" fn start() -> ! {
         check("texture let go", call!(texture_of, 2) == 0);
         let mut other: Object = null();
         let wanted = texture([32, 0x41, 0, 16, 0x7C00, 0x03E0, 0x001F, 0x8000]);
-        check(
-            "no 1555",
-            call!(draw, 6, &wanted => *const Description, &mut other => *mut Object, 0 => u32) == INVALID_PIXEL_FORMAT,
-        );
+        check("1555", call!(draw, 6, &wanted => *const Description, &mut other => *mut Object, 0 => u32) == 0);
         let wanted = texture([32, 0x41, 0, 16, 0x0F00, 0x00F0, 0x000F, 0x8000]);
         check(
             "one bit opaque",

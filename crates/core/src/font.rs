@@ -1,8 +1,8 @@
 //! The letters: Spleen 8x16, for the menu of the program and for the fonts of Windows with letters of one width, and
-//! Liberation Sans, which has the sizes of Arial, for its TrueType fonts.
+//! Liberation Sans, which has the sizes of Arial, for its TrueType fonts. A game may also bring fonts of its own.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::text;
 use crate::truetype::{Bitmap, Face, draw};
@@ -32,12 +32,14 @@ pub enum Family {
     Spleen,
     /// Liberation Sans.
     Sans,
+    /// A font that the game brought, by its place in the list of them.
+    File(usize),
 }
 
 /// A font that a game asked for. Its height is the one of its whole letters, with the space above them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Font {
-    /// The width of a letter of Spleen, or the average width asked for a letter of Liberation Sans, or zero.
+    /// The width of a letter of Spleen, or the average width asked for a letter of the others, or zero.
     pub width: u32,
     pub height: u32,
     pub is_bold: bool,
@@ -60,10 +62,78 @@ pub struct Letter {
 /// The fonts of Windows whose letters all have one width, or that are not TrueType, which Spleen draws.
 const ONE_WIDTH: [&str; 6] = ["", "System", "Fixedsys", "Terminal", "Courier", "Courier New"];
 
-fn face(is_bold: bool) -> &'static Face<'static> {
+/// The other fonts that Windows 98 always has, which Liberation Sans draws.
+const OTHERS: [&str; 7] =
+    ["Arial", "Comic Sans MS", "MS Sans Serif", "MS Serif", "Tahoma", "Times New Roman", "Verdana"];
+
+/// A font that the game brought. It stays in memory after the game takes it away, for what is still using it.
+struct FontFile {
+    data: &'static [u8],
+    face: Face<'static>,
+    names: Vec<String>,
+    /// How many times the game added it, less the times that it took it away.
+    users: u32,
+}
+
+static FILES: Mutex<Vec<FontFile>> = Mutex::new(Vec::new());
+
+fn files() -> MutexGuard<'static, Vec<FontFile>> {
+    FILES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Adds a TrueType font, given as its file, to the ones that `Font::named` finds. Returns its place in the list, or
+/// nothing when it cannot be read.
+pub fn add_file(data: Vec<u8>) -> Option<usize> {
+    let mut files = files();
+    if let Some(place) = files.iter().position(|file| file.data == data) {
+        files[place].users += 1;
+        return Some(place);
+    }
+    Face::read(&data).ok()?;
+    let data: &'static [u8] = data.leak();
+    let face = Face::read(data).ok()?;
+    files.push(FontFile { data, face, names: face.names(), users: 1 });
+    Some(files.len() - 1)
+}
+
+/// Takes away a font that `add_file` added.
+pub fn remove_file(place: usize) {
+    if let Some(file) = files().get_mut(place) {
+        file.users = file.users.saturating_sub(1);
+    }
+}
+
+/// The font of the game with this name, and as bold as this if there are two.
+fn find_file(name: &str, is_bold: bool) -> Option<usize> {
+    let files = files();
+    let has_name =
+        |file: &FontFile| file.users > 0 && file.names.iter().any(|candidate| text::same_name(candidate, name));
+    let found = files.iter().enumerate().filter(|(_, file)| has_name(file));
+    found.min_by_key(|(_, file)| file.face.is_bold != is_bold).map(|(place, _)| place)
+}
+
+/// The names of the fonts that there are: all of them, or only the one with this name.
+#[must_use]
+pub fn installed(name: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = ONE_WIDTH.iter().skip(1).chain(&OTHERS).map(ToString::to_string).collect();
+    names.extend(files().iter().filter(|file| file.users > 0).filter_map(|file| file.names.first().cloned()));
+    match name {
+        Some(name) if find_file(name, false).is_some() => vec![name.to_owned()],
+        Some(name) => names.into_iter().filter(|candidate| text::same_name(candidate, name)).collect(),
+        None => names,
+    }
+}
+
+fn sans(is_bold: bool) -> &'static Face<'static> {
     static FACES: OnceLock<[Face<'static>; 2]> = OnceLock::new();
     let faces = FACES.get_or_init(|| [SANS, SANS_BOLD].map(|data| Face::read(data).expect("the font in the program")));
     &faces[usize::from(is_bold)]
+}
+
+/// The TrueType font of a family.
+fn face(family: Family, is_bold: bool) -> Face<'static> {
+    let brought = if let Family::File(place) = family { files().get(place).map(|file| file.face) } else { None };
+    brought.unwrap_or_else(|| *sans(is_bold))
 }
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "sizes of letters are small and positive")]
@@ -93,28 +163,35 @@ impl Font {
         Self { width, height, is_bold: weight >= BOLD, family: Family::Spleen }
     }
 
-    /// From a `LOGFONT` with the name of its face: TrueType fonts are drawn with Liberation Sans. A negative height is
-    /// the size of the letters without the space above them, as with TrueType.
+    /// From a `LOGFONT` with the name of its face: TrueType fonts that the game did not bring are drawn with Liberation
+    /// Sans. A negative height is the size of the letters without the space above them, as with TrueType.
     #[must_use]
     pub fn named(name: &str, height: i32, width: i32, weight: i32) -> Self {
         const BOLD: i32 = 600;
-        if ONE_WIDTH.iter().any(|one| text::same_name(one, name)) {
+        let is_bold = weight >= BOLD;
+        let file = find_file(name, is_bold);
+        if file.is_none() && ONE_WIDTH.iter().any(|one| text::same_name(one, name)) {
             return Self::asked(height, width, weight);
         }
-        let is_bold = weight >= BOLD;
-        let face = face(is_bold);
+        let family = file.map_or(Family::Sans, Family::File);
+        let face = face(family, is_bold);
         let whole = u32::from(face.ascent) + u32::from(face.descent);
         let height = match height {
             0 => LETTER_HEIGHT,
             1.. => height.unsigned_abs(),
             _ => dots_of(float(height.unsigned_abs()) * float(whole) / f32::from(face.units_per_em)),
         };
-        Self { width: width.unsigned_abs().min(64), height: height.clamp(4, 128), is_bold, family: Family::Sans }
+        Self { width: width.unsigned_abs().min(64), height: height.clamp(4, 128), is_bold, family }
+    }
+
+    #[must_use]
+    pub fn is_truetype(&self) -> bool {
+        self.family != Family::Spleen
     }
 
     /// The dots of a unit of the font, across and down.
     fn scale(&self) -> (f32, f32) {
-        let face = face(self.is_bold);
+        let face = face(self.family, self.is_bold);
         let down = float(self.height) / (f32::from(face.ascent) + f32::from(face.descent));
         let across = match self.width {
             0 => down,
@@ -123,27 +200,35 @@ impl Font {
         (across, down)
     }
 
-    /// A letter of Windows-1252, drawn. Letters of Liberation Sans are drawn once, and kept.
+    /// A letter of Windows-1252, drawn. Letters of TrueType fonts are drawn once, and kept.
     #[must_use]
     pub fn letter(&self, letter: u8) -> Arc<Letter> {
-        type Kept = BTreeMap<(u32, u32, bool, u8), Arc<Letter>>;
+        type Kept = BTreeMap<(Family, u32, u32, bool, u8), Arc<Letter>>;
         const MOST_KEPT: usize = 4096;
         static KEPT: Mutex<Kept> = Mutex::new(BTreeMap::new());
         if self.family == Family::Spleen {
             let dots = self.dots(letter).map(|(x, y)| (x.cast_signed(), y.cast_signed())).collect();
             return Arc::new(Letter { advance: self.advance(), dots });
         }
-        let key = (self.width, self.height, self.is_bold, letter);
+        let key = (self.family, self.width, self.height, self.is_bold, letter);
         if let Some(found) = KEPT.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
             return Arc::clone(found);
         }
-        let face = face(self.is_bold);
+        let face = face(self.family, self.is_bold);
         let glyph = text::decode(&[letter]).chars().next().map_or(0, |character| face.glyph(character));
         let scale = self.scale();
         let (ascent, _) = self.ascent_and_descent();
         let bitmap: Bitmap = draw(&face.contours(glyph), scale, float(ascent));
-        let advance = dots_of(f32::from(face.advance(glyph)) * scale.0);
-        let made = Arc::new(Letter { advance, dots: bitmap.set_dots().collect() });
+        let mut advance = dots_of(f32::from(face.advance(glyph)) * scale.0);
+        let mut dots: Vec<_> = bitmap.set_dots().collect();
+        if self.is_bold && !face.is_bold {
+            // Windows makes the bold letters of a font without them one dot wider.
+            dots.extend(bitmap.set_dots().map(|(x, y)| (x + 1, y)));
+            dots.sort_unstable();
+            dots.dedup();
+            advance += 1;
+        }
+        let made = Arc::new(Letter { advance, dots });
         let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
         if kept.len() >= MOST_KEPT {
             kept.clear();
@@ -157,7 +242,7 @@ impl Font {
     pub fn width_of(&self, text: &[u8]) -> u32 {
         match self.family {
             Family::Spleen => self.advance().saturating_mul(u32::try_from(text.len()).unwrap_or(u32::MAX)),
-            Family::Sans => text.iter().map(|&letter| self.letter(letter).advance).sum(),
+            Family::Sans | Family::File(_) => text.iter().map(|&letter| self.letter(letter).advance).sum(),
         }
     }
 
@@ -166,8 +251,8 @@ impl Font {
     pub fn leading(&self) -> u32 {
         match self.family {
             Family::Spleen => 0,
-            Family::Sans => {
-                let face = face(self.is_bold);
+            Family::Sans | Family::File(_) => {
+                let face = face(self.family, self.is_bold);
                 let whole = f32::from(face.ascent) + f32::from(face.descent);
                 self.height.saturating_sub(dots_of(float(self.height) * f32::from(face.units_per_em) / whole))
             }
@@ -179,8 +264,8 @@ impl Font {
     pub fn widths(&self) -> (u32, u32) {
         match self.family {
             Family::Spleen => (self.advance(), self.advance()),
-            Family::Sans => {
-                let face = face(self.is_bold);
+            Family::Sans | Family::File(_) => {
+                let face = face(self.family, self.is_bold);
                 let average = dots_of(f32::from(face.average_width) * self.scale().0);
                 (average, (b' '..=b'~').map(|letter| self.letter(letter).advance).max().unwrap_or(average))
             }
@@ -198,8 +283,8 @@ impl Font {
     pub fn ascent_and_descent(&self) -> (u32, u32) {
         let ascent = match self.family {
             Family::Spleen => (self.height * ASCENT).div_ceil(LETTER_HEIGHT),
-            Family::Sans => {
-                let face = face(self.is_bold);
+            Family::Sans | Family::File(_) => {
+                let face = face(self.family, self.is_bold);
                 let whole = f32::from(face.ascent) + f32::from(face.descent);
                 dots_of(float(self.height) * f32::from(face.ascent) / whole).min(self.height)
             }
@@ -276,6 +361,36 @@ mod tests {
         let top = |letter: &Letter| letter.dots.iter().map(|&(_, y)| y).min();
         assert!(top(&arial.letter(0xE9)) < top(&arial.letter(b'e')));
         assert_eq!(Font::named("Arial", 20, 10, 400).widths().0, 10);
+    }
+
+    #[test]
+    fn fonts_that_the_game_brings_are_found_by_their_name() {
+        // Liberation Sans itself, with other names of the same length.
+        let mut data = SANS.to_vec();
+        for place in 0..data.len() - 20 {
+            if data[place..].starts_with(b"\0L\0i\0b\0e\0r\0a\0t\0i\0o\0n") {
+                data[place + 1] = b'K';
+            }
+        }
+        let name = "kiberation sans";
+        assert!(installed(Some(name)).is_empty());
+        assert_eq!(add_file(b"not a font".to_vec()), None);
+        let place = add_file(data.clone()).expect("a font");
+        assert_eq!(add_file(data), Some(place));
+        remove_file(place);
+        assert_eq!(installed(Some(name)), [name]);
+        assert!(installed(None).iter().any(|name| name == "Kiberation Sans"));
+        let (font, arial) = (Font::named(name, -13, 0, 400), Font::named("Arial", -13, 0, 400));
+        assert_eq!((font.family, font.height), (Family::File(place), arial.height));
+        assert_eq!(font.letter(b'g'), arial.letter(b'g'));
+        // It has no bold letters, so these are made from the others.
+        let bold = Font::named(name, -13, 0, 700);
+        assert_eq!(bold.letter(b'l').advance, font.letter(b'l').advance + 1);
+        assert_eq!(bold.letter(b'l').dots.len(), 2 * font.letter(b'l').dots.len());
+        remove_file(place);
+        assert_eq!(Font::named(name, -13, 0, 400).family, Family::Sans);
+        assert_eq!(font.letter(b'g'), arial.letter(b'g'));
+        assert_eq!(installed(Some("ARIAL")), ["Arial"]);
     }
 
     #[test]

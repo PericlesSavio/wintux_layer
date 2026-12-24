@@ -227,6 +227,13 @@ fn capture() -> Result<PathBuf, String> {
     if let Some((cursor, position)) = drawn {
         cursor.draw(&mut picture, position);
     }
+    let view = {
+        let windows = state.windows();
+        state.display().view(&windows)
+    };
+    if let Some(view) = view {
+        picture = picture.part(view.x, view.y, view.width, view.height);
+    }
     let folder = pictures_folder().ok_or("no folder for pictures")?.join("wintux");
     let file = folder.join(report::dated_name(&state.program.file, "png").ok_or("no date")?);
     std::fs::create_dir_all(&folder)

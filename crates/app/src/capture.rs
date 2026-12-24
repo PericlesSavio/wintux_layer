@@ -50,6 +50,10 @@ pub fn save(capture: &Capture) -> Result<(), String> {
         if let (Some(picture), Some((cursor, position))) = (picture.as_mut(), drawn) {
             cursor.draw(picture, position);
         }
+        let view = state::get().try_windows().and_then(|windows| state::get().try_display()?.view(&windows));
+        if let (Some(whole), Some(view)) = (&picture, view) {
+            picture = Some(whole.part(view.x, view.y, view.width, view.height));
+        }
         png::encode(&picture.ok_or("nothing was on the screen")?)
     };
     std::fs::write(&capture.file, data).map_err(|error| format!("{}: {error}", capture.file.display()))

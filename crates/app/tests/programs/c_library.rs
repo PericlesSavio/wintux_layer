@@ -198,7 +198,6 @@ extern "C" fn start() -> ! {
         check("fseek before the start", fseek(file, -1, 0) != 0);
         check("fclose", fclose(file) == 0 && fclose(file) != 0);
         check("no such file", fopen(b"nothing.bin\0".as_ptr(), b"rb\0".as_ptr()) == 0);
-        check("no writing", fopen(b"c_library.exe\0".as_ptr(), b"r+b\0".as_ptr()) == 0);
         check("no file", ftell(1234) == -1 && fread(start.as_mut_ptr(), 1, 1, 1234) == 0);
 
         // 2.5, -2.5 and 1.5.

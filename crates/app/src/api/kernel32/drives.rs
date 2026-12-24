@@ -15,8 +15,14 @@ pub fn exports() -> Vec<Export> {
         export("GetDriveTypeA", 4, get_drive_type as extern "stdcall" fn(_) -> _),
         export("GetLogicalDriveStringsA", 8, get_logical_drive_strings as extern "stdcall" fn(_, _) -> _),
         export("GetLogicalDrives", 0, get_logical_drives as extern "stdcall" fn() -> _),
+        export("SetVolumeLabelA", 8, set_volume_label as extern "stdcall" fn(_, _) -> _),
         export("GetVolumeInformationA", 32, get_volume_information as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
     ]
+}
+
+/// The drives are folders and images, whose names are not for the game to change.
+extern "stdcall" fn set_volume_label(_root: Address, _label: Address) -> i32 {
+    success(Err(Error::ACCESS_DENIED))
 }
 
 /// The drives that exist, in alphabetical order.
@@ -56,7 +62,7 @@ extern "stdcall" fn get_logical_drive_strings(size: u32, to: Address) -> u32 {
     value_or(0, to.write(&list).map(|()| needed - 1).map_err(Error::from))
 }
 
-extern "stdcall" fn get_drive_type(root: Address) -> u32 {
+pub extern "stdcall" fn get_drive_type(root: Address) -> u32 {
     const NO_ROOT: u32 = 1;
     const FIXED: u32 = 3;
     const CD_ROM: u32 = 5;

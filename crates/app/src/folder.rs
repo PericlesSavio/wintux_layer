@@ -55,6 +55,23 @@ impl GameFolder {
         Self { root, disc: Mutex::new(disc.map(Arc::new)) }
     }
 
+    /// Where a folder of the game is, or the main one.
+    pub fn place_of(&self, folder: &WindowsPath) -> PathBuf {
+        match self.locate(folder) {
+            Ok(Place::Exists(Item::Linux(path))) => path,
+            _ => self.root.clone(),
+        }
+    }
+
+    /// The path that the game would write for a file, which may not exist yet. `None` when it is not in its folder.
+    pub fn windows_path(&self, file: &Path) -> Option<WindowsPath> {
+        let folder = file.parent()?.canonicalize().ok()?;
+        let inside = folder.strip_prefix(self.root.canonicalize().ok()?).ok()?;
+        let names = inside.iter().chain(file.file_name());
+        let parts = names.map(|name| name.to_str().map(str::to_owned)).collect::<Option<Vec<String>>>()?;
+        Some(WindowsPath { drive: Drive::Game, parts })
+    }
+
     pub fn disc(&self) -> Option<Arc<Disc>> {
         self.disc.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }

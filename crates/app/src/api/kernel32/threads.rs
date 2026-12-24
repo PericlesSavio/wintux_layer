@@ -17,6 +17,12 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("CreateEventA", 16, create_event as extern "stdcall" fn(_, _, _, _) -> _),
         export("CreateMutexA", 12, create_mutex as extern "stdcall" fn(_, _, _) -> _),
+        export("CreateSemaphoreA", 16, create_semaphore as extern "stdcall" fn(_, _, _, _) -> _),
+        export("CreateSemaphoreW", 16, create_semaphore as extern "stdcall" fn(_, _, _, _) -> _),
+        export("ReleaseSemaphore", 12, release_semaphore as extern "stdcall" fn(_, _, _) -> _),
+        // The names are not looked at.
+        export("CreateEventW", 16, create_event as extern "stdcall" fn(_, _, _, _) -> _),
+        export("CreateMutexW", 12, create_mutex as extern "stdcall" fn(_, _, _) -> _),
         export("CreateThread", 24, create_thread as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("DuplicateHandle", 28, duplicate_handle as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
         export("ExitThread", 4, exit_thread as extern "stdcall" fn(_) -> _),
@@ -26,10 +32,12 @@ pub fn exports() -> Vec<Export> {
         export("InterlockedDecrement", 4, interlocked_decrement as extern "stdcall" fn(_) -> _),
         export("InterlockedExchange", 8, interlocked_exchange as extern "stdcall" fn(_, _) -> _),
         export("InterlockedIncrement", 4, interlocked_increment as extern "stdcall" fn(_) -> _),
+        export("OpenMutexA", 12, open_mutex as extern "stdcall" fn(_, _, _) -> _),
         export("ReleaseMutex", 4, release_mutex as extern "stdcall" fn(_) -> _),
         export("ResetEvent", 4, reset_event as extern "stdcall" fn(_) -> _),
         export("PulseEvent", 4, pulse_event as extern "stdcall" fn(_) -> _),
         export("SetEvent", 4, set_event as extern "stdcall" fn(_) -> _),
+        export("GetThreadPriority", 4, get_thread_priority as extern "stdcall" fn(_) -> _),
         export("SetThreadPriority", 8, set_thread_priority as extern "stdcall" fn(_, _) -> _),
         export("SuspendThread", 4, suspend_thread as extern "stdcall" fn(_) -> _),
         export("ResumeThread", 4, resume_thread as extern "stdcall" fn(_) -> _),
@@ -45,9 +53,9 @@ pub fn exports() -> Vec<Export> {
 }
 
 const INFINITE: u32 = u32::MAX;
-const WAIT_OBJECT_0: u32 = 0;
-const WAIT_TIMEOUT: u32 = 258;
-const WAIT_FAILED: u32 = u32::MAX;
+pub const WAIT_OBJECT_0: u32 = 0;
+pub const WAIT_TIMEOUT: u32 = 258;
+pub const WAIT_FAILED: u32 = u32::MAX;
 const TLS_OUT_OF_INDEXES: u32 = u32::MAX;
 
 extern "stdcall" fn create_thread(
@@ -115,6 +123,30 @@ extern "stdcall" fn create_event(_security: Address, stays_set: i32, is_set: i32
     add_named(Object::Event(Arc::new(Signal::new(is_set != 0, stays_set != 0))))
 }
 
+extern "stdcall" fn create_semaphore(_security: Address, count: i32, limit: i32, _name: Address) -> u32 {
+    match (u32::try_from(count), u32::try_from(limit)) {
+        (Ok(count), Ok(limit)) if limit > 0 && count <= limit => {
+            add_named(Object::Semaphore(Arc::new(Signal::counted(count)), limit))
+        }
+        _ => value_or(0, Err(Error::INVALID_PARAMETER)),
+    }
+}
+
+/// Tells how many waits it ended before, if the program wants to know.
+extern "stdcall" fn release_semaphore(handle: u32, more: i32, before: Address) -> i32 {
+    let release = || {
+        let object = state::get().objects().get(handle);
+        let Some(Object::Semaphore(semaphore, limit)) = object else { return Err(Error::INVALID_HANDLE) };
+        let more = u32::try_from(more).ok().filter(|&more| more > 0).ok_or(Error::INVALID_PARAMETER)?;
+        let old = semaphore.release(more, limit).ok_or(Error::TOO_MANY_POSTS)?;
+        if before != Address(0) {
+            before.write_u32(old)?;
+        }
+        Ok(())
+    };
+    success(release())
+}
+
 /// A clean last error is how programs find out that they are the first ones with this name.
 fn add_named(object: Object) -> u32 {
     let created = add(object);
@@ -148,6 +180,11 @@ extern "stdcall" fn pulse_event(handle: u32) -> i32 {
 extern "stdcall" fn create_mutex(_security: Address, is_owned: i32, _name: Address) -> u32 {
     let owner = if is_owned == 0 { 0 } else { get_current_thread_id() };
     add_named(Object::Lock(Arc::new(Lock::new(owner))))
+}
+
+/// Games ask for the mutex of another copy of themselves, or of their installer, to know whether it is running.
+extern "stdcall" fn open_mutex(_access: u32, _is_inherited: i32, _name: Address) -> u32 {
+    value_or(0, Err(Error::FILE_NOT_FOUND))
 }
 
 extern "stdcall" fn release_mutex(handle: u32) -> i32 {
@@ -221,11 +258,22 @@ extern "stdcall" fn resume_thread(handle: u32) -> u32 {
 
 /// Linux decides how long each thread runs.
 extern "stdcall" fn set_thread_priority(handle: u32, _priority: i32) -> i32 {
-    let is_thread = handle == THIS_THREAD || matches!(state::get().objects().get(handle), Some(Object::Thread(_)));
-    success(if is_thread { Ok(()) } else { Err(Error::INVALID_HANDLE) })
+    success(find_thread(handle))
 }
 
-fn time_limit(milliseconds: u32) -> Option<Duration> {
+/// All the threads have the normal priority, which is zero.
+extern "stdcall" fn get_thread_priority(handle: u32) -> i32 {
+    /// `THREAD_PRIORITY_ERROR_RETURN`.
+    const FAILED: i32 = i32::MAX;
+    value_or(FAILED, find_thread(handle).map(|()| 0))
+}
+
+fn find_thread(handle: u32) -> Result<(), Error> {
+    let is_thread = handle == THIS_THREAD || matches!(state::get().objects().get(handle), Some(Object::Thread(_)));
+    if is_thread { Ok(()) } else { Err(Error::INVALID_HANDLE) }
+}
+
+pub fn time_limit(milliseconds: u32) -> Option<Duration> {
     (milliseconds != INFINITE).then(|| Duration::from_millis(milliseconds.into()))
 }
 
@@ -242,13 +290,13 @@ extern "stdcall" fn wait_for_multiple_objects(count: u32, handles: Address, all:
 }
 
 /// Keeps what a thread waits for alive meanwhile.
-enum Waited {
+pub enum Waited {
     Event(Arc<Signal>),
     Thread(Arc<thread::Thread>),
 }
 
 impl Waited {
-    fn signal(&self) -> &Signal {
+    pub fn signal(&self) -> &Signal {
         match self {
             Self::Event(event) => event,
             Self::Thread(thread) => &thread.ended,
@@ -256,7 +304,7 @@ impl Waited {
     }
 }
 
-fn read_signals(count: u32, handles: Address) -> Result<Vec<Waited>, Error> {
+pub fn read_signals(count: u32, handles: Address) -> Result<Vec<Waited>, Error> {
     const LIMIT: u32 = 64;
     if count == 0 || count > LIMIT {
         return Err(Error::INVALID_PARAMETER);
@@ -265,7 +313,7 @@ fn read_signals(count: u32, handles: Address) -> Result<Vec<Waited>, Error> {
         let handle = handles.after(index * 4)?.read_u32()?;
         let object = state::get().objects().get(handle);
         match object {
-            Some(Object::Event(event)) => Ok(Waited::Event(event)),
+            Some(Object::Event(event) | Object::Semaphore(event, _)) => Ok(Waited::Event(event)),
             Some(Object::Thread(thread)) => Ok(Waited::Thread(thread)),
             Some(Object::Lock(_)) => {
                 state::get().report.add_not_found("WaitForMultipleObjects with a mutex".to_owned());
@@ -282,7 +330,7 @@ extern "stdcall" fn wait_for_single_object(handle: u32, milliseconds: u32) -> u3
     let limit = time_limit(milliseconds);
     let object = state::get().objects().get(handle);
     let done = match object {
-        Some(Object::Event(event)) => thread::waiting(|| event.wait(limit)),
+        Some(Object::Event(event) | Object::Semaphore(event, _)) => thread::waiting(|| event.wait(limit)),
         Some(Object::Lock(lock)) => thread::waiting(|| lock.take(get_current_thread_id(), limit)),
         Some(Object::Thread(other)) => thread::waiting(|| other.ended.wait(limit)),
         _ => return value_or(WAIT_FAILED, Err(Error::INVALID_HANDLE)),

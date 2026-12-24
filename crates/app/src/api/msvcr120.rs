@@ -9,7 +9,7 @@ use crate::api::kernel32::{files, heaps, process};
 use crate::api::{Error, Export, export_c};
 use crate::call::call_game;
 use crate::guest::{Address, BadAddress};
-use crate::{linux, state, thread};
+use crate::{linux, thread};
 
 pub fn exports() -> Vec<Export> {
     vec![
@@ -60,15 +60,15 @@ fn allocate(size: u32, zeroed: bool) -> Address {
     Address(heap.and_then(|heap| heaps::allocate(heap, if zeroed { HEAP_ZERO_MEMORY } else { 0 }, size)).unwrap_or(0))
 }
 
-extern "C" fn malloc(size: u32) -> Address {
+pub(super) extern "C" fn malloc(size: u32) -> Address {
     allocate(size, false)
 }
 
-extern "C" fn calloc(count: u32, size: u32) -> Address {
+pub(super) extern "C" fn calloc(count: u32, size: u32) -> Address {
     count.checked_mul(size).map_or(NULL, |size| allocate(size, true))
 }
 
-extern "C" fn realloc(address: Address, size: u32) -> Address {
+pub(super) extern "C" fn realloc(address: Address, size: u32) -> Address {
     if address == NULL {
         return malloc(size);
     }
@@ -80,26 +80,26 @@ extern "C" fn realloc(address: Address, size: u32) -> Address {
     Address(heap.and_then(|heap| heaps::reallocate(heap, 0, address.0, size)).unwrap_or(0))
 }
 
-extern "C" fn free(address: Address) {
+pub(super) extern "C" fn free(address: Address) {
     // C has no way to tell that the address was wrong.
     let _ = heaps::process_heap().and_then(|heap| heaps::free(heap, address.0));
 }
 
 /// The two may overlap, which `memcpy` does not promise but is no harm.
-extern "C" fn memmove(to: Address, from: Address, size: u32) -> Address {
+pub(super) extern "C" fn memmove(to: Address, from: Address, size: u32) -> Address {
     let mut data = vec![0; size as usize];
     // C has no way to fail: a wrong address in a game of Windows would have crashed it.
     let _ = from.read(&mut data).and_then(|()| to.write(&data));
     to
 }
 
-extern "C" fn memset(to: Address, value: i32, size: u32) -> Address {
+pub(super) extern "C" fn memset(to: Address, value: i32, size: u32) -> Address {
     // Only the lowest byte counts.
     let _ = to.write(&vec![value.to_le_bytes()[0]; size as usize]);
     to
 }
 
-extern "C" fn memchr(place: Address, value: i32, size: u32) -> Address {
+pub(super) extern "C" fn memchr(place: Address, value: i32, size: u32) -> Address {
     let mut data = vec![0; size as usize];
     if place.read(&mut data).is_err() {
         return NULL;
@@ -109,7 +109,7 @@ extern "C" fn memchr(place: Address, value: i32, size: u32) -> Address {
 }
 
 /// Calls the functions of a table, as the start of the C library of a DLL does for its own.
-extern "C" fn initterm(start: Address, end: Address) {
+pub(super) extern "C" fn initterm(start: Address, end: Address) {
     // A function that fails ends the table.
     let _ = call_each(start, end, false);
 }
@@ -135,7 +135,7 @@ fn call_each(start: Address, end: Address, results_count: bool) -> Result<u32, B
 
 /// The functions that a DLL calls when it ends are in a table of its own, between two addresses that it keeps: one
 /// more is added at the end.
-extern "C" fn dll_on_exit(function: u32, start: Address, end: Address) -> u32 {
+pub(super) extern "C" fn dll_on_exit(function: u32, start: Address, end: Address) -> u32 {
     let added = (|| -> Result<(), BadAddress> {
         let (first, last) = (start.read_u32()?, end.read_u32()?);
         let size = last.checked_sub(first).ok_or(BadAddress)?;
@@ -209,48 +209,64 @@ extern "C" fn errno() -> Address {
 /// The names of the types of C++ that this library made, when a DLL ends: it makes none.
 extern "C" fn clean_type_names(_list: Address) {}
 
-extern "C" fn exit(code: u32) {
+pub(super) extern "C" fn exit(code: u32) {
     process::exit(code);
 }
 
-/// The open files, by the address of their `FILE`, which the game never looks into.
-static FILES: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
+/// A file that a program opened with `fopen`.
+#[derive(Clone, Copy)]
+struct Open {
+    handle: u32,
+    /// Lines end with two characters in the file, and with one in the program.
+    is_text: bool,
+}
 
-fn open_files() -> MutexGuard<'static, BTreeMap<u32, u32>> {
+/// The open files, by the address of their `FILE`, which the game never looks into.
+static FILES: Mutex<BTreeMap<u32, Open>> = Mutex::new(BTreeMap::new());
+
+fn open_files() -> MutexGuard<'static, BTreeMap<u32, Open>> {
     FILES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Only for reading: the games that use this library do not write files with it.
-extern "C" fn fopen(path: Address, mode: Address) -> Address {
+/// The ways to open are `r`, `w` and `a`, with `+` for the two directions and `b` for what is not text.
+pub(super) extern "C" fn fopen(path: Address, mode: Address) -> Address {
     const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const CREATE_ALWAYS: u32 = 2;
     const OPEN_EXISTING: u32 = 3;
+    const OPEN_ALWAYS: u32 = 4;
+    const FROM_END: u32 = 2;
     // The size of a `FILE` of this library.
     const FILE_SIZE: u32 = 32;
     let mode = mode.read_text(16).ok().flatten().unwrap_or_default();
-    if mode.iter().any(|byte| b"wa+".contains(byte)) {
-        let mode = String::from_utf8_lossy(&mode);
-        state::get().report.add_not_found(format!("msvcr120.dll: fopen, with the mode {mode}"));
-        return NULL;
-    }
-    let Ok(handle) = files::open(path, GENERIC_READ, OPEN_EXISTING) else { return NULL };
+    let has_both = mode.contains(&b'+');
+    let (access, disposition) = match mode.first() {
+        Some(b'r') => (GENERIC_READ | if has_both { GENERIC_WRITE } else { 0 }, OPEN_EXISTING),
+        Some(b'w') => (GENERIC_WRITE | if has_both { GENERIC_READ } else { 0 }, CREATE_ALWAYS),
+        Some(b'a') => (GENERIC_WRITE | if has_both { GENERIC_READ } else { 0 }, OPEN_ALWAYS),
+        _ => return NULL,
+    };
+    let Ok(handle) = files::open(path, access, disposition) else { return NULL };
     let file = allocate(FILE_SIZE, true);
-    if file == NULL {
+    let is_ready = file != NULL && (mode[0] != b'a' || files::move_position(handle, 0, NULL, FROM_END).is_ok());
+    if !is_ready {
         // It was just opened.
         let _ = files::close(handle);
+        free(file);
         return NULL;
     }
-    open_files().insert(file.0, handle);
+    open_files().insert(file.0, Open { handle, is_text: !mode.contains(&b'b') });
     file
 }
 
 fn handle(file: Address) -> Option<u32> {
-    open_files().get(&file.0).copied()
+    open_files().get(&file.0).map(|file| file.handle)
 }
 
 const END_OF_FILE: i32 = -1;
 
-extern "C" fn fclose(file: Address) -> i32 {
-    let Some(handle) = open_files().remove(&file.0) else { return END_OF_FILE };
+pub(super) extern "C" fn fclose(file: Address) -> i32 {
+    let Some(Open { handle, .. }) = open_files().remove(&file.0) else { return END_OF_FILE };
     // It is open while it is in the list.
     let _ = files::close(handle);
     free(file);
@@ -258,21 +274,85 @@ extern "C" fn fclose(file: Address) -> i32 {
 }
 
 /// Reads whole elements: one that is not whole is read, but not counted.
-extern "C" fn fread(to: Address, size: u32, count: u32, file: Address) -> u32 {
+pub(super) extern "C" fn fread(to: Address, size: u32, count: u32, file: Address) -> u32 {
     let (Some(handle), Some(total)) = (handle(file), size.checked_mul(count)) else { return 0 };
     if total == 0 {
         return 0;
     }
-    files::read_into(handle, to, total).0 / size
+    let read = files::read_into(handle, to, total).0;
+    let is_text = open_files().get(&file.0).is_some_and(|file| file.is_text);
+    if is_text { read_lines(handle, to, read) / size } else { read / size }
 }
 
-extern "C" fn fseek(file: Address, offset: i32, origin: u32) -> i32 {
+/// Takes one of the two characters at the end of each line out of what was just read. Returns the size that remains.
+fn read_lines(handle: u32, at: Address, size: u32) -> u32 {
+    const FROM_CURRENT: u32 = 1;
+    let mut data = vec![0; size as usize];
+    if at.read(&mut data).is_err() || !data.contains(&b'\r') {
+        return size;
+    }
+    if data.len() > 1 && data.ends_with(b"\r") {
+        // Its other half may come next: both are left for the next time.
+        data.pop();
+        // Going back to what was read does not fail.
+        let _ = files::move_position(handle, -1, NULL, FROM_CURRENT);
+    }
+    let mut lines = Vec::with_capacity(data.len());
+    for (position, &byte) in data.iter().enumerate() {
+        if byte != b'\r' || data.get(position + 1) != Some(&b'\n') {
+            lines.push(byte);
+        }
+    }
+    let _ = at.write(&lines);
+    u32::try_from(lines.len()).unwrap_or(0)
+}
+
+/// The next byte, or nothing at the end.
+pub(super) fn read_byte(file: Address) -> Option<u8> {
+    // The place is in the stack, where our functions may write too.
+    let mut byte = 0u8;
+    let place = Address(u32::try_from((&raw mut byte).expose_provenance()).ok()?);
+    let is_text = open_files().get(&file.0)?.is_text;
+    loop {
+        if files::read_into(handle(file)?, place, 1).0 == 0 {
+            return None;
+        }
+        let mut read = [0];
+        place.read(&mut read).ok()?;
+        if !is_text || read[0] != b'\r' {
+            return Some(read[0]);
+        }
+    }
+}
+
+pub(super) extern "C" fn fwrite(from: Address, size: u32, count: u32, file: Address) -> u32 {
+    let Some(total) = size.checked_mul(count).filter(|&total| total > 0) else { return 0 };
+    let mut data = vec![0; total as usize];
+    if from.read(&mut data).is_ok() && write_bytes(file, &data) { count } else { 0 }
+}
+
+/// Writes all or tells that it did not.
+pub(super) fn write_bytes(file: Address, data: &[u8]) -> bool {
+    let Some(Open { handle, is_text }) = open_files().get(&file.0).copied() else { return false };
+    let mut out = Vec::with_capacity(data.len());
+    for &byte in data {
+        if is_text && byte == b'\n' {
+            out.push(b'\r');
+        }
+        out.push(byte);
+    }
+    let Ok(size) = u32::try_from(out.len()) else { return false };
+    let Ok(place) = u32::try_from(out.as_ptr().expose_provenance()) else { return false };
+    files::write_from(handle, Address(place), size) == (size, Ok(()))
+}
+
+pub(super) extern "C" fn fseek(file: Address, offset: i32, origin: u32) -> i32 {
     let moved =
         handle(file).ok_or(Error::INVALID_HANDLE).and_then(|handle| files::move_position(handle, offset, NULL, origin));
     if moved.is_ok() { 0 } else { -1 }
 }
 
-extern "C" fn ftell(file: Address) -> i32 {
+pub(super) extern "C" fn ftell(file: Address) -> i32 {
     const FROM_CURRENT: u32 = 1;
     let place = handle(file)
         .ok_or(Error::INVALID_HANDLE)

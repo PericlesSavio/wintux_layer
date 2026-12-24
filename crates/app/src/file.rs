@@ -17,6 +17,8 @@ use wintux_core::iso::{self, Content};
 pub struct Image {
     file: Arc<Sectors>,
     pub contents: iso::Disc,
+    /// The sectors of its data track.
+    pub sectors: u64,
     /// Only a sheet tells where the music is.
     pub music: Vec<Music>,
 }
@@ -48,7 +50,7 @@ impl Image {
             data.truncate(done);
             Ok(data)
         })?;
-        Ok(Self { file: Arc::new(file), contents, music })
+        Ok(Self { sectors: file.count, file: Arc::new(file), contents, music })
     }
 }
 
@@ -57,14 +59,20 @@ impl Image {
 pub struct Sectors {
     file: File,
     layout: Layout,
+    count: u64,
 }
 
 impl Sectors {
+    fn new(file: File, layout: Layout, end: Option<u64>) -> Result<Self, iso::Error> {
+        let end = end.map_or_else(|| file.metadata().map(|data| data.len()), Ok).map_err(iso::Error::Unreadable)?;
+        Ok(Self { file, layout, count: end.saturating_sub(layout.start) / u64::from(layout.size) })
+    }
+
     fn of_file(path: &Path) -> Result<Self, iso::Error> {
         let file = File::open(path).map_err(iso::Error::Unreadable)?;
         let mut start = [0; 16];
         let count = file.read_at(&mut start, 0).map_err(iso::Error::Unreadable)?;
-        Ok(Self { layout: Layout::of(&start[..count]), file })
+        Self::new(file, Layout::of(&start[..count]), None)
     }
 
     /// The files are in the folder of the sheet. A track of music whose file cannot be opened is left out.
@@ -78,7 +86,7 @@ impl Sectors {
             let end = track.end.or_else(|| file.metadata().ok().map(|data| data.len()))?;
             Some(Music { number: track.number, file, start: track.start, end })
         });
-        Ok((Self { file, layout: sheet.layout }, music.collect()))
+        Ok((Self::new(file, sheet.layout, sheet.end)?, music.collect()))
     }
 
     /// Reads from a position of the data, at most up to the end of its sector.

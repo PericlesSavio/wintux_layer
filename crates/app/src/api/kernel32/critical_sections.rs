@@ -23,13 +23,12 @@ const SIZE: usize = 24;
 const LOCK_COUNT: usize = 4;
 const RECURSION: u32 = 8;
 const OWNER: u32 = 12;
-/// Where Windows keeps a semaphore, we keep the state of the lock.
-const LOCK: u32 = 16;
-
-const FREE: u32 = 0;
-const TAKEN: u32 = 1;
-/// Taken, and another thread may be sleeping.
-const WANTED: u32 = 2;
+/// Where Windows keeps a semaphore and the spin count, we keep two numbers: the turn of who has the section, or of the
+/// next one to have it, and the turn that the next thread to come takes. They are equal when it is free. So the threads
+/// have it in the order in which they came, as in Windows NT: one that leaves it and enters again at once, as the
+/// thread of Audiere does, goes behind the ones that wait.
+const TURN: u32 = 16;
+const NEXT_TURN: u32 = 20;
 
 /// Windows has no way to answer that the address is wrong: the program would fail there.
 fn must_work<T>(result: Result<T, BadAddress>) -> T {
@@ -61,12 +60,17 @@ fn try_enter(section: Address) -> Result<(), BadAddress> {
     if section.after(OWNER)?.with_shared(|owner| owner.load(Ordering::Relaxed))? == current {
         return recursion.write_u32(recursion.read_u32()?.wrapping_add(1));
     }
-    section.after(LOCK)?.with_shared(|lock| {
-        if lock.compare_exchange(FREE, TAKEN, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    let own = section.after(NEXT_TURN)?.with_shared(|next| next.fetch_add(1, Ordering::SeqCst))?;
+    section.after(TURN)?.with_shared(|turn| {
+        if turn.load(Ordering::SeqCst) != own {
             // A thread that waits here may be suspended by the one that has the section.
             thread::waiting(|| {
-                while lock.swap(WANTED, Ordering::Acquire) != FREE {
-                    linux::wait_while_equal(lock, WANTED);
+                loop {
+                    let now = turn.load(Ordering::SeqCst);
+                    if now == own {
+                        break;
+                    }
+                    linux::wait_while_equal(turn, now);
                 }
             });
         }
@@ -87,9 +91,11 @@ fn try_leave(section: Address) -> Result<(), BadAddress> {
         return Ok(());
     }
     section.after(OWNER)?.with_shared(|owner| owner.store(0, Ordering::Relaxed))?;
-    section.after(LOCK)?.with_shared(|lock| {
-        if lock.swap(FREE, Ordering::Release) == WANTED {
-            linux::wake_one(lock);
-        }
-    })
+    let now = section.after(TURN)?.with_shared(|turn| turn.fetch_add(1, Ordering::SeqCst))?.wrapping_add(1);
+    // Who comes after this look sees that its turn has come, and does not sleep.
+    if section.after(NEXT_TURN)?.with_shared(|next| next.load(Ordering::SeqCst))? != now {
+        // Only one of them has this turn, and Linux does not know which.
+        section.after(TURN)?.with_shared(linux::wake_all)?;
+    }
+    Ok(())
 }

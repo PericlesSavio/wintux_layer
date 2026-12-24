@@ -18,6 +18,7 @@ pub fn exports() -> Vec<Export> {
         export("DrawTextA", 20, draw_text as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("DrawTextExA", 24, draw_text_ex as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export_c("wsprintfA", wsprintf as extern "C" fn(_, _) -> _),
+        export("wvsprintfA", 12, wvsprintf as extern "stdcall" fn(_, _, _) -> _),
     ]
 }
 
@@ -98,6 +99,11 @@ extern "C" fn wsprintf(to: Address, model: Address) -> i32 {
     )
 }
 
+/// As `wsprintfA`, for a program that already knows where the values are.
+extern "stdcall" fn wvsprintf(to: Address, model: Address, values: Address) -> i32 {
+    write(to, model, values)
+}
+
 /// The values, one after the other in the stack of the program.
 struct Stack {
     next: Address,
@@ -118,7 +124,7 @@ impl Values for Stack {
 /// Returns the length of the text.
 extern "C" fn write(to: Address, model: Address, values: Address) -> i32 {
     let Ok(Some(model)) = model.read_text(MAX_TEXT) else { return 0 };
-    let mut text = format::fill(&model, &mut Stack { next: values }).unwrap_or_else(|field| {
+    let mut text = format::fill(&model, &mut Stack { next: values }, format::MAX_SIZE - 1).unwrap_or_else(|field| {
         state::get().report.add_not_found(format!("wsprintfA: the field \"{field}\""));
         Vec::new()
     });

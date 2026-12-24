@@ -27,11 +27,14 @@ pub enum Kind {
         is_default: bool,
     },
     Text,
-    /// Lists, fields to write in, check boxes and the like.
+    /// A field to write in.
+    Field,
+    /// Lists, check boxes and the like.
     Other,
 }
 
 const BUTTON: u16 = 0x80;
+const EDIT: u16 = 0x81;
 const STATIC: u16 = 0x82;
 /// `DS_SETFONT`: the name of a font comes after the title.
 const WITH_FONT: u32 = 0x40;
@@ -131,8 +134,10 @@ pub fn read(data: &[u8]) -> Result<Template, OutOfBounds> {
         };
         let kind = match reader.name()? {
             Name::Number(BUTTON) => button(style),
+            Name::Number(EDIT) => Kind::Field,
             Name::Number(STATIC) => text(style),
             Name::Text(class) if class.eq_ignore_ascii_case("button") => button(style),
+            Name::Text(class) if class.eq_ignore_ascii_case("edit") => Kind::Field,
             Name::Text(class) if class.eq_ignore_ascii_case("static") => text(style),
             _ => Kind::Other,
         };

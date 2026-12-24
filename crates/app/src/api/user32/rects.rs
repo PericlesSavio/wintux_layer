@@ -1,0 +1,75 @@
+//! Calculations with rectangles, which are left, top, right and bottom.
+
+use crate::api::error::{Error, success};
+use crate::api::{Export, export};
+use crate::guest::{Address, BadAddress};
+
+pub fn exports() -> Vec<Export> {
+    vec![
+        export("CopyRect", 8, copy_rect as extern "stdcall" fn(_, _) -> _),
+        export("InflateRect", 12, inflate_rect as extern "stdcall" fn(_, _, _) -> _),
+        export("IntersectRect", 12, intersect_rect as extern "stdcall" fn(_, _, _) -> _),
+        export("IsRectEmpty", 4, is_rect_empty as extern "stdcall" fn(_) -> _),
+        export("SetRectEmpty", 4, set_rect_empty as extern "stdcall" fn(_) -> _),
+        export("UnionRect", 12, union_rect as extern "stdcall" fn(_, _, _) -> _),
+    ]
+}
+
+type Rect = [i32; 4];
+
+fn read(from: Address) -> Result<Rect, BadAddress> {
+    from.read_numbers().map(|sides| sides.map(u32::cast_signed))
+}
+
+fn write(to: Address, rect: Rect) -> Result<(), Error> {
+    Ok(to.write_numbers(&rect.map(i32::cast_unsigned))?)
+}
+
+const fn is_empty([left, top, right, bottom]: Rect) -> bool {
+    left >= right || top >= bottom
+}
+
+extern "stdcall" fn is_rect_empty(rect: Address) -> i32 {
+    read(rect).is_ok_and(is_empty).into()
+}
+
+extern "stdcall" fn set_rect_empty(rect: Address) -> i32 {
+    success(write(rect, [0; 4]))
+}
+
+extern "stdcall" fn copy_rect(to: Address, from: Address) -> i32 {
+    success(read(from).map_err(Error::from).and_then(|rect| write(to, rect)))
+}
+
+/// Moves each side out by these distances, or in when they are negative.
+extern "stdcall" fn inflate_rect(place: Address, x: i32, y: i32) -> i32 {
+    success(read(place).map_err(Error::from).and_then(|[left, top, right, bottom]| {
+        let sides = [left.wrapping_sub(x), top.wrapping_sub(y), right.wrapping_add(x), bottom.wrapping_add(y)];
+        write(place, sides)
+    }))
+}
+
+/// Writes a rectangle made from two others, or an empty one. Returns whether it is not empty.
+fn combine(to: Address, first: Address, second: Address, action: impl FnOnce(Rect, Rect) -> Rect) -> i32 {
+    let both = || {
+        let rect = action(read(first)?, read(second)?);
+        let rect = if is_empty(rect) { [0; 4] } else { rect };
+        write(to, rect)?;
+        // Being empty is not a failure, so there is no reason to give.
+        if is_empty(rect) { Err(Error(0)) } else { Ok(()) }
+    };
+    success(both())
+}
+
+extern "stdcall" fn intersect_rect(to: Address, first: Address, second: Address) -> i32 {
+    combine(to, first, second, |a, b| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])])
+}
+
+/// The smallest rectangle around both, of which an empty one does not count.
+extern "stdcall" fn union_rect(to: Address, first: Address, second: Address) -> i32 {
+    combine(to, first, second, |a, b| match (is_empty(a), is_empty(b)) {
+        (true, _) => b,
+        (_, true) => a,
+        _ => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+    })
+}

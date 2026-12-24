@@ -9,6 +9,10 @@ use windows::*;
 #[link(name = "winmm", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
     fn waveOutClose(device: u32) -> u32;
+    fn waveInOpen(to: *mut u32, device: u32, format: *const [u32; 5], callback: u32, user: u32, flags: u32) -> u32;
+    fn waveInStart(device: u32) -> u32;
+    fn waveOutGetDevCapsA(device: u32, to: *mut [u32; 13], size: u32) -> u32;
+    fn waveOutGetID(device: u32, to: *mut u32) -> u32;
     fn waveOutGetVolume(device: u32, to: *mut u32) -> u32;
     fn waveOutSetVolume(device: u32, volume: u32) -> u32;
     fn mixerClose(mixer: u32) -> u32;
@@ -70,10 +74,19 @@ extern "C" fn start() -> ! {
         check("no functions", waveOutOpen(&mut device, WAVE_MAPPER, &mono, 1, 0, CALLBACK_FUNCTION) == 10);
         check("open", waveOutOpen(&mut device, WAVE_MAPPER, &mono, event, 0, CALLBACK_EVENT) == 0 && device != 0);
         check("told it opened", WaitForSingleObject(event, 0) == 0);
+        let mut caps = [0; 13];
+        check("abilities", waveOutGetDevCapsA(0, &mut caps, 52) == 0 && caps[10..] == [0xFFF, 2, 0x0C]);
+        check("no second device", waveOutGetDevCapsA(1, &mut caps, 52) == 2);
+        let mut id = 9;
+        check("the first device", waveOutGetID(device, &mut id) == 0 && id == 0 && waveOutGetID(1, &mut id) == 5);
+        check("no microphone", waveInOpen(&mut id, 0, &mono, 0, 0, 0) == 2 && waveInStart(0) == 5);
         let mut volume = 0;
         check("full volume", waveOutGetVolume(device, &mut volume) == 0 && volume == u32::MAX);
         check("half on the left", waveOutSetVolume(device, 0xFFFF_8000) == 0);
         check("remembered", waveOutGetVolume(device, &mut volume) == 0 && volume == 0xFFFF_8000);
+        check("of all the waves", waveOutGetVolume(0, &mut volume) == 0 && volume == u32::MAX);
+        check("half of all on the right", waveOutSetVolume(0, 0x8000_FFFF) == 0);
+        check("apart from the other", waveOutGetVolume(WAVE_MAPPER, &mut volume) == 0 && volume == 0x8000_FFFF);
         check("volume of nothing", waveOutGetVolume(0x1234, &mut volume) == 5 && waveOutSetVolume(0x1234, 0) == 5);
 
         let mut first = header(&mut *&raw mut FIRST);
@@ -95,6 +108,7 @@ extern "C" fn start() -> ! {
         check("unprepare", waveOutUnprepareHeader(device, &mut first, SIZE) == 0 && flags(&first) == DONE);
         check("unprepare", waveOutUnprepareHeader(device, &mut second, SIZE) == 0);
 
+        check("whole again", waveOutSetVolume(0, u32::MAX) == 0 && waveOutSetVolume(device, u32::MAX) == 0);
         let mut long = header(&mut *&raw mut LONG);
         waveOutPrepareHeader(device, &mut long, SIZE);
         check("long", waveOutWrite(device, &mut long, SIZE) == 0);

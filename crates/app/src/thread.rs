@@ -170,11 +170,17 @@ pub fn with_whole_precision<T>(calculate: impl FnOnce() -> T) -> T {
     #[repr(C, align(4))]
     struct Kept([u8; 108]);
     let mut kept = Kept([0; 108]);
-    // SAFETY: `fnsave` writes 108 bytes into `kept`, and leaves the FPU as `fninit` does.
-    unsafe { asm!("fnsave [{}]", in(reg) kept.0.as_mut_ptr(), options(nostack)) }
+    // SAFETY: `fnsave` writes 108 bytes into `kept`, and leaves the FPU as `fninit` does. The compiler is told that all
+    // its registers change, so that it keeps nothing in them.
+    unsafe {
+        asm!("fnsave [{}]", in(reg) kept.0.as_mut_ptr(), out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _, out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _, options(nostack))
+    }
     let result = calculate();
     // SAFETY: `kept` has the state that `fnsave` wrote; the calculation left nothing that we need in the FPU.
-    unsafe { asm!("frstor [{}]", in(reg) kept.0.as_ptr(), options(nostack)) }
+    // The result must not wait in a register of the FPU, which would be lost: the compiler is told that all change.
+    unsafe {
+        asm!("frstor [{}]", in(reg) kept.0.as_ptr(), out("st(0)") _, out("st(1)") _, out("st(2)") _, out("st(3)") _, out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _, options(nostack))
+    }
     result
 }
 

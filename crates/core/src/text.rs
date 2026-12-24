@@ -7,6 +7,19 @@ const HIGH_CONTROLS: [char; 32] = [
     '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
 ];
 
+/// What 0x80 to 0xFF mean in code page 437, the one of MS-DOS in the United States.
+/// Source: Unicode Consortium, `CP437.TXT`.
+const HIGH_OEM: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀\
+    αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{A0}";
+
+/// A character of MS-DOS in the code page of Windows. One that does not exist there is a question mark.
+#[must_use]
+pub fn from_oem(byte: u8) -> u8 {
+    let high = usize::from(byte).checked_sub(0x80).and_then(|index| HIGH_OEM.chars().nth(index));
+    let Some(high) = high else { return byte };
+    encode(high.encode_utf8(&mut [0; 4])).and_then(|bytes| bytes.first().copied()).unwrap_or(b'?')
+}
+
 pub fn decode(bytes: &[u8]) -> String {
     let character = |&byte: &u8| match byte {
         0x80..=0x9F => HIGH_CONTROLS[usize::from(byte - 0x80)],
@@ -83,9 +96,21 @@ pub fn short_language_name(number: u32) -> Option<&'static str> {
     LANGUAGES.iter().find(|(known, ..)| *known == number).map(|(.., short)| *short)
 }
 
+/// The numbers of the languages that exist here.
+pub fn languages() -> impl Iterator<Item = u32> {
+    LANGUAGES.iter().map(|(number, ..)| *number)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn characters_of_ms_dos_become_the_ones_of_windows() {
+        assert_eq!(HIGH_OEM.chars().count(), 128);
+        assert_eq!([b'a', 0x87, 0x82, 0xE1, 0xFF].map(from_oem), [b'a', 0xE7, 0xE9, 0xDF, 0xA0]);
+        assert_eq!(from_oem(0xC9), b'?');
+    }
 
     #[test]
     fn every_byte_survives_the_round_trip() {

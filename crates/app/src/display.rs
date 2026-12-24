@@ -4,10 +4,13 @@
 #![deny(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use wintux_core::pixels::{Format, Palette, Picture};
 
 use crate::guest::{Address, BadAddress};
+use crate::messages::Windows;
+use crate::scene::Scene;
 
 /// Each object is known by the address that the game has for it.
 #[derive(Default)]
@@ -20,6 +23,8 @@ pub struct Display {
     pub surfaces: BTreeMap<u32, Surface>,
     pub palettes: BTreeMap<u32, GamePalette>,
     pub clippers: BTreeMap<u32, Clipper>,
+    /// What is still to be painted on the surfaces.
+    pub scene: Scene,
     /// What was on the screen when the game threw its surface away.
     last: Option<Picture>,
 }
@@ -57,6 +62,10 @@ pub struct Surface {
     pub format: Format,
     /// Where the pixels are.
     pub pixels: Address,
+    /// Bytes from one row to the next one.
+    pub pitch: u32,
+    /// The pixels are in memory of the game, which it gives back by itself.
+    pub is_lent: bool,
     pub capabilities: u32,
     /// The color that is not copied.
     pub key: Option<u32>,
@@ -68,6 +77,16 @@ pub struct Surface {
     /// The surface with the depth of each point, which the game attached to this one.
     pub depth: Option<u32>,
     pub is_primary: bool,
+    /// A new number each time that the picture may have changed.
+    pub version: u64,
+}
+
+/// A number that no surface had before.
+pub fn new_version() -> u64 {
+    static LAST: Mutex<u64> = Mutex::new(0);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    *last += 1;
+    *last
 }
 
 /// Part of a surface.
@@ -80,11 +99,6 @@ pub struct Area {
 }
 
 impl Surface {
-    /// Bytes from one row to the next one.
-    pub fn pitch(&self) -> u32 {
-        (self.width * self.format.bytes()).next_multiple_of(8)
-    }
-
     pub fn whole(&self) -> Area {
         Area { x: 0, y: 0, width: self.width, height: self.height }
     }
@@ -101,10 +115,10 @@ impl Surface {
     }
 
     pub fn address(&self, x: u32, y: u32) -> Result<Address, BadAddress> {
-        self.pixels.after(y * self.pitch() + x * self.format.bytes())
+        self.pixels.after(y * self.pitch + x * self.format.bytes())
     }
 
-    fn read(&self, area: Area) -> Result<Vec<u8>, BadAddress> {
+    pub fn read(&self, area: Area) -> Result<Vec<u8>, BadAddress> {
         let row = (area.width * self.format.bytes()) as usize;
         let mut data = vec![0; row * area.height as usize];
         for (y, row) in (area.y..).zip(data.chunks_exact_mut(row)) {
@@ -149,6 +163,19 @@ impl Display {
         Some(Picture { width: surface.width, height: surface.height, colors })
     }
 
+    /// The part of the screen that the user sees, when it is not all: a game that only draws with GDI, in one window
+    /// smaller than the desktop, is seen without the empty desktop around it.
+    pub fn view(&self, windows: &Windows) -> Option<Area> {
+        // Smaller ones are messages, or windows that are still opening.
+        const SMALLEST: (u32, u32) = (160, 120);
+        if !self.draws.is_empty() {
+            return None;
+        }
+        let screen = self.surfaces.values().find(|surface| surface.is_primary)?;
+        let area = screen.area(windows.only_place()?)?;
+        (area.width >= SMALLEST.0 && area.height >= SMALLEST.1 && area != screen.whole()).then_some(area)
+    }
+
     /// Keeps the picture before its surface disappears.
     pub fn keep_picture(&mut self) {
         self.last = self.picture();
@@ -180,6 +207,8 @@ mod tests {
             height: 4,
             format: Format::Indexed,
             pixels: Address(pixels),
+            pitch: 8,
+            is_lent: false,
             capabilities: 0,
             key: None,
             palette: None,
@@ -188,6 +217,7 @@ mod tests {
             back,
             depth: None,
             is_primary: false,
+            version: 0,
         }
     }
 
@@ -207,7 +237,7 @@ mod tests {
     #[test]
     fn area_must_be_inside_the_surface() {
         let surface = surface(0, vec![]);
-        assert_eq!(surface.pitch(), 8);
+        assert_eq!(surface.pitch, 8);
         assert_eq!(surface.area([1, 2, 6, 4]), Some(Area { x: 1, y: 2, width: 5, height: 2 }));
         for corners in [[-1, 0, 2, 2], [0, 0, 7, 1], [0, 0, 1, 5], [2, 0, 2, 1], [3, 0, 1, 1]] {
             assert_eq!(surface.area(corners), None, "{corners:?}");

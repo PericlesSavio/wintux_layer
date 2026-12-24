@@ -280,9 +280,16 @@ impl<'a> Program<'a> {
         Ok(image)
     }
 
-    /// The parts that the program may write to. The rest is read-only.
+    /// The parts that the program may write to. The rest is read-only. The resources are always among them: Windows lets
+    /// a program that writes there go on, and some do by mistake, as The Reap.
     pub fn writable_pages(&self) -> impl Iterator<Item = Pages> {
-        let writable = self.sections.iter().filter(|section| section.writable && section.memory_size > 0);
+        let has_resources = |section: &Section| {
+            self.resources != 0 && self.resources.checked_sub(section.rva).is_some_and(|at| at < section.memory_size)
+        };
+        let writable = self
+            .sections
+            .iter()
+            .filter(move |section| (section.writable || has_resources(section)) && section.memory_size > 0);
         writable.map(|section| Pages { rva: section.rva, size: section.memory_size })
     }
 
@@ -594,6 +601,14 @@ mod tests {
         put32(&mut file, SECTION + 36, SECTION_IS_WRITABLE);
         let pages: Vec<_> = Program::read(&file).unwrap().writable_pages().collect();
         assert_eq!(pages, [Pages { rva: 0x1000, size: 0x1000 }]);
+    }
+
+    #[test]
+    fn section_of_the_resources_is_writable() {
+        let mut file = sample();
+        put32(&mut file, OPTIONAL + 112, 0x1000);
+        put32(&mut file, OPTIONAL + 116, 0x10);
+        assert_eq!(Program::read(&file).unwrap().writable_pages().count(), 1);
     }
 
     #[test]

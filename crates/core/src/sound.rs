@@ -268,6 +268,29 @@ impl Default for Volume {
     }
 }
 
+/// The volume of a device of `waveOut`: the left side in the low half and the right one in the high half.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaveVolume(pub u32);
+
+impl WaveVolume {
+    pub fn apply(self, sums: &mut [[f32; CHANNELS]]) {
+        let [left_low, left_high, right_low, right_high] = self.0.to_le_bytes();
+        let parts = [[left_low, left_high], [right_low, right_high]]
+            .map(|side| f32::from(u16::from_le_bytes(side)) / f32::from(u16::MAX));
+        for sums in sums {
+            for (sum, part) in sums.iter_mut().zip(parts) {
+                *sum *= part;
+            }
+        }
+    }
+}
+
+impl Default for WaveVolume {
+    fn default() -> Self {
+        Self(u32::MAX)
+    }
+}
+
 /// Turns what was added up into numbers of 16 bits, for the sound server or a file.
 #[must_use]
 pub fn to_bytes(sums: &[[f32; CHANNELS]]) -> Vec<u8> {
@@ -294,6 +317,15 @@ pub fn wav(data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_of_waves_is_apart_for_each_side() {
+        let mut sums = [[1000.0, -1000.0]; 2];
+        WaveVolume::default().apply(&mut sums);
+        assert_eq!(sums, [[1000.0, -1000.0]; 2]);
+        WaveVolume(0xFFFF_0000).apply(&mut sums);
+        assert_eq!(sums, [[0.0, -1000.0]; 2]);
+    }
 
     #[test]
     fn volume_has_limits_and_returns_after_silence() {

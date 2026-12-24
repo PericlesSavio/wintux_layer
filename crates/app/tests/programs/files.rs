@@ -9,9 +9,11 @@ use windows::*;
 
 #[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn CopyFileA(from: *const i8, to: *const i8, must_be_new: i32) -> i32;
     fn FlushFileBuffers(file: u32) -> i32;
     fn GetFullPathNameA(name: *const i8, size: u32, to: *mut u8, name_at: *mut *mut u8) -> u32;
     fn SetStdHandle(which: i32, handle: u32) -> i32;
+    fn GetFileTime(file: u32, created: *mut [u32; 2], accessed: *mut [u32; 2], modified: *mut [u32; 2]) -> i32;
     fn GetFileInformationByHandle(file: u32, information: *mut [u32; 13]) -> i32;
     fn SetEndOfFile(file: u32) -> i32;
 }
@@ -56,6 +58,7 @@ extern "C" fn start() -> ! {
         writing();
         folders();
         searching();
+        copying();
     }
     print(b"ok");
     finish(0)
@@ -71,6 +74,9 @@ unsafe fn reading() {
         check("information", GetFileInformationByHandle(file, &mut information) != 0);
         check("attributes, size and links", information[0] == 0x20 && information[8..11] == [0, 10, 1]);
         check("dates", information[1..7].iter().all(|&half| half != 0) && information[7] != 0);
+        let (mut created, mut modified) = ([0; 2], [0; 2]);
+        check("times", GetFileTime(file, &mut created, core::ptr::null_mut(), &mut modified) != 0);
+        check("same dates", created[..] == information[1..3] && modified[..] == information[5..7]);
         check("first bytes", read(file, &mut buffer[..4]) == b"0123");
         check("rest", read(file, &mut buffer) == b"456789");
         check("end of the file", read(file, &mut buffer).is_empty());
@@ -206,5 +212,23 @@ unsafe fn searching() {
         check("pattern", text(&data[NAME..]) == b"B.DAT" && FindNextFileA(search, data.as_mut_ptr()) == 0);
         check_error("nothing found", FindFirstFileA(c"*.xyz".as_ptr(), data.as_mut_ptr()) == INVALID, 2);
         check_error("no folder to search", FindFirstFileA(c"none\\*".as_ptr(), data.as_mut_ptr()) == INVALID, 3);
+    }
+}
+
+unsafe fn copying() {
+    let (from, to) = (c"Data/Map.dat".as_ptr(), c"Copy.dat".as_ptr());
+    // SAFETY: the paths end with a zero.
+    unsafe {
+        check("copy", CopyFileA(from, to, 1) != 0);
+        let file = open(c"Copy.dat", READ, OPEN_EXISTING);
+        check("the same inside", read(file, &mut [0; 20]) == b"0123456789");
+        CloseHandle(file);
+        check_error("already there", CopyFileA(from, to, 1) == 0, 80);
+        check("over it", CopyFileA(from, to, 0) != 0);
+        check_error("over itself", CopyFileA(from, c"data\\MAP.DAT".as_ptr(), 0) == 0, 32);
+        check_error("nothing to copy", CopyFileA(c"Nothing.dat".as_ptr(), to, 0) == 0, 2);
+        check_error("a folder", CopyFileA(c"Data".as_ptr(), to, 0) == 0, 5);
+        check_error("to no folder", CopyFileA(from, c"Nowhere/Map.dat".as_ptr(), 0) == 0, 3);
+        check("clean", DeleteFileA(to) != 0);
     }
 }

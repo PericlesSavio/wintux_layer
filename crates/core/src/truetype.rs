@@ -15,6 +15,9 @@ pub struct Face<'a> {
     pub descent: u16,
     /// The average width of a letter (`xAvgCharWidth`).
     pub average_width: i16,
+    /// Whether its letters are already bold.
+    pub is_bold: bool,
+    names: Option<usize>,
     glyph_count: u16,
     metric_count: u16,
     has_long_offsets: bool,
@@ -71,6 +74,8 @@ impl<'a> Face<'a> {
             ascent: u16_at(data, os2 + 74)?,
             descent: u16_at(data, os2 + 76)?,
             average_width: i16_at(data, os2 + 2)?,
+            is_bold: u16_at(data, head + 44)? & 1 != 0,
+            names: table(b"name"),
             glyph_count: u16_at(data, table(b"maxp")? + 4)?,
             metric_count: u16_at(data, horizontal + 34).filter(|&count| count > 0)?,
             has_long_offsets: i16_at(data, head + 50)? == 1,
@@ -79,6 +84,37 @@ impl<'a> Face<'a> {
             metrics: table(b"hmtx")?,
             characters,
         })
+    }
+
+    /// The names by which programs ask for it: the one of its family and its whole one, in each language,
+    /// with the ones for Windows first.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        const FAMILY: u16 = 1;
+        const WHOLE: u16 = 4;
+        const MACINTOSH: u16 = 1;
+        let read = |table: usize, index: usize| {
+            let number = |place| u16_at(self.data, place);
+            let record = table + 6 + 12 * index;
+            if !matches!(number(record + 6)?, FAMILY | WHOLE) {
+                return None;
+            }
+            let start = table + usize::from(number(table + 4)?) + usize::from(number(record + 10)?);
+            let bytes = self.data.get(start..start + usize::from(number(record + 8)?))?;
+            let is_macintosh = number(record)? == MACINTOSH;
+            let name = if is_macintosh {
+                bytes.iter().copied().map(char::from).collect()
+            } else {
+                let units: Vec<u16> = bytes.as_chunks().0.iter().map(|&unit| u16::from_be_bytes(unit)).collect();
+                String::from_utf16_lossy(&units)
+            };
+            Some((is_macintosh, name))
+        };
+        let Some(table) = self.names else { return Vec::new() };
+        let count = usize::from(u16_at(self.data, table + 2).unwrap_or(0));
+        let mut names: Vec<(bool, String)> = (0..count).filter_map(|index| read(table, index)).collect();
+        names.sort_by_key(|&(is_macintosh, _)| is_macintosh);
+        names.into_iter().map(|(_, name)| name).filter(|name| !name.is_empty()).collect()
     }
 
     /// The glyph of a character, or zero, the one of missing characters.

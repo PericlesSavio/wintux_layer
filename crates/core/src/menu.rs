@@ -126,6 +126,8 @@ pub struct Texts {
     pub choose_folder: &'static str,
     pub choose_folder_again: &'static str,
     pub only_iso: &'static str,
+    /// The game asked for a file, and the user chose one that it cannot see.
+    pub only_in_folder: &'static str,
     pub no_disc: &'static str,
     /// There is no program that shows that window.
     pub no_dialog: &'static str,
@@ -193,6 +195,7 @@ static ENGLISH: Texts = Texts {
     choose_folder: "Choose the folder of the CD",
     choose_folder_again: "Choose the folder of the CD (the game will start again)",
     only_iso: "This is not a CD image that can be read. For now, only .iso, .cue and .bin files are supported.",
+    only_in_folder: "The game only sees the files in its own folder. Choose a file from there.",
     no_disc: "this CD cannot be used",
     choose: "Choose a game",
     not_opened: "this file cannot be opened",
@@ -309,6 +312,7 @@ impl Texts {
             "choose_folder" => &mut self.choose_folder,
             "choose_folder_again" => &mut self.choose_folder_again,
             "only_iso" => &mut self.only_iso,
+            "only_in_folder" => &mut self.only_in_folder,
             "no_disc" => &mut self.no_disc,
             "choose" => &mut self.choose,
             "not_opened" => &mut self.not_opened,
@@ -839,6 +843,7 @@ mod tests {
             "choose_folder",
             "choose_folder_again",
             "only_iso",
+            "only_in_folder",
             "no_disc",
             "choose",
             "not_opened",

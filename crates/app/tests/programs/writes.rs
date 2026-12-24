@@ -28,6 +28,13 @@ unsafe extern "stdcall" {
 
 #[link(name = "gdi32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn BitBlt(to: u32, x: i32, y: i32, width: i32, height: i32, from: u32, x: i32, y: i32, operation: u32) -> i32;
+    fn CreateBitmap(width: i32, height: i32, planes: u32, bits: u32, points: *const u8) -> u32;
+    fn CreateCompatibleDC(like: u32) -> u32;
+    fn DeleteDC(context: u32) -> i32;
+    fn GetDeviceCaps(context: u32, what: u32) -> u32;
+    fn RestoreDC(context: u32, level: i32) -> i32;
+    fn SaveDC(context: u32) -> i32;
     fn CreateFontIndirectA(font: *const [u32; 15]) -> u32;
     fn SetTextCharacterExtra(context: u32, extra: i32) -> i32;
     fn CreateFontA(
@@ -198,6 +205,28 @@ extern "C" fn start() -> ! {
         check("white letters", SetTextColor(context, 0xFF_FFFF) == 0);
         check("transparent", SetBkMode(context, 1) == 2);
         check("text", TextOutA(context, 100, 100, b"Ag".as_ptr(), 2) == 1);
+        // As Valhalla Chronicles writes: a part of the screen goes to memory, is drawn there and comes back.
+        const COPY: u32 = 0xCC_0020;
+        let memory = CreateCompatibleDC(context);
+        check("inch", GetDeviceCaps(memory, 88) == 96 && GetDeviceCaps(memory, 90) == 96);
+        check("saved", SaveDC(memory) == 1 && SetTextColor(memory, 0xFF) == 0 && SaveDC(memory) == 2);
+        check("drawn nowhere", TextOutA(memory, 0, 0, b"x".as_ptr(), 1) == 1);
+        let bitmap = CreateBitmap(30, 16, 1, 8, null());
+        check("only in memory", SelectObject(context, bitmap) == 0);
+        let old = SelectObject(memory, bitmap);
+        check("bitmap", old != 0 && SelectObject(memory, old) == bitmap && SelectObject(memory, bitmap) == old);
+        check("to memory", BitBlt(memory, 0, 0, 30, 16, context, 100, 100, COPY) == 1);
+        check("white in memory", FillRect(memory, &[24, -9, 99, 99], GetStockObject(0)) == 1);
+        check("from memory", BitBlt(context, 200, 100, 30, 16, memory, 0, 0, COPY) == 1);
+        // Cut by the corner of the screen, and by the one of the bitmap.
+        check("cut copy", BitBlt(context, -10, 470, 60, 60, memory, 0, 0, COPY) == 1);
+        check("part of it", BitBlt(context, 340, 100, 100, 100, memory, -8, -4, COPY) == 1);
+        check("other operations", BitBlt(context, 0, 0, 9, 9, memory, 0, 0, 0x42) == 1);
+        check("restored", RestoreDC(memory, -1) == 1 && SetTextColor(memory, 0xFF) == 0xFF);
+        check("to the first", RestoreDC(memory, 1) == 1 && SetTextColor(memory, 0) == 0 && RestoreDC(memory, 1) == 0);
+        check("deleted", DeleteObject(bitmap) == 1 && DeleteDC(memory) == 1 && DeleteDC(memory) == 0);
+        check("no bitmap", CreateBitmap(0, 16, 1, 8, null()) == 0 && CreateBitmap(4, 4, 2, 8, null()) == 0);
+
         // As Revenant writes: moved by the viewport, and in the middle of the current position, which stays.
         check("viewport", SetViewportOrgEx(context, 10, 5, null_mut()) == 1);
         MoveToEx(context, 290, 395, null_mut());

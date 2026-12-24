@@ -17,6 +17,9 @@ unsafe extern "stdcall" {
     fn midiStreamProperty(stream: u32, data: *mut [u32; 2], flags: u32) -> u32;
     fn midiStreamRestart(stream: u32) -> u32;
     fn midiStreamStop(stream: u32) -> u32;
+    fn midiOutClose(device: u32) -> u32;
+    fn midiOutLongMsg(device: u32, header: *mut [u32; 16], size: u32) -> u32;
+    fn midiOutOpen(to: *mut u32, device: u32, callback: u32, number: u32, flags: u32) -> u32;
     fn midiOutPrepareHeader(stream: u32, header: *mut [u32; 16], size: u32) -> u32;
     fn midiOutUnprepareHeader(stream: u32, header: *mut [u32; 16], size: u32) -> u32;
     fn midiOutShortMsg(stream: u32, message: u32) -> u32;
@@ -121,6 +124,16 @@ extern "C" fn start() -> ! {
         check("unprepare", midiOutUnprepareHeader(stream, &mut late, 64) == 0 && late[4] == DONE);
         check("close", midiStreamClose(stream) == 0 && wait_for(&CLOSED, 1));
         check("closed", midiStreamClose(stream) == 5);
+
+        // Without a stream, for one note after the other.
+        let mut device = 0;
+        check("open the device", midiOutOpen(&mut device, u32::MAX, callback, 7, FUNCTION) == 0);
+        check("told of it", wait_for(&OPENED, 2));
+        check("no note", midiOutShortMsg(device, 0x4580) == 0);
+        check("unprepared message", midiOutLongMsg(device, &mut late, 64) == 64);
+        check("prepare a message", midiOutPrepareHeader(device, &mut late, 64) == 0);
+        check("a long message", midiOutLongMsg(device, &mut late, 64) == 0 && wait_for(&PLAYED, 3));
+        check("close the device", midiOutClose(device) == 0 && wait_for(&CLOSED, 2) && midiOutClose(device) == 5);
     }
     print(b"ok");
     finish(0)

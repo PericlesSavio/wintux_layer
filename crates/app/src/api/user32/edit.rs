@@ -25,6 +25,8 @@ const EM_LIMITTEXT: u32 = 0xC5;
 struct Box {
     edit: Edit,
     font: u32,
+    /// How many times the program hid the caret without showing it again.
+    hidden: u32,
 }
 
 static BOXES: Mutex<BTreeMap<u32, Box>> = Mutex::new(BTreeMap::new());
@@ -36,6 +38,7 @@ pub fn class(name: &ClassName) -> Option<Class> {
         name: "edit".to_owned(),
         procedure: procedure as *const () as u32,
         cursor: 0,
+        background: 0,
         window_bytes: 0,
         has_double_clicks: false,
     })
@@ -44,6 +47,16 @@ pub fn class(name: &ClassName) -> Option<Class> {
 fn with_box<T>(window: u32, action: impl FnOnce(&mut Box) -> T) -> T {
     let mut boxes = BOXES.lock().unwrap_or_else(PoisonError::into_inner);
     action(boxes.entry(window).or_default())
+}
+
+/// Hides the caret of a box, or shows it after as many times. In other windows there is none.
+pub fn change_caret(window: u32, is_hidden: bool) {
+    {
+        let mut boxes = BOXES.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(found) = boxes.get_mut(&window) else { return };
+        found.hidden = if is_hidden { found.hidden.saturating_add(1) } else { found.hidden.saturating_sub(1) };
+    }
+    needs_paint(window);
 }
 
 fn text_length(window: u32) -> usize {
@@ -143,12 +156,12 @@ fn paint(window: u32) {
         })
     };
     let Some(([x, y, width, height], parent, text, has_focus)) = found else { return };
-    let context = gdi32::window_context([x, y, x + width, y + height]);
+    let context = gdi32::window_context(0, [x, y, x + width, y + height]);
     let brush = send(parent, WM_CTLCOLOREDIT, context, window);
     if send(window, WM_ERASEBKGND, context, 0) == 0 && brush != 0 {
         let _ = gdi32::fill_rect(context, [0, 0, width, height], brush);
     }
-    let font = with_box(window, |found| found.font);
-    let _ = gdi32::draw_box(context, font, [width, height], &text, has_focus);
+    let (font, is_hidden) = with_box(window, |found| (found.font, found.hidden > 0));
+    let _ = gdi32::draw_box(context, font, [width, height], &text, has_focus && !is_hidden);
     gdi32::release_context(context);
 }

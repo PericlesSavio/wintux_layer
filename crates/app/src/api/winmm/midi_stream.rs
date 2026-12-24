@@ -1,6 +1,8 @@
 //! The MIDI streams: the game sends a song in parts, each a header over a list of events, and is told when each one
 //! was played. The instruments are the ones of the sequencer.
 
+use wintux_core::midi_stream::Told;
+
 use crate::guest::Address;
 use crate::sequencer::{FLAGS_AT, IN_QUEUE, Live, PART_DONE, STREAM};
 use crate::state;
@@ -58,6 +60,24 @@ pub extern "stdcall" fn midi_stream_open(
         timers::call_soon(function, [STREAM, OPENED, number, 0, 0]);
     }
     0
+}
+
+/// A device that receives its notes one by one, at the moment in which they sound, is a stream without parts.
+pub extern "stdcall" fn midi_out_open(to: Address, device: u32, function: u32, number: u32, flags: u32) -> u32 {
+    midi_stream_open(to, Address(device), 1, function, number, flags)
+}
+
+/// A message for the device itself, such as the one that puts it as it was in the beginning. None is understood, and
+/// each is given back at once.
+pub extern "stdcall" fn midi_out_long_msg(stream: u32, header: Address, _size: u32) -> u32 {
+    with_live(stream, |live| match Address(header.0 + FLAGS_AT).read_u32() {
+        Ok(flags) if flags & PREPARED == 0 => UNPREPARED,
+        Ok(_) => {
+            live.tell(&[Told::Done(header.0)]);
+            0
+        }
+        Err(_) => INVALID_PARAMETER,
+    })
 }
 
 /// The parts that are left are given back first.

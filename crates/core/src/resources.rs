@@ -7,6 +7,7 @@
 use std::ops::Range;
 
 /// The kinds in use.
+pub const BITMAP: u32 = 2;
 pub const MENU: u32 = 4;
 pub const STRING: u32 = 6;
 pub const ACCELERATOR: u32 = 9;
@@ -122,15 +123,23 @@ pub fn version_text(version: &[u8], name: &str) -> Option<String> {
     String::from_utf16(&value).ok().filter(|value| !value.is_empty())
 }
 
-/// An entry of a menu: a command, or a menu that opens from it.
+/// An entry of a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuItem {
-    /// The number of the command. None for one that opens another menu.
-    pub command: Option<u16>,
+    /// As written, with the `&` that marks the letter of its key. A line between entries has none.
+    pub text: String,
     /// Whether it is checked, grayed or disabled, as in the flags of Windows.
     pub state: u16,
-    /// Its place in the menu at the top, for the entries of that menu.
-    pub position: Option<usize>,
+    pub action: Action,
+}
+
+/// What an entry of a menu does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Sends the number of its command.
+    Command(u16),
+    /// Opens another menu.
+    Opens(Vec<MenuItem>),
 }
 
 /// The flags of an entry, in its description.
@@ -140,8 +149,8 @@ const CHECKED: u16 = 0x08;
 const OPENS_MENU: u16 = 0x10;
 const LAST: u16 = 0x80;
 
-/// The entries of the description of a menu (`MENUITEMTEMPLATE`), in order, those inside the others too. `None` when
-/// the description ends before its last entry, or is of the extended kind.
+/// The entries of the description of a menu (`MENUITEMTEMPLATE`), in order. `None` when the description ends before its
+/// last entry, or is of the extended kind.
 #[must_use]
 pub fn menu_items(data: &[u8]) -> Option<Vec<MenuItem>> {
     let mut units = data.as_chunks::<2>().0.iter().map(|&bytes| u16::from_le_bytes(bytes));
@@ -149,36 +158,41 @@ pub fn menu_items(data: &[u8]) -> Option<Vec<MenuItem>> {
     if (units.next()?, units.next()?) != (0, 0) {
         return None;
     }
+    entries(&mut units, 0)
+}
+
+/// The entries of one menu, with those of the menus that open from it.
+fn entries(units: &mut impl Iterator<Item = u16>, depth: u32) -> Option<Vec<MenuItem>> {
+    /// More than any program has: a damaged description stops here.
+    const DEEPEST: u32 = 16;
+    if depth > DEEPEST {
+        return None;
+    }
     let mut items = Vec::new();
-    // For each menu that is open below the one at the top, whether the entry that opened it was the last one of its own.
-    let mut opened: Vec<bool> = Vec::new();
-    let mut position = 0;
     loop {
         let flags = units.next()?;
         let command = if flags & OPENS_MENU == 0 { Some(units.next()?) } else { None };
-        // Its text, up to its end.
-        units.by_ref().position(|unit| unit == 0)?;
-        let is_at_top = opened.is_empty();
-        items.push(MenuItem {
-            command,
-            state: flags & (GRAYED | DISABLED | CHECKED),
-            position: is_at_top.then_some(position),
-        });
-        position += usize::from(is_at_top);
-        if flags & OPENS_MENU != 0 {
-            opened.push(flags & LAST != 0);
-            continue;
-        }
-        // The last entry ends its menu, and the one above when it was the last there too.
-        let mut ends = flags & LAST != 0;
-        while ends {
-            match opened.pop() {
-                None => return Some(items),
-                Some(was_last) => ends = was_last,
+        let mut text = Vec::new();
+        loop {
+            match units.next()? {
+                0 => break,
+                unit => text.push(unit),
             }
+        }
+        items.push(MenuItem {
+            text: String::from_utf16_lossy(&text),
+            state: flags & (GRAYED | DISABLED | CHECKED),
+            action: match command {
+                Some(command) => Action::Command(command),
+                None => Action::Opens(entries(units, depth + 1)?),
+            },
+        });
+        if flags & LAST != 0 {
+            return Some(items);
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,11 +219,11 @@ mod tests {
 
     #[test]
     fn menus_are_read_with_their_states_and_places() {
-        let items = menu_items(&menu()).expect("a whole menu");
-        let at = |command, state, position| MenuItem { command, state, position };
+        let at = |text: &str, state, action| MenuItem { text: text.to_owned(), state, action };
+        let file = vec![at("New", 0, Action::Command(101)), at("Sound", 8, Action::Command(102))];
         assert_eq!(
-            items,
-            [at(None, 0, Some(0)), at(Some(101), 0, None), at(Some(102), 8, None), at(Some(200), 1, Some(1))]
+            menu_items(&menu()),
+            Some(vec![at("&File", 0, Action::Opens(file)), at("Exit", 1, Action::Command(200))])
         );
         assert!(menu_items(&menu()[..menu().len() - 2]).is_none());
     }

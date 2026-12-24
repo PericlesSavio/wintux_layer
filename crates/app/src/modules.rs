@@ -267,7 +267,7 @@ impl Modules {
 
     /// Where the program must go to call a function of ours.
     fn address_of(&mut self, dll: &str, export: &api::Export) -> Result<u32, LoadError> {
-        if !state::get().report.is_wanted {
+        if export.is_data || !state::get().report.is_wanted {
             return Ok(export.address);
         }
         Ok(self.stubs.recorded(format!("{dll}: {}", export.name), export.address, export.argument_count())?)
@@ -301,7 +301,8 @@ impl Modules {
         }
         let name = file_name(written);
         let dll = name.to_lowercase();
-        if api::has(&dll) {
+        let has_ours = api::has(&dll);
+        if has_ours && !api::prefers_file(&dll) {
             return self.add_windows(dll);
         }
         let folder = written.strip_suffix(written.rsplit(['\\', '/', ':']).next().unwrap_or(written)).unwrap_or("");
@@ -316,7 +317,7 @@ impl Modules {
             let data = file.read().map_err(|error| LoadError::new(Error::ACCESS_DENIED, error))?;
             return self.load(&pe::Program::read(&data)?, path);
         }
-        Err(not_found())
+        if has_ours { self.add_windows(dll) } else { Err(not_found()) }
     }
 
     /// Adds one of our DLLs, which only needs an address to be known by.

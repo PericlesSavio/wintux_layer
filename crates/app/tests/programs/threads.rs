@@ -23,6 +23,7 @@ unsafe extern "stdcall" {
     fn InterlockedDecrement(number: *mut i32) -> i32;
     fn InterlockedExchange(number: *mut i32, value: i32) -> i32;
     fn InterlockedIncrement(number: *mut i32) -> i32;
+    fn GetThreadPriority(thread: u32) -> i32;
     fn SetThreadPriority(thread: u32, priority: i32) -> i32;
     fn TerminateThread(thread: u32, code: u32) -> i32;
     fn SuspendThread(thread: u32) -> u32;
@@ -35,6 +36,7 @@ const TIMEOUT: u32 = 258;
 const ROUNDS: u32 = 20_000;
 
 static mut SECTION: [u32; 6] = [0; 6];
+static mut INSISTED: u32 = 0;
 static mut COUNTER: u32 = 0;
 static mut SLOT: u32 = 0;
 static mut EVENT: u32 = 0;
@@ -94,6 +96,20 @@ extern "stdcall" fn count(argument: u32) -> u32 {
         check("its own slot", TlsGetValue(SLOT) == argument);
     }
     argument * 10
+}
+
+/// Leaves the section only to enter it again at once, as the thread of Audiere does.
+extern "stdcall" fn insist(_argument: u32) -> u32 {
+    // SAFETY: the critical section protects the counter.
+    unsafe {
+        for _ in 0..100 {
+            EnterCriticalSection(&raw mut SECTION);
+            write_volatile(&raw mut INSISTED, read_volatile(&raw const INSISTED) + 1);
+            Sleep(20);
+            LeaveCriticalSection(&raw mut SECTION);
+        }
+    }
+    0
 }
 
 /// A thread created by a thread created by a thread.
@@ -205,7 +221,16 @@ extern "C" fn start() -> ! {
         }
         check("no increment was lost", read_volatile(&raw const COUNTER) == 4 * ROUNDS);
         check("this thread", GetCurrentThread() == 0xFFFF_FFFE && SetThreadPriority(GetCurrentThread(), 1) != 0);
+        check_error("priority of no thread", GetThreadPriority(0x1234) == i32::MAX, 6);
         check_error("no thread", SetThreadPriority(0x1234, 1) == 0, 6);
+        let insistent = CreateThread(0, 0, insist, 0, 0, null_mut());
+        while read_volatile(&raw const INSISTED) == 0 {
+            Sleep(1);
+        }
+        EnterCriticalSection(&raw mut SECTION);
+        check("in order", read_volatile(&raw const INSISTED) < 50);
+        LeaveCriticalSection(&raw mut SECTION);
+        check("the insistent ends", WaitForSingleObject(insistent, INFINITE) == 0);
         DeleteCriticalSection(&raw mut SECTION);
 
         // With a flag that Windows does not look at, as the library of C of Revenant gives.

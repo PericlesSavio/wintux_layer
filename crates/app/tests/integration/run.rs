@@ -1,10 +1,11 @@
 //! Runs the programs compiled here.
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use crate::common::{
     compile_dll, compile_dll_as, compile_exe, compile_exe_at, compile_movable_exe_at, empty_folder, wintux,
+    wintux_command,
 };
 
 fn assert_ends(output: &Output, code: i32, text: &str) {
@@ -48,11 +49,8 @@ fn program_built_for_a_high_address_runs_there() {
 #[test]
 fn write_to_a_closed_output_does_not_kill_the_program() {
     let folder = empty_folder("run_closed_output");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_wintux"))
-        .arg(compile_exe("print_line", &folder))
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child =
+        wintux_command(&folder).arg(compile_exe("print_line", &folder)).stdout(Stdio::piped()).spawn().unwrap();
     drop(child.stdout.take());
     assert_eq!(child.wait().unwrap().code(), Some(7));
 }
@@ -93,12 +91,8 @@ fn dll_is_not_a_program() {
 fn program_receives_its_arguments_and_its_paths() {
     let folder = empty_folder("run_arguments");
     let program = compile_exe("arguments", &folder);
-    let output = Command::new(env!("CARGO_BIN_EXE_wintux"))
-        .current_dir("/")
-        .arg(program)
-        .args(["-w", "two words", "a\"b"])
-        .output()
-        .unwrap();
+    let output =
+        wintux_command(&folder).current_dir("/").arg(program).args(["-w", "two words", "a\"b"]).output().unwrap();
     let expected = "\"C:\\arguments.exe\" -w \"two words\" \"a\\\"b\"\nC:\\arguments.exe\nC:\\";
     assert_ends(&output, 0, expected);
 }

@@ -39,6 +39,10 @@ const DRAW: [u8; 16] = *b"\x80\x5a\x6c\x6c\x7a\x3e\xcf\x11\x9c\xbb\x00\x80\x5f\x
 /// `CLSID_DirectPlay` and `IID_IDirectPlay4A`.
 const PLAY: [u8; 16] = *b"\x20\x6d\xeb\xd1\x23\x89\xd0\x11\x9d\x97\x00\xa0\xc9\x0a\x43\xcb";
 const PLAY_4A: [u8; 16] = *b"\x31\xc5\xb1\x0a\x5e\x3e\xd1\x11\xa7\xa6\x00\x00\xf8\x03\xab\xfc";
+/// `CLSID_DirectSound` and `IID_IDirectSound`.
+const SOUND: [u8; 16] = *b"\x46\xd9\xd4\x47\xe8\x62\xcf\x11\x93\xbc\x44\x45\x53\x54\x00\x00";
+const SOUND_1: [u8; 16] = *b"\x83\xfa\x9a\x27\x81\x49\xce\x11\xa5\x21\x00\x20\xaf\x0b\xe5\x60";
+const INITIALIZE_SOUND: usize = 10;
 const ENUMERATE_CONNECTIONS: usize = 35;
 const CLOSE: usize = 4;
 const GET_PLAYER_ADDRESS: usize = 18;
@@ -93,6 +97,10 @@ extern "C" fn start() -> ! {
         check("no player", asked == UNINITIALIZED);
         check("closed", call!(play, CLOSE) == 0);
         check("play released", call!(play, RELEASE) == 0);
+        let mut sound: Object = null_mut();
+        check("sound", CoCreateInstance(&SOUND, 0, 1, &SOUND_1, &mut sound) == 0 && !sound.is_null());
+        check("its card", call!(sound, INITIALIZE_SOUND, null() => *const u8) == 0);
+        check("sound released", call!(sound, RELEASE) == 0);
         let mut nothing: Object = null_mut();
         check("not registered", CoCreateInstance(&DRAW, 0, 1, &LOBBY_A, &mut nothing) == NOT_REGISTERED);
     }

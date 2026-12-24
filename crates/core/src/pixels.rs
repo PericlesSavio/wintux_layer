@@ -10,6 +10,16 @@ pub enum Format {
     /// Two bytes: 4 bits of how opaque it is, then of red, green and blue. Only for surfaces that games draw from;
     /// the screen has no such mode.
     Argb4444,
+    /// Two bytes: one bit for opaque or not, then 5 of red, of green and of blue. Also only to draw from.
+    Argb1555,
+    /// Two bytes: 5 bits of red, of green and of blue. Only for bitmaps in memory, as the two below.
+    Rgb555,
+    /// Three bytes: blue, green and red.
+    Rgb888,
+    /// Four bytes: blue, green, red and one that is not used.
+    Rgb8888,
+    /// Four bytes: blue, green, red and how opaque it is. Only to draw from.
+    Argb8888,
 }
 
 /// Colors as `0x00RRGGBB`.
@@ -24,6 +34,14 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// Only this part, which must be inside.
+    #[must_use]
+    pub fn part(&self, x: u32, y: u32, width: u32, height: u32) -> Self {
+        let rows = self.colors.chunks_exact(self.width.max(1) as usize).skip(y as usize).take(height as usize);
+        let colors = rows.flat_map(|row| row.iter().skip(x as usize).take(width as usize)).copied().collect();
+        Self { width, height, colors }
+    }
+
     /// Puts another picture over this one, with its corner at `x` and `y`. What is outside of this one is cut.
     pub fn put(&mut self, other: &Self, x: u32, y: u32) {
         let width = other.width.min(self.width.saturating_sub(x)) as usize;
@@ -47,14 +65,22 @@ impl Format {
     pub fn bytes(self) -> u32 {
         match self {
             Self::Indexed => 1,
-            Self::Rgb565 | Self::Argb4444 => 2,
+            Self::Rgb565 | Self::Argb4444 | Self::Argb1555 | Self::Rgb555 => 2,
+            Self::Rgb888 => 3,
+            Self::Rgb8888 | Self::Argb8888 => 4,
         }
     }
 
     fn pixel(self, bytes: &[u8]) -> u32 {
         match (self, bytes) {
             (Self::Indexed, &[value]) => value.into(),
-            (Self::Rgb565 | Self::Argb4444, &[low, high]) => u16::from_le_bytes([low, high]).into(),
+            (Self::Rgb565 | Self::Argb4444 | Self::Argb1555 | Self::Rgb555, &[low, high]) => {
+                u16::from_le_bytes([low, high]).into()
+            }
+            (Self::Rgb888, &[blue, green, red]) | (Self::Rgb8888, &[blue, green, red, _]) => {
+                u32::from_le_bytes([blue, green, red, 0])
+            }
+            (Self::Argb8888, &[blue, green, red, opaque]) => u32::from_le_bytes([blue, green, red, opaque]),
             _ => 0,
         }
     }
@@ -84,6 +110,24 @@ impl Format {
         }
     }
 
+    /// The points of a texture, as `0xAARRGGBB`, with how opaque each one is. The ones with the value `key` are all
+    /// zero.
+    pub fn texels(self, data: &[u8], palette: &Palette, key: Option<u32>) -> Vec<u32> {
+        let values = data.chunks_exact(self.bytes() as usize).map(|bytes| self.pixel(bytes));
+        self.colors(data, palette)
+            .zip(values)
+            .map(|(color, value)| {
+                let opaque = match self {
+                    Self::Argb4444 => (value >> 12) * 0x11,
+                    Self::Argb1555 => (value >> 15) * 0xFF,
+                    Self::Argb8888 => value >> 24,
+                    _ => 0xFF,
+                };
+                if Some(value) == key { 0 } else { opaque << 24 | color }
+            })
+            .collect()
+    }
+
     /// The colors of a row.
     pub fn colors(self, row: &[u8], palette: &Palette) -> impl Iterator<Item = u32> {
         row.chunks_exact(self.bytes() as usize).map(move |bytes| match (self, self.pixel(bytes)) {
@@ -93,6 +137,12 @@ impl Format {
                 let wide = |value: u32, bits: u32| value << (8 - bits) | value >> (2 * bits - 8);
                 wide(value >> 11, 5) << 16 | wide(value >> 5 & 0x3F, 6) << 8 | wide(value & 0x1F, 5)
             }
+            (Self::Rgb555 | Self::Argb1555, value) => {
+                let wide = |value: u32| value << 3 | value >> 2;
+                wide(value >> 10 & 0x1F) << 16 | wide(value >> 5 & 0x1F) << 8 | wide(value & 0x1F)
+            }
+            (Self::Rgb888 | Self::Rgb8888, value) => value,
+            (Self::Argb8888, value) => value & 0xFF_FFFF,
             // How opaque it is is left out; each part of 4 bits becomes one of 8 by being repeated.
             (Self::Argb4444, value) => {
                 ((value >> 8 & 0xF) * 0x11_0000) | ((value >> 4 & 0xF) * 0x1100) | ((value & 0xF) * 0x11)
@@ -116,6 +166,15 @@ mod tests {
         let row: Vec<u8> = [0xFFFFu16, 0x0F00, 0x80F0, 0x000F, 0x1234].iter().flat_map(|v| v.to_le_bytes()).collect();
         let colors: Vec<u32> = Format::Argb4444.colors(&row, &palette).collect();
         assert_eq!(colors, [0xFF_FFFF, 0xFF_0000, 0x00_FF00, 0x00_00FF, 0x22_3344]);
+    }
+
+    #[test]
+    fn points_of_textures_have_how_opaque_they_are() {
+        let data: Vec<u8> = [0xFFFFu16, 0x7C00, 0x8000, 0x1234].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let points = |format: Format, key| format.texels(&data, &[0; 256], key);
+        assert_eq!(points(Format::Argb1555, None)[..3], [0xFFFF_FFFF, 0x00FF_0000, 0xFF00_0000]);
+        assert_eq!(points(Format::Argb4444, None), [0xFFFF_FFFF, 0x77CC_0000, 0x8800_0000, 0x1122_3344]);
+        assert_eq!(points(Format::Rgb565, Some(0x8000))[..3], [0xFFFF_FFFF, 0xFF7B_8200, 0]);
     }
 
     #[test]

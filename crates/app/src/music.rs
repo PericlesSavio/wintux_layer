@@ -121,7 +121,7 @@ pub fn tell(window: u32, how: u32) {
     tell_from(window, how, DEVICE);
 }
 
-/// The next moments of the music of the disc and of the sequencer, together.
+/// The next moments of the music of the disc, of the sequencer and of DirectShow, together.
 pub fn next(frames: usize) -> Vec<[f32; CHANNELS]> {
     let mut music = state::get().music().take(frames);
     let mut sequencer = state::get().sequencer();
@@ -129,6 +129,8 @@ pub fn next(frames: usize) -> Vec<[f32; CHANNELS]> {
         music.resize(frames, [0.0; CHANNELS]);
         sequencer.add(&mut music);
     }
+    drop(sequencer);
+    state::get().graphs().mix(frames, &mut music);
     music
 }
 

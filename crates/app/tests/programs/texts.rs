@@ -19,6 +19,11 @@ unsafe extern "C" {
     fn wsprintfA(to: *mut u8, model: *const i8, ...) -> i32;
 }
 
+#[link(name = "user32", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "stdcall" {
+    fn wvsprintfA(to: *mut u8, model: *const i8, values: *const u32) -> i32;
+}
+
 #[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
     fn MultiByteToWideChar(page: u32, flags: u32, from: *const u8, size: i32, to: *mut u16, space: i32) -> i32;
@@ -69,6 +74,9 @@ extern "C" fn start() -> ! {
         let mut line = [0; 64];
         let size = wsprintfA(line.as_mut_ptr(), c"%s: %d of %04lX%c".as_ptr(), c"Save".as_ptr(), -5, 0xBEu32, 0x21);
         check("format", size == 17 && text(&line) == b"Save: -5 of 00BE!");
+        let values = [c"Save".as_ptr() as u32, -5i32 as u32];
+        let written = wvsprintfA(line.as_mut_ptr(), c"%s: %d".as_ptr(), values.as_ptr());
+        check("values in a list", written == 8 && text(&line) == b"Save: -5");
         let size = wsprintfA(line.as_mut_ptr(), c"nothing".as_ptr());
         check("no values", size == 7 && text(&line) == b"nothing");
 

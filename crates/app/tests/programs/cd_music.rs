@@ -78,6 +78,10 @@ extern "C" fn start() -> ! {
         check("tracks", mciSendCommandA(device, 0x814, 0x102, status.as_mut_ptr()) == 0 && status[1] == 3);
         (status[2], status[3]) = (1, 2);
         check("a second", mciSendCommandA(device, 0x814, 0x112, status.as_mut_ptr()) == 0 && status[1] == 0x100);
+        // Less than a second of data, which is still some sectors.
+        status[3] = 1;
+        let answer = mciSendCommandA(device, 0x814, 0x112, status.as_mut_ptr());
+        check("the data", answer == 0 && status[1] & 0xFFFF == 0 && status[1] >> 16 > 16);
         (status[2], status[3]) = (2, 0);
         check(
             "at the start",
@@ -87,6 +91,8 @@ extern "C" fn start() -> ! {
         check("no such track", mciSendCommandA(device, 0x814, 0x112, status.as_mut_ptr()) == 282);
         status[2] = 4;
         check("stopped", mciSendCommandA(device, 0x814, 0x102, status.as_mut_ptr()) == 0 && status[1] == 525);
+        status[2] = 5;
+        check("a disc", mciSendCommandA(device, 0x814, 0x102, status.as_mut_ptr()) == 0 && status[1] == 1);
         status[2] = 0x55;
         check("other status", mciSendCommandA(device, 0x814, 0x102, status.as_mut_ptr()) == 274);
         check("no such device", mciSendCommandA(7, SET, TIME_FORMAT, set.as_mut_ptr()) == 257);

@@ -18,6 +18,8 @@ unsafe extern "stdcall" {
 
 #[link(name = "winmm", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn auxGetDevCapsA(device: u32, to: *mut [u32; 12], size: u32) -> u32;
+    fn auxGetVolume(device: u32, to: *mut u32) -> u32;
     fn auxSetVolume(device: u32, volume: u32) -> u32;
     fn mixerGetNumDevs() -> u32;
     fn joyGetNumDevs() -> u32;
@@ -107,6 +109,8 @@ extern "C" fn start() -> ! {
         check("cards", DirectSoundEnumerateA(card, 9) == 0 && CARDS.load(Relaxed) == 1);
         let mut device = null();
         done("create", DirectSoundCreate(0, &mut device, 0));
+        // The sounds are mixed here, so a game cannot write over all of them, and does it in another way.
+        check("no writing in the primary", call!(device, 6, 0 => u32, 4 => u32) != 0);
         done("level", call!(device, 6, 0 => u32, 3 => u32));
         let mut caps = [0u32; 24];
         caps[0] = 96;
@@ -115,7 +119,8 @@ extern "C" fn start() -> ! {
         caps[0] = 20;
         check("caps of another size", call!(device, 4, &mut caps => *mut [u32; 24]) == 0x8007_0057);
         check("no mixer", mixerGetNumDevs() == 0);
-        check("no volume of the disc", auxSetVolume(0, 0xFFFF_FFFF) == 2);
+        check("no volume of the disc", auxSetVolume(0, 0xFFFF_FFFF) == 2 && auxGetVolume(0, &mut 0) == 2);
+        check("no other devices", auxGetDevCapsA(0, &mut [0; 12], 48) == 2);
         check("no driver of joysticks", joyGetNumDevs() == 0);
         let create = |flags: u32, size: u32, format: *const [u32; 5], to: &mut Object| call!(device, 3, &[20, flags, size, 0, format as u32] => *const [u32; 5], to => *mut Object, 0 => u32);
 

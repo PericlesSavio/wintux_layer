@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use wintux_core::heap::{Heap, room_for};
 use wintux_core::regions::GRANULARITY;
 
+use crate::guest::Address;
 use crate::linux::Access;
 use crate::memory;
 use crate::state;
@@ -86,15 +87,34 @@ impl Heaps {
         self.heaps.get_mut(&handle).map(|heap| &mut heap.blocks)
     }
 
+    /// Changes the size of a block where it is, if it fits.
+    pub fn resize(&mut self, handle: u32, address: u32, size: u32) -> bool {
+        let is_done = self.blocks(handle).is_some_and(|blocks| blocks.resize(address, size));
+        if is_done {
+            clear_gap(address, size);
+        }
+        is_done
+    }
+
     /// `None` when there is no such heap.
     pub fn allocate(&mut self, handle: u32, size: u32) -> Option<Result<u32, memory::Error>> {
         self.heaps.get_mut(&handle).map(|heap| heap.allocate(size))
     }
 }
 
+/// What a game reads after the end of a block is always zero. In Windows it is almost always, so some games never
+/// noticed that they do it.
+fn clear_gap(address: u32, size: u32) {
+    if let Some(room) = room_for(size) {
+        // The memory is of the heap, which can always be written.
+        let _ = Address(address).after(size).and_then(|end| end.clear(room - size));
+    }
+}
+
 impl GameHeap {
     fn allocate(&mut self, size: u32) -> Result<u32, memory::Error> {
         if let Some(address) = self.blocks.allocate(size) {
+            clear_gap(address, size);
             return Ok(address);
         }
         let (base, size_taken) = take_chunk(room_for(size).ok_or(memory::Error::NoMemory)?)?;

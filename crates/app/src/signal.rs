@@ -1,14 +1,16 @@
-//! Something that threads wait for: an event, or the end of a thread.
+//! Something that threads wait for: an event, a semaphore, or the end of a thread.
 
 #![deny(unsafe_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 pub struct Signal {
-    /// Only used with `CHANGES` locked.
-    is_set: AtomicBool,
+    /// How many waits it ends: zero when it is not set, and one for an event that is. Only used with `CHANGES`
+    /// locked.
+    count: AtomicU32,
     /// Whether it stays set after a thread stops waiting for it.
     stays_set: bool,
     /// How many times it was set and reset at once, which ends the waits that were going on. Only used with
@@ -26,27 +28,41 @@ fn lock() -> MutexGuard<'static, ()> {
 
 impl Signal {
     pub fn new(is_set: bool, stays_set: bool) -> Self {
-        Self { is_set: AtomicBool::new(is_set), stays_set, pulses: AtomicU32::new(0) }
+        Self { count: AtomicU32::new(is_set.into()), stays_set, pulses: AtomicU32::new(0) }
+    }
+
+    /// A semaphore, which ends this many waits before it has to be released.
+    pub fn counted(count: u32) -> Self {
+        Self { count: AtomicU32::new(count), stays_set: false, pulses: AtomicU32::new(0) }
+    }
+
+    /// Ends more waits, unless they would be more than the limit. Returns how many it ended before.
+    pub fn release(&self, more: u32, limit: u32) -> Option<u32> {
+        let _changes = lock();
+        let old = self.count.load(Ordering::Relaxed);
+        self.count.store(old.checked_add(more).filter(|&new| new <= limit)?, Ordering::Relaxed);
+        CHANGED.notify_all();
+        Some(old)
     }
 
     /// Ends the waits that are going on, and stays reset (`PulseEvent`). Every thread that waits is woken, also for a
     /// signal that does not stay set, where Windows would wake only one.
     pub fn pulse(&self) {
         let _changes = lock();
-        self.is_set.store(false, Ordering::Relaxed);
+        self.count.store(0, Ordering::Relaxed);
         self.pulses.fetch_add(1, Ordering::Relaxed);
         CHANGED.notify_all();
     }
 
     pub fn set(&self) {
         let _changes = lock();
-        self.is_set.store(true, Ordering::Relaxed);
+        self.count.store(1, Ordering::Relaxed);
         CHANGED.notify_all();
     }
 
     pub fn reset(&self) {
         let _changes = lock();
-        self.is_set.store(false, Ordering::Relaxed);
+        self.count.store(0, Ordering::Relaxed);
     }
 
     /// Waits until it is set. `false` when the time ends first; `None` means no limit.
@@ -58,7 +74,7 @@ impl Signal {
     /// pulsed since the wait began counts as set.
     fn find_set(signals: &[&Self], pulses: &[u32], needs_all: bool) -> Option<usize> {
         let mut are_set = signals.iter().zip(pulses).map(|(signal, &pulses)| {
-            signal.is_set.load(Ordering::Relaxed) || signal.pulses.load(Ordering::Relaxed) != pulses
+            signal.count.load(Ordering::Relaxed) != 0 || signal.pulses.load(Ordering::Relaxed) != pulses
         });
         if needs_all { are_set.all(|is_set| is_set).then_some(0) } else { are_set.position(|is_set| is_set) }
     }
@@ -82,55 +98,80 @@ impl Signal {
         };
         let used = if needs_all { signals } else { &signals[found..=found] };
         for signal in used.iter().filter(|signal| !signal.stays_set) {
-            signal.is_set.store(false, Ordering::Relaxed);
+            // A pulse ends a wait without the count.
+            let count = signal.count.load(Ordering::Relaxed);
+            signal.count.store(count.saturating_sub(1), Ordering::Relaxed);
         }
         Some(found)
     }
 }
 
-/// A lock that a thread may take several times (`CreateMutex`).
+/// A lock that a thread may take several times (`CreateMutex`). The threads that wait receive it in the order in which
+/// they came: one that gives it back and takes it again at once goes behind them.
 pub struct Lock {
-    is_free: Signal,
-    /// Only the owner changes it: its number and how many times it took the lock.
-    owner: Mutex<(u32, u32)>,
+    holder: Mutex<Holder>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Holder {
+    /// The number of the thread that has the lock, or zero, and how many times it took it.
+    thread: u32,
+    times: u32,
+    /// The threads that wait.
+    queue: VecDeque<u32>,
 }
 
 impl Lock {
     /// `owner` is zero for a lock that nobody has.
     pub fn new(owner: u32) -> Self {
-        Self { is_free: Signal::new(owner == 0, false), owner: Mutex::new((owner, 1)) }
+        let holder = Holder { thread: owner, times: 1, ..Holder::default() };
+        Self { holder: Mutex::new(holder), changed: Condvar::new() }
     }
 
-    fn owner(&self) -> MutexGuard<'_, (u32, u32)> {
-        self.owner.lock().unwrap_or_else(PoisonError::into_inner)
+    fn holder(&self) -> MutexGuard<'_, Holder> {
+        self.holder.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes the lock for a thread. `false` when the time ends first.
     pub fn take(&self, thread: u32, limit: Option<Duration>) -> bool {
-        {
-            let mut owner = self.owner();
-            if owner.0 == thread {
-                owner.1 += 1;
-                return true;
-            }
+        let end = limit.and_then(|limit| Instant::now().checked_add(limit));
+        let mut holder = self.holder();
+        if holder.thread == thread {
+            holder.times += 1;
+            return true;
         }
-        let is_taken = self.is_free.wait(limit);
-        if is_taken {
-            *self.owner() = (thread, 1);
+        holder.queue.push_back(thread);
+        while holder.thread != 0 || holder.queue.front() != Some(&thread) {
+            holder = match end {
+                None => self.changed.wait(holder).unwrap_or_else(PoisonError::into_inner),
+                Some(end) => {
+                    let left = end.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        holder.queue.retain(|&other| other != thread);
+                        // The next one may be the first now.
+                        self.changed.notify_all();
+                        return false;
+                    }
+                    self.changed.wait_timeout(holder, left).unwrap_or_else(PoisonError::into_inner).0
+                }
+            };
         }
-        is_taken
+        holder.queue.pop_front();
+        (holder.thread, holder.times) = (thread, 1);
+        true
     }
 
     /// `false` when the thread does not have the lock.
     pub fn release(&self, thread: u32) -> bool {
-        let mut owner = self.owner();
-        if owner.0 != thread {
+        let mut holder = self.holder();
+        if holder.thread != thread {
             return false;
         }
-        owner.1 -= 1;
-        if owner.1 == 0 {
-            owner.0 = 0;
-            self.is_free.set();
+        holder.times -= 1;
+        if holder.times == 0 {
+            holder.thread = 0;
+            self.changed.notify_all();
         }
         true
     }
@@ -139,6 +180,21 @@ impl Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_goes_to_the_one_that_waits_and_not_back_to_the_same() {
+        let lock = std::sync::Arc::new(Lock::new(1));
+        let other = std::sync::Arc::clone(&lock);
+        let waiter = std::thread::spawn(move || other.take(2, Some(Duration::from_secs(10))));
+        while lock.holder().queue.is_empty() {
+            std::thread::yield_now();
+        }
+        assert!(lock.take(1, None) && lock.release(1) && lock.release(1) && !lock.release(1));
+        // The other is first, even if it did not wake yet.
+        assert!(!lock.take(1, Some(Duration::ZERO)));
+        assert!(waiter.join().unwrap() && lock.release(2));
+        assert!(lock.take(1, Some(Duration::ZERO)));
+    }
 
     #[test]
     fn waiting_for_several_uses_only_what_it_waited_for() {
@@ -152,6 +208,15 @@ mod tests {
         second.set();
         assert_eq!(Signal::wait_for(&[&first, &second], true, now), Some(0));
         assert!(!first.wait(now) && !second.wait(now));
+    }
+
+    #[test]
+    fn semaphore_ends_as_many_waits_as_its_count() {
+        let now = Some(Duration::ZERO);
+        let semaphore = Signal::counted(1);
+        assert_eq!(semaphore.release(1, 2), Some(1));
+        assert_eq!(semaphore.release(1, 2), None);
+        assert!(semaphore.wait(now) && semaphore.wait(now) && !semaphore.wait(now));
     }
 
     #[test]

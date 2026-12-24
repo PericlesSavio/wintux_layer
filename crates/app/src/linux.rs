@@ -158,6 +158,12 @@ pub fn wake_one(word: &AtomicU32) {
     unsafe { syscall(SYS_FUTEX, word.as_ptr(), FUTEX_WAKE_PRIVATE, 1) };
 }
 
+/// Wakes every thread that sleeps on this word.
+pub fn wake_all(word: &AtomicU32) {
+    // SAFETY: Linux only uses the address to find who sleeps on it.
+    unsafe { syscall(SYS_FUTEX, word.as_ptr(), FUTEX_WAKE_PRIVATE, i32::MAX) };
+}
+
 /// Calls the handler, on the signal stack, for every signal that comes from a fault of the processor.
 ///
 /// # Safety

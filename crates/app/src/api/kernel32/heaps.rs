@@ -13,14 +13,19 @@ pub fn exports() -> Vec<Export> {
         export("GetProcessHeap", 0, get_process_heap as extern "stdcall" fn() -> _),
         export("HeapAlloc", 12, heap_alloc as extern "stdcall" fn(_, _, _) -> _),
         export("HeapCreate", 12, heap_create as extern "stdcall" fn(_, _, _) -> _),
+        export("HeapCompact", 8, heap_compact as extern "stdcall" fn(_, _) -> _),
         export("HeapDestroy", 4, heap_destroy as extern "stdcall" fn(_) -> _),
         export("HeapFree", 12, heap_free as extern "stdcall" fn(_, _, _) -> _),
         export("HeapReAlloc", 16, heap_realloc as extern "stdcall" fn(_, _, _, _) -> _),
+        export("HeapWalk", 8, heap_walk as extern "stdcall" fn(_, _) -> _),
+        export("HeapValidate", 12, heap_validate as extern "stdcall" fn(_, _, _) -> _),
         export("HeapSize", 12, heap_size as extern "stdcall" fn(_, _, _) -> _),
         export("GlobalAlloc", 8, global_alloc as extern "stdcall" fn(_, _) -> _),
         export("GlobalFree", 4, global_free as extern "stdcall" fn(_) -> _),
         export("GlobalHandle", 4, global_handle as extern "stdcall" fn(_) -> _),
         export("GlobalLock", 4, global_handle as extern "stdcall" fn(_) -> _),
+        export("GlobalFlags", 4, global_flags as extern "stdcall" fn(_) -> _),
+        export("LocalReAlloc", 12, global_realloc as extern "stdcall" fn(_, _, _) -> _),
         export("GlobalReAlloc", 12, global_realloc as extern "stdcall" fn(_, _, _) -> _),
         export("GlobalSize", 4, global_size as extern "stdcall" fn(_) -> _),
         export("GlobalUnlock", 4, global_unlock as extern "stdcall" fn(_) -> _),
@@ -44,6 +49,11 @@ extern "stdcall" fn get_process_heap() -> u32 {
 /// The sizes are only advice: every heap grows when it needs to.
 extern "stdcall" fn heap_create(_flags: u32, _initial_size: u32, _maximum_size: u32) -> u32 {
     value_or(0, state::get().heaps().create().map_err(Error::from))
+}
+
+/// Our heaps are always compact. Returns the size of the largest block that is free, of which there is always more.
+extern "stdcall" fn heap_compact(_heap: u32, _flags: u32) -> u32 {
+    0x10_0000
 }
 
 extern "stdcall" fn heap_destroy(heap: u32) -> i32 {
@@ -82,6 +92,19 @@ extern "stdcall" fn heap_size(heap: u32, _flags: u32, address: u32) -> u32 {
     value_or(u32::MAX, size_of_block(heap, address))
 }
 
+/// Whether a block is one of the heap or, without a block, whether there is such a heap.
+/// Lists the blocks of a heap, for programs that look for their own defects: the list ends at once.
+extern "stdcall" fn heap_walk(_heap: u32, _entry: Address) -> i32 {
+    success(Err(Error::NO_MORE_ITEMS))
+}
+
+extern "stdcall" fn heap_validate(heap: u32, _flags: u32, address: u32) -> i32 {
+    match state::get().heaps().blocks(heap) {
+        Some(blocks) => (address == 0 || blocks.size(address).is_some()).into(),
+        None => 0,
+    }
+}
+
 fn size_of_block(heap: u32, address: u32) -> Result<u32, Error> {
     let mut heaps = state::get().heaps();
     heaps.blocks(heap).ok_or(Error::INVALID_HANDLE)?.size(address).ok_or(Error::INVALID_PARAMETER)
@@ -93,7 +116,7 @@ extern "stdcall" fn heap_realloc(heap: u32, flags: u32, address: u32, size: u32)
 
 pub fn reallocate(heap: u32, flags: u32, address: u32, size: u32) -> Result<u32, Error> {
     let old_size = size_of_block(heap, address)?;
-    let stays = state::get().heaps().blocks(heap).is_some_and(|blocks| blocks.resize(address, size));
+    let stays = state::get().heaps().resize(heap, address, size);
     let new_address = if stays {
         address
     } else if flags & HEAP_REALLOC_IN_PLACE_ONLY != 0 {
@@ -167,6 +190,11 @@ extern "stdcall" fn global_size(handle: u32) -> u32 {
 }
 
 /// A block that was not made `GMEM_MOVEABLE` only changes in its place, unless the flag is given now.
+/// No block is locked or thrown away.
+extern "stdcall" fn global_flags(_handle: u32) -> u32 {
+    0
+}
+
 extern "stdcall" fn global_realloc(handle: u32, size: u32, flags: u32) -> u32 {
     if flags & GMEM_MODIFY != 0 {
         return global_handle(handle);

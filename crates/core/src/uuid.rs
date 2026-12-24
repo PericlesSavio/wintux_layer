@@ -22,6 +22,29 @@ pub fn parse(text: &str) -> Option<[u8; 16]> {
     bytes.try_into().ok()
 }
 
+/// Writes the 16 bytes as text, as Windows does: with small letters.
+#[must_use]
+pub fn write(bytes: &[u8; 16]) -> String {
+    // The place of each byte of the text, and the ones after which a dash goes.
+    const ORDER: [usize; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+    let mut text = String::with_capacity(36);
+    for (number, &place) in ORDER.iter().enumerate() {
+        if matches!(number, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        text.push_str(&format!("{:02x}", bytes[place]));
+    }
+    text
+}
+
+/// A new number, from random bytes: version 4, of the usual variant.
+#[must_use]
+pub fn from_random(mut bytes: [u8; 16]) -> [u8; 16] {
+    bytes[7] = bytes[7] & 0x0F | 0x40;
+    bytes[8] = bytes[8] & 0x3F | 0x80;
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -31,6 +54,8 @@ mod tests {
         let read = parse("6B29FC40-ca47-1067-B31D-00DD010662DA");
         let expected = [0x40, 0xFC, 0x29, 0x6B, 0x47, 0xCA, 0x67, 0x10, 0xB3, 0x1D, 0x00, 0xDD, 0x01, 0x06, 0x62, 0xDA];
         assert_eq!(read, Some(expected));
+        assert_eq!(write(&expected), "6b29fc40-ca47-1067-b31d-00dd010662da");
+        assert_eq!(write(&from_random([0xFF; 16])), "ffffffff-ffff-4fff-bfff-ffffffffffff");
         for wrong in [
             "",
             "6B29FC40CA471067B31D00DD010662DA",

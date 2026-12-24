@@ -206,6 +206,84 @@ fn ask(wanted: Wanted) -> io::Result<Option<PathBuf>> {
     Ok((output.status.success() && !path.is_empty()).then(|| OsString::from_vec(path).into()))
 }
 
+/// What the user wrote or chose in a box of the desktop. `None` without a choice, or without a desktop.
+fn answer(kdialog: Command, zenity: Command) -> Option<Vec<u8>> {
+    let output = run_first(kdialog, zenity).ok().filter(|output| output.status.success())?;
+    let mut written = output.stdout;
+    if written.last() == Some(&b'\n') {
+        written.pop();
+    }
+    Some(written)
+}
+
+/// Asks for a line of text, which starts with the one given.
+pub fn ask_text(title: &str, text: &str, start: &str) -> Option<String> {
+    let mut kdialog = Command::new("kdialog");
+    kdialog.args(["--title", title, "--inputbox", text, start]);
+    let mut zenity = Command::new("zenity");
+    zenity.args(["--entry", "--title", title, "--text", text, "--entry-text", start]);
+    answer(kdialog, zenity).map(|written| String::from_utf8_lossy(&written).into_owned())
+}
+
+/// Asks for one of the entries of a list, and returns its place.
+pub fn ask_entry(title: &str, entries: &[String]) -> Option<usize> {
+    let mut kdialog = Command::new("kdialog");
+    kdialog.args(["--title", title, "--menu", title]);
+    let mut zenity = Command::new("zenity");
+    zenity.args(["--list", "--title", title, "--hide-header", "--column", "", "--column", ""]);
+    zenity.args(["--hide-column", "1", "--print-column", "1"]);
+    for (place, entry) in entries.iter().enumerate() {
+        kdialog.arg(place.to_string()).arg(entry);
+        zenity.arg(place.to_string()).arg(entry);
+    }
+    let written = answer(kdialog, zenity)?;
+    String::from_utf8(written).ok()?.trim().parse().ok().filter(|&place: &usize| place < entries.len())
+}
+
+/// Asks for a file to open, or for one to save, from the place where the window starts.
+pub fn ask_file(title: &str, start: &Path, patterns: &str, is_new: bool) -> Option<PathBuf> {
+    let mut kdialog = Command::new("kdialog");
+    kdialog.args(["--title", title, if is_new { "--getsavefilename" } else { "--getopenfilename" }]);
+    kdialog.arg(start).arg(patterns);
+    let mut zenity = Command::new("zenity");
+    let mut place = OsString::from("--filename=");
+    place.push(start);
+    zenity.args(["--file-selection", "--title", title, "--file-filter", patterns]).arg(place);
+    if is_new {
+        zenity.args(["--save", "--confirm-overwrite"]);
+    }
+    answer(kdialog, zenity).filter(|path| !path.is_empty()).map(|path| OsString::from_vec(path).into())
+}
+
+/// Asks for a color: red, green and blue.
+pub fn ask_color(start: [u8; 3]) -> Option<[u8; 3]> {
+    let [red, green, blue] = start;
+    let start = format!("#{red:02x}{green:02x}{blue:02x}");
+    let mut kdialog = Command::new("kdialog");
+    kdialog.args(["--getcolor", "--default", &start]);
+    let mut zenity = Command::new("zenity");
+    zenity.args(["--color-selection", "--color", &start]);
+    read_color(&String::from_utf8(answer(kdialog, zenity)?).ok()?)
+}
+
+/// `kdialog` writes `#rrggbb`, and `zenity` writes `rgb(r,g,b)`.
+fn read_color(written: &str) -> Option<[u8; 3]> {
+    let written = written.trim();
+    let parts: Vec<u8> = if let Some(digits) = written.strip_prefix('#') {
+        let part = |at: usize| digits.get(at..at + 2).and_then(|part| u8::from_str_radix(part, 16).ok());
+        [0, 2, 4].into_iter().filter_map(part).collect()
+    } else {
+        let inside = written.split_once('(')?.1.trim_end_matches(')');
+        inside.split(',').take(3).filter_map(|part| part.trim().parse().ok()).collect()
+    };
+    parts.try_into().ok()
+}
+
+/// Tells the user that a file has to be in the folder of the game, the only place that the game sees.
+pub fn tell_file_is_outside(file: &Path) {
+    _ = show(Message::Warning, &format!("{}\n\n{}", file.display(), Texts::of(&language()).only_in_folder));
+}
+
 #[derive(Clone, Copy)]
 enum Message {
     Warning,
@@ -482,5 +560,18 @@ fn another() -> Command {
 fn save_disc(disc: &Path, file: &Path) {
     if let Err(error) = run::save_disc(disc, file) {
         eprintln!("wintux: the disc was not saved: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_of_both_programs_are_read() {
+        assert_eq!(read_color("#ff8001\n"), Some([255, 128, 1]));
+        assert_eq!(read_color("rgb(255,128,1)"), Some([255, 128, 1]));
+        assert_eq!(read_color("rgba(255,128,1,0.5)"), Some([255, 128, 1]));
+        assert_eq!((read_color("#ff80"), read_color("red")), (None, None));
     }
 }

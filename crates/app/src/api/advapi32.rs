@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use wintux_core::known;
 use wintux_core::registry::{self, Registry, Value};
 use wintux_core::text;
 
@@ -20,6 +21,8 @@ pub fn exports() -> Vec<Export> {
         export("GetUserNameA", 8, get_user_name as extern "stdcall" fn(_, _) -> _),
         export("RegCloseKey", 4, close_key as extern "stdcall" fn(_) -> _),
         export("RegCreateKeyExA", 36, create_key as extern "stdcall" fn(_, _, _, _, _, _, _, _, _) -> _),
+        export("RegOpenKeyA", 12, open_old_key as extern "stdcall" fn(_, _, _) -> _),
+        export("RegQueryValueA", 16, query_old_value as extern "stdcall" fn(_, _, _, _) -> _),
         export("RegOpenKeyExA", 20, open_key as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("RegQueryValueExA", 24, query_value as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("RegSetValueExA", 24, set_value as extern "stdcall" fn(_, _, _, _, _, _) -> _),
@@ -200,7 +203,7 @@ extern "stdcall" fn create_key(
 extern "stdcall" fn open_key(parent: u32, name: Address, _options: u32, _access: u32, to: Address) -> u32 {
     code(path_of(parent).and_then(|parent| {
         let path = registry::join(&parent, &read_name(name)?);
-        if is_fixed_key(&path) {
+        if is_fixed_key(&path) || known::settings().exists(&path) {
             state::get().registry().create(&path);
         }
         if !state::get().registry().exists(&path) {
@@ -209,6 +212,29 @@ extern "stdcall" fn open_key(parent: u32, name: Address, _options: u32, _access:
             return Err(Error::FILE_NOT_FOUND);
         }
         give_key(path, to)
+    }))
+}
+
+/// As in Windows 3.1.
+extern "stdcall" fn open_old_key(parent: u32, name: Address, to: Address) -> u32 {
+    open_key(parent, name, 0, 0, to)
+}
+
+/// The value without a name of a key inside another one, or of the key itself.
+extern "stdcall" fn query_old_value(parent: u32, name: Address, data: Address, size: Address) -> u32 {
+    code(path_of(parent).and_then(|parent| {
+        let path = if name == Address(0) { parent } else { registry::join(&parent, &read_name(name)?) };
+        let value = state::get().registry().get(&path, "").cloned().ok_or(Error::FILE_NOT_FOUND)?;
+        let needed = u32::try_from(value.data.len()).map_err(|_| Error::INVALID_PARAMETER)?;
+        let room = size.read_u32()?;
+        size.write_u32(needed)?;
+        if data == Address(0) {
+            return Ok(());
+        }
+        if room < needed {
+            return Err(Error::MORE_DATA);
+        }
+        Ok(data.write(&value.data)?)
     }))
 }
 
@@ -242,6 +268,7 @@ extern "stdcall" fn query_value(
     code(path_of(key).and_then(|path| {
         let name = read_name(name)?;
         let value = state::get().registry().get(&path, &name).cloned().or_else(|| fixed_value(&path, &name));
+        let value = value.or_else(|| known::settings().get(&path, &name).cloned());
         MISSED.fetch_or(value.is_none() && is_disc_name(&name) && is_key_of_programs(&path), Ordering::Relaxed);
         let value = value.ok_or_else(|| {
             state::get().report.add_not_found(format!("registry: {path}, value \"{name}\""));

@@ -1,17 +1,25 @@
 //! Texts made from a model, as `wsprintf` does. Rules from Microsoft's documentation of that function.
 
-/// Longest result, with its final zero.
-const MAX_SIZE: usize = 1024;
+/// Longest result of `wsprintf`, with its final zero, and longest field.
+pub const MAX_SIZE: usize = 1024;
 
 /// One of the values that come after the model: a number, or the address of a text.
 pub trait Values {
     fn number(&mut self) -> Option<u32>;
     /// The text at the address in the next value.
     fn text(&mut self) -> Option<Vec<u8>>;
+    /// The same for a text with `h` before its kind, whose characters have one byte in the functions of 16 bits.
+    fn short_text(&mut self) -> Option<Vec<u8>> {
+        self.text()
+    }
+    /// A number with a point, which `wsprintf` does not have.
+    fn real(&mut self) -> Option<f64> {
+        None
+    }
 }
 
-/// Fills a model in. `Err` has the part that is not supported, or that has no value.
-pub fn fill(model: &[u8], values: &mut impl Values) -> Result<Vec<u8>, String> {
+/// Fills a model in, up to this many characters. `Err` has the part that is not supported, or that has no value.
+pub fn fill(model: &[u8], values: &mut impl Values, limit: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut rest = model;
     while let [byte, after @ ..] = rest {
@@ -34,13 +42,15 @@ pub fn fill(model: &[u8], values: &mut impl Values) -> Result<Vec<u8>, String> {
         rest = after;
         out.extend(field.fill(values).ok_or_else(|| bad(rest))?);
     }
-    out.truncate(MAX_SIZE - 1);
+    out.truncate(limit);
     Ok(out)
 }
 
 /// What comes after a `%`.
 struct Field {
     is_left: bool,
+    /// What goes before a number that is not negative.
+    plus: &'static str,
     has_prefix: bool,
     has_zeros: bool,
     width: usize,
@@ -60,11 +70,15 @@ fn read_number(text: &[u8]) -> (usize, &[u8]) {
 impl Field {
     /// Returns the field and what comes after it, or what comes from the point where it stops making sense.
     fn read(mut text: &[u8]) -> Result<(Self, &[u8]), &[u8]> {
+        let mut plus = "";
         let (mut is_left, mut has_prefix, mut has_zeros, mut is_short) = (false, false, false, false);
-        while let [flag @ (b'-' | b'#' | b'0'), rest @ ..] = text {
+        while let [flag @ (b'-' | b'#' | b'0' | b'+' | b' '), rest @ ..] = text {
             match flag {
                 b'-' => is_left = true,
                 b'#' => has_prefix = true,
+                b'+' => plus = "+",
+                b' ' if plus.is_empty() => plus = " ",
+                b' ' => {}
                 _ => has_zeros = true,
             }
             text = rest;
@@ -80,23 +94,69 @@ impl Field {
             text = rest;
         }
         match text {
-            [kind @ (b'c' | b'd' | b'i' | b's' | b'u' | b'x' | b'X'), rest @ ..] => {
-                Ok((Self { is_left, has_prefix, has_zeros, width, precision, is_short, kind: *kind }, rest))
+            [kind @ (b'c' | b'd' | b'i' | b's' | b'u' | b'x' | b'X' | b'p' | b'f' | b'e' | b'g'), rest @ ..] => {
+                Ok((Self { is_left, plus, has_prefix, has_zeros, width, precision, is_short, kind: *kind }, rest))
             }
             _ => Err(text),
+        }
+    }
+
+    fn write_real(&self, value: f64) -> String {
+        let precision = self.precision.unwrap_or(6);
+        // Three digits in the exponent, as in Windows.
+        let with_exponent = |precision: usize| {
+            let text = format!("{value:.precision$e}");
+            let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+            let (sign, exponent) = exponent.strip_prefix('-').map_or(('+', exponent), |exponent| ('-', exponent));
+            format!("{digits}e{sign}{exponent:0>3}")
+        };
+        if !value.is_finite() {
+            return if value.is_nan() { "1.#QNAN" } else { "1.#INF" }.to_owned();
+        }
+        match self.kind {
+            b'f' => format!("{value:.precision$}"),
+            b'e' => with_exponent(precision),
+            // The shortest of the two, with this many digits in all, and without the zeros at the end.
+            _ => {
+                let digits = precision.max(1);
+                let rounded = format!("{value:.size$e}", size = digits - 1);
+                let power = rounded.split_once('e').and_then(|(_, power)| power.parse::<i32>().ok()).unwrap_or(0);
+                let clean = |text: &str| match text.contains('.') {
+                    true if !self.has_prefix => text.trim_end_matches('0').trim_end_matches('.').to_owned(),
+                    _ => text.to_owned(),
+                };
+                match usize::try_from(power) {
+                    Ok(power) if power < digits => clean(&format!("{value:.size$}", size = digits - 1 - power)),
+                    Err(_) if power >= -4 => {
+                        let size = digits - 1 + usize::try_from(-power).unwrap_or(0);
+                        clean(&format!("{value:.size$}"))
+                    }
+                    _ => {
+                        let text = with_exponent(digits - 1);
+                        let (digits, exponent) = text.split_once('e').unwrap_or((&text, "+000"));
+                        format!("{}e{exponent}", clean(digits))
+                    }
+                }
+            }
         }
     }
 
     fn fill(&self, values: &mut impl Values) -> Option<Vec<u8>> {
         let (sign, mut body) = match self.kind {
             b's' => {
-                let mut text = values.text()?;
+                let mut text = if self.is_short { values.short_text()? } else { values.text()? };
                 text.truncate(self.precision.unwrap_or(MAX_SIZE));
                 (Vec::new(), text)
             }
             // A zero is not written at all.
             b'c' => {
                 (Vec::new(), vec![values.number()?.to_le_bytes()[0]].into_iter().filter(|&byte| byte != 0).collect())
+            }
+            b'p' => (Vec::new(), format!("{:08X}", values.number()?).into_bytes()),
+            b'f' | b'e' | b'g' => {
+                let value = values.real()?;
+                let sign = if value.is_sign_negative() { "-" } else { self.plus };
+                (sign.as_bytes().to_vec(), self.write_real(value.abs()).into_bytes())
             }
             kind => {
                 let value = values.number()?;
@@ -109,6 +169,7 @@ impl Field {
                 let (sign, digits) = match kind {
                     b'x' => (if self.has_prefix { "0x" } else { "" }, format!("{value:x}")),
                     b'X' => (if self.has_prefix { "0X" } else { "" }, format!("{value:X}")),
+                    b'd' | b'i' if !is_negative => (self.plus, value.to_string()),
                     _ if is_negative => ("-", value.cast_signed().unsigned_abs().to_string()),
                     _ => ("", value.to_string()),
                 };
@@ -155,7 +216,7 @@ mod tests {
     }
 
     fn fill_text(model: &str, values: &[u32]) -> Result<String, String> {
-        fill(model.as_bytes(), &mut List(values)).map(|text| String::from_utf8_lossy(&text).into_owned())
+        fill(model.as_bytes(), &mut List(values), MAX_SIZE - 1).map(|text| String::from_utf8_lossy(&text).into_owned())
     }
 
     #[test]
@@ -195,7 +256,7 @@ mod tests {
             let pieces = ["%", "-", "0", "9999999999", "#", ".", "5", "h", "l", "d", "s", "x", "c", "a", "%%"];
             let model: String = (0..random.below(12)).map(|_| pieces[random.below(15) as usize]).collect();
             let values = [random.below(2000), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-            if let Ok(text) = fill(model.as_bytes(), &mut List(&values)) {
+            if let Ok(text) = fill(model.as_bytes(), &mut List(&values), MAX_SIZE - 1) {
                 assert!(text.len() < MAX_SIZE);
             }
         });

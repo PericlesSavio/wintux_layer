@@ -80,6 +80,11 @@ pub fn wintux(arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) 
 
 /// Runs `wintux` with a folder of data of its own, where it looks for a bank of instruments.
 pub fn wintux_with_data(data: &Path, arguments: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Output {
+    wintux_command(data).args(arguments).output().expect("timeout is part of every Linux")
+}
+
+/// `wintux`, still without arguments, away from the settings and the screen of who runs the tests.
+pub fn wintux_command(data: &Path) -> Command {
     let mut command = Command::new("timeout");
     // Nor the instruments of the computer.
     command.env("XDG_DATA_HOME", data).env("XDG_DATA_DIRS", data.join("system"));
@@ -92,7 +97,8 @@ pub fn wintux_with_data(data: &Path, arguments: impl IntoIterator<Item = impl As
     command.env("LC_ALL", "pt_BR.UTF-8");
     // Three hours behind the universal time, whatever the computer uses.
     command.env("TZ", "TEST3");
-    command.args(["20", env!("CARGO_BIN_EXE_wintux")]).args(arguments).output().expect("timeout is part of every Linux")
+    command.args(["20", env!("CARGO_BIN_EXE_wintux")]);
+    command
 }
 
 /// Reads a picture that `wintux` saved: its width, its height and its colors as `[red, green, blue]`.

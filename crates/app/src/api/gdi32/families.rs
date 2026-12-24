@@ -1,0 +1,94 @@
+//! The fonts that there are, and the ones that the program adds from its files.
+
+use wintux_core::font::{self, Font};
+use wintux_core::text;
+
+use super::text::metrics;
+use crate::api::error::{Error, success, value_or};
+use crate::api::kernel32::{locate_existing, read_path};
+use crate::api::{Export, export};
+use crate::call::call_game;
+use crate::guest::Address;
+use crate::{state, thread};
+
+pub fn exports() -> Vec<Export> {
+    vec![
+        export("AddFontResourceA", 4, add_font_resource as extern "stdcall" fn(_) -> _),
+        export("EnumFontFamiliesA", 16, enum_font_families as extern "stdcall" fn(_, _, _, _) -> _),
+        export("RemoveFontResourceA", 4, remove_font_resource as extern "stdcall" fn(_) -> _),
+    ]
+}
+
+/// Returns how many fonts the file has.
+extern "stdcall" fn add_font_resource(path: Address) -> u32 {
+    let add = || {
+        let path = read_path(path)?;
+        let data = locate_existing(&path)?.read()?;
+        let Some(place) = font::add_file(data) else {
+            state::get().report.add_not_found(format!("a font that is not TrueType: {path}"));
+            return Err(Error::INVALID_PARAMETER);
+        };
+        state::get().gdi().font_files.push((path, place));
+        Ok(1)
+    };
+    value_or(0, add())
+}
+
+extern "stdcall" fn remove_font_resource(path: Address) -> i32 {
+    let remove = || {
+        let path = read_path(path)?.to_string();
+        let mut gdi = state::get().gdi();
+        let found = gdi.font_files.iter().position(|(added, _)| text::same_name(&added.to_string(), &path));
+        let (_, place) = gdi.font_files.swap_remove(found.ok_or(Error::FILE_NOT_FOUND)?);
+        font::remove_file(place);
+        Ok(())
+    };
+    success(remove())
+}
+
+/// Tells the program about each font, or about the one with this name, until it returns zero. Returns the last value
+/// that the program returned.
+extern "stdcall" fn enum_font_families(_context: u32, name: Address, callback: u32, value: u32) -> u32 {
+    const NAME_SIZE: u32 = 0x100;
+    const RASTER: u32 = 1;
+    const TRUETYPE: u32 = 4;
+    // `ENUMLOGFONTA`: `LOGFONTA`, the whole name of the font, and its style. Then its measures.
+    const FACE: usize = 28;
+    const WHOLE_NAME: usize = 60;
+    const STYLE: usize = 124;
+    const METRICS: u32 = 156;
+    const SIZE: u32 = METRICS + 96;
+    let name = if name == Address(0) { None } else { name.read_text(NAME_SIZE).ok().flatten() };
+    let name = name.map(|name| text::decode(&name)).filter(|name| !name.is_empty());
+    let mut answer = 1;
+    for name in font::installed(name.as_deref()) {
+        let (font, measures) = thread::with_whole_precision(|| {
+            let font = Font::named(&name, 0, 0, 400);
+            (font, metrics(&font))
+        });
+        let mut description = vec![0; SIZE as usize];
+        let mut put = |at: usize, bytes: &[u8]| description[at..at + bytes.len()].copy_from_slice(bytes);
+        for (at, number) in [(0, font.height), (4, font.widths().0), (16, 400)] {
+            put(at, &number.to_le_bytes());
+        }
+        // The kind of font: with letters of any width, as in the measures.
+        put(27, &measures[51..52]);
+        let mut letters = text::encode(&name).unwrap_or_default();
+        letters.truncate(31);
+        put(FACE, &letters);
+        put(WHOLE_NAME, &letters);
+        put(STYLE, b"Regular");
+        put(METRICS as usize, &measures);
+        let Ok(place) = state::get().heaps().take(SIZE) else { return value_or(0, Err(Error::NOT_ENOUGH_MEMORY)) };
+        let written = Address(place).write(&description);
+        if written.is_ok() {
+            let kind = if font.is_truetype() { TRUETYPE } else { RASTER };
+            answer = call_game(callback, [place, place + METRICS, kind, value]);
+        }
+        state::get().heaps().give_back(place);
+        if answer == 0 || written.is_err() {
+            break;
+        }
+    }
+    answer
+}

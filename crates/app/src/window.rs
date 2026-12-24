@@ -8,7 +8,10 @@ mod wayland;
 mod x11;
 
 pub use menu::language;
-pub use open::{ask_buttons, choose_disc_for_box, show_failure, stop_asking, tell_copied_from_disc};
+pub use open::{
+    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, show_failure, stop_asking,
+    tell_copied_from_disc, tell_file_is_outside,
+};
 
 /// Whether the game has a window on the screen, where the user may not see the terminal.
 /// What the user chose in the window, which is saved when `wintux` ends.
@@ -79,21 +82,27 @@ pub fn run() -> io::Result<std::convert::Infallible> {
         clock::wait_for_screen();
         window.read_events()?;
         window.open_chosen()?;
-        let (has_cursor, drawn) = {
+        let (has_cursor, drawn, view) = {
             let windows = state::get().windows();
-            (windows.has_cursor() && !hides_pointer(), windows.drawn_cursor().filter(|_| !hides_pointer()))
+            let drawn = windows.drawn_cursor().filter(|_| !hides_pointer());
+            (windows.has_cursor() && !hides_pointer(), drawn, state::get().display().view(&windows))
         };
+        window.corner = view.map_or((0, 0), |view| (view.x.cast_signed(), view.y.cast_signed()));
         // The pointer of the screen shows the cursors of Windows; the ones of the game are drawn on the picture.
         window.screen.show_cursor(has_cursor && drawn.is_none() || window.is_in_menu)?;
         let moved = state::get().windows().moved.take();
+        let moved = moved.map(|(x, y)| (x - window.corner.0, y - window.corner.1));
         if let Some(position) = moved
-            && window.holder.game_moved(position, window.is_full)
+            && window.holder.game_moved(position, window.is_full, clock::milliseconds())
         {
             window.move_pointer(position)?;
         }
         let mut picture = state::get().display().picture();
         if let (Some(picture), Some((cursor, position))) = (picture.as_mut(), drawn) {
             cursor.draw(picture, position);
+        }
+        if let (Some(whole), Some(view)) = (&picture, view) {
+            picture = Some(whole.part(view.x, view.y, view.width, view.height));
         }
         if let Some(picture) = picture.as_mut() {
             window.show_notes(picture);
@@ -198,6 +207,8 @@ struct Window {
     asked_to_close: bool,
     /// The size of the last picture of the game.
     space: Option<(u32, u32)>,
+    /// Where that picture starts in the screen of the game.
+    corner: (i32, i32),
     /// What the game does with the pointer, when it puts it back again and again.
     holder: Holder,
     /// The games played last, in the order of the menu.
@@ -265,6 +276,7 @@ impl Window {
             is_outside: false,
             asked_to_close: false,
             space: None,
+            corner: (0, 0),
             holder: Holder::default(),
             recent,
             volume_until: None,
@@ -315,8 +327,8 @@ impl Window {
     fn pointer(&mut self, x: i32, y: i32) -> Option<Input> {
         let space = self.space?;
         let real = view::picture_position(self.area(), space, x, y - self.top.cast_signed());
-        let (x, y) = self.holder.seen(real, space);
-        Some(Input::Pointer { x, y })
+        let (x, y) = self.holder.seen(real, space, clock::milliseconds());
+        Some(Input::Pointer { x: x + self.corner.0, y: y + self.corner.1 })
     }
 
     /// What the user did, if it is for the game and not for `wintux`.

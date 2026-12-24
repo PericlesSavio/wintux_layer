@@ -1,6 +1,8 @@
 //! `kernel32.dll`: files, memory, processes and threads.
 
+mod atoms;
 mod characters;
+mod console;
 mod critical_sections;
 mod drives;
 mod exceptions;
@@ -16,9 +18,11 @@ mod resources;
 mod search;
 mod system;
 mod temporary;
-mod threads;
+pub(super) mod threads;
 mod time;
+mod wide;
 
+pub use atoms::global_add_atom;
 pub use characters::uppercase;
 pub use files::{locate_existing, read_path};
 pub use process::exit;
@@ -29,6 +33,8 @@ use super::Export;
 
 pub fn exports() -> Vec<Export> {
     let mut all = characters::exports();
+    all.extend(atoms::exports());
+    all.extend(console::exports());
     all.extend(critical_sections::exports());
     all.extend(drives::exports());
     all.extend(resources::exports());
@@ -46,5 +52,6 @@ pub fn exports() -> Vec<Export> {
     all.extend(temporary::exports());
     all.extend(threads::exports());
     all.extend(time::exports());
+    all.extend(wide::exports());
     all
 }

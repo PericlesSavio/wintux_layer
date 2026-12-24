@@ -34,7 +34,7 @@ const PAGE_WRITECOPY: u32 = 0x08;
 const FILE_MAP_COPY: u32 = 0x01;
 const FILE_MAP_READ: u32 = 0x04;
 
-extern "stdcall" fn create_file_mapping(
+pub extern "stdcall" fn create_file_mapping(
     file: u32,
     _security: u32,
     protection: u32,

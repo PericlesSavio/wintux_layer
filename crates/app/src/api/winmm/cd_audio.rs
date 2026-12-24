@@ -117,6 +117,7 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
             const OF_TRACK: u32 = 0x10;
             const NUMBER_OF_TRACKS: u32 = 3;
             const MODE: u32 = 4;
+            const HAS_DISC: u32 = 5;
             const READY: u32 = 7;
             const STOPPED: u32 = 525;
             const PLAYING: u32 = 526;
@@ -138,6 +139,7 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
                 },
                 MODE if player.is_playing() => PLAYING,
                 MODE => STOPPED,
+                HAS_DISC => state::get().folder.disc().is_some().into(),
                 READY => TRUE.cast_unsigned(),
                 _ => {
                     not_found(&format!(
@@ -204,9 +206,13 @@ fn music_disc() -> Result<Arc<Image>, u32> {
     }
 }
 
-/// The length of a track of music, in minutes, seconds and sectors, from the lowest byte.
+/// The length of a track, in minutes, seconds and sectors, from the lowest byte.
+/// The one of the data, the first, has a length too: Icarus asks for all of them, and stops at an error.
 fn length(number: u32) -> Result<u32, u32> {
     let sectors = match state::get().folder.disc().as_deref() {
+        Some(Disc::Image(image)) if number == 1 && image.music.iter().all(|track| track.number != 1) => {
+            Some(image.sectors)
+        }
         Some(Disc::Image(image)) => image
             .music
             .iter()

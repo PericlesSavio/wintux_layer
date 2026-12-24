@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use wintux_core::path::WindowsPath;
 use wintux_core::text;
 
-use super::files::{locate, read_path};
+use super::files::{locate, read_path, read_path_text};
 use crate::api::error::{Error, success, value_or};
 use crate::api::{Export, export};
 use crate::folder::Place;
@@ -17,9 +17,14 @@ use crate::teb;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("GetProcessVersion", 4, get_process_version as extern "stdcall" fn(_) -> _),
         export("CreateProcessA", 40, create_process as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _) -> _),
+        export("FatalAppExitA", 8, fatal_app_exit as extern "stdcall" fn(_, _) -> _),
+        export("WinExec", 8, win_exec as extern "stdcall" fn(_, _) -> _),
         export("ExitProcess", 4, exit_process as extern "stdcall" fn(_) -> _),
         export("GetCommandLineA", 0, get_command_line as extern "stdcall" fn() -> _),
+        export("SearchPathA", 24, search_path as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("GetExitCodeProcess", 8, get_exit_code_process as extern "stdcall" fn(_, _) -> _),
         export("GetFullPathNameA", 16, get_full_path_name as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetCurrentDirectoryA", 8, get_current_directory as extern "stdcall" fn(_, _) -> _),
         export("GetWindowsDirectoryA", 8, get_windows_directory as extern "stdcall" fn(_, _) -> _),
@@ -53,6 +58,13 @@ extern "stdcall" fn set_priority_class(process: u32, _class: u32) -> i32 {
     success(if process == THIS_PROCESS { Ok(()) } else { Err(Error::INVALID_HANDLE) })
 }
 
+/// The only process is this one, which did not end.
+extern "stdcall" fn get_exit_code_process(process: u32, code: Address) -> i32 {
+    const STILL_ACTIVE: u32 = 0x103;
+    let is_this = process == THIS_PROCESS;
+    success(if is_this { code.write_u32(STILL_ACTIVE).map_err(Error::from) } else { Err(Error::INVALID_HANDLE) })
+}
+
 /// Only the program itself can be ended: it runs alone.
 extern "stdcall" fn terminate_process(process: u32, code: u32) -> i32 {
     if process == THIS_PROCESS {
@@ -76,7 +88,7 @@ extern "stdcall" fn get_current_process_id() -> u32 {
 }
 
 /// What the program wrote for its authors goes to the report.
-extern "stdcall" fn output_debug_string(text: Address) {
+pub extern "stdcall" fn output_debug_string(text: Address) {
     const LIMIT: u32 = 1024;
     let report = &state::get().report;
     if report.is_wanted
@@ -105,7 +117,7 @@ extern "stdcall" fn get_command_line() -> Address {
 }
 
 /// Returns the length of the path or, when it does not fit, the size needed with the final zero.
-extern "stdcall" fn get_current_directory(size: u32, buffer: Address) -> u32 {
+pub extern "stdcall" fn get_current_directory(size: u32, buffer: Address) -> u32 {
     let path = ansi(&state::get().current_folder());
     let needed = length(&path);
     if size < needed {
@@ -117,22 +129,68 @@ extern "stdcall" fn get_current_directory(size: u32, buffer: Address) -> u32 {
 /// The whole path of a file, from the current folder, without checking that it exists. The size of the path without its
 /// end, or, when it does not fit, the size that it needs with its end. `name_at` receives where the name of the file
 /// starts, after the last `\`.
-extern "stdcall" fn get_full_path_name(name: Address, size: u32, buffer: Address, name_at: Address) -> u32 {
-    let give = || {
-        let path = ansi(&read_path(name)?);
-        let needed = length(&path);
-        if size < needed {
-            return Ok(needed);
+pub extern "stdcall" fn get_full_path_name(name: Address, size: u32, buffer: Address, name_at: Address) -> u32 {
+    value_or(0, read_path(name).and_then(|path| give_path(&path, size, buffer, name_at)))
+}
+
+/// Writes a path and where its last name starts, or returns the room that it needs, with its end.
+fn give_path(path: &WindowsPath, size: u32, buffer: Address, name_at: Address) -> Result<u32, Error> {
+    let path = ansi(path);
+    let needed = length(&path);
+    if size < needed {
+        return Ok(needed);
+    }
+    buffer.write(&path)?;
+    if name_at != Address(0) {
+        let start = path.iter().rposition(|&byte| byte == b'\\').map_or(0, |at| at + 1);
+        let is_root = start == path.len() - 1;
+        name_at.write_u32(if is_root { 0 } else { buffer.0 + length(&path[..start]) })?;
+    }
+    Ok(needed - 1)
+}
+
+/// Looks for a file in folders separated by `;` or, without them, where Windows looks for programs. The ending is for
+/// a name without one.
+extern "stdcall" fn search_path(
+    folders: Address,
+    name: Address,
+    ending: Address,
+    size: u32,
+    buffer: Address,
+    name_at: Address,
+) -> u32 {
+    let search = || {
+        let mut name = read_path_text(name)?;
+        if ending != Address(0) && !name.rsplit(['\\', '/']).next().is_some_and(|last| last.contains('.')) {
+            name.push_str(&read_path_text(ending)?);
         }
-        buffer.write(&path)?;
-        if name_at != Address(0) {
-            let start = path.iter().rposition(|&byte| byte == b'\\').map_or(0, |at| at + 1);
-            let is_root = start == path.len() - 1;
-            name_at.write_u32(if is_root { 0 } else { buffer.0 + length(&path[..start]) })?;
+        let current = state::get().current_folder().clone();
+        let folders = if folders == Address(0) {
+            let program = {
+                let modules = state::get().modules();
+                modules.path(modules.program())
+            };
+            let program = program.map(|mut path| {
+                path.parts.pop();
+                path
+            });
+            let windows = ["C:\\WINDOWS\\SYSTEM", "C:\\WINDOWS"].map(|path| WindowsPath::parse(path, &current).ok());
+            program.into_iter().chain([current.clone()]).chain(windows.into_iter().flatten()).collect()
+        } else {
+            const LONGEST: u32 = 0x8000;
+            let list = folders.read_text(LONGEST)?.ok_or(Error::FILENAME_EXCED_RANGE)?;
+            let list = text::decode(&list);
+            list.split(';').filter_map(|folder| WindowsPath::parse(folder, &current).ok()).collect::<Vec<_>>()
+        };
+        for folder in folders {
+            let path = WindowsPath::parse(&name, &folder)?;
+            if matches!(locate(&path), Ok(Place::Exists(_))) {
+                return give_path(&path, size, buffer, name_at);
+            }
         }
-        Ok(needed - 1)
+        Err(Error::FILE_NOT_FOUND)
     };
-    value_or(0, give())
+    value_or(0, search())
 }
 
 /// The same as in the environment, `windir`.
@@ -154,7 +212,7 @@ fn give_folder(folder: &[u8], buffer: Address, size: u32) -> u32 {
     value_or(0, buffer.write(folder).map(|()| needed - 1).map_err(Error::from))
 }
 
-extern "stdcall" fn set_current_directory(path: Address) -> i32 {
+pub extern "stdcall" fn set_current_directory(path: Address) -> i32 {
     success(change_folder(path))
 }
 
@@ -169,7 +227,7 @@ fn change_folder(path: Address) -> Result<(), Error> {
     Ok(())
 }
 
-extern "stdcall" fn get_module_file_name(module: u32, buffer: Address, size: u32) -> u32 {
+pub extern "stdcall" fn get_module_file_name(module: u32, buffer: Address, size: u32) -> u32 {
     let path = {
         let modules = state::get().modules();
         modules.path(if module == 0 { modules.program() } else { module })
@@ -205,7 +263,7 @@ fn length(text: &[u8]) -> u32 {
 }
 
 /// Only one program runs at a time, so starting another one always fails. Games say so and go on.
-extern "stdcall" fn create_process(
+pub extern "stdcall" fn create_process(
     file: Address,
     command: Address,
     _process_security: u32,
@@ -222,4 +280,24 @@ extern "stdcall" fn create_process(
     let name = name.map(|name| text::decode(&name)).unwrap_or_default();
     state::get().report.add_not_found(format!("another program, which is not supported yet: {name}"));
     success(Err(Error::FILE_NOT_FOUND))
+}
+
+/// The oldest way to start another program. Returns an error below 32, which here is the one of a missing file.
+extern "stdcall" fn win_exec(command: Address, _shown: u32) -> u32 {
+    create_process(Address(0), command, 0, 0, 0, 0, 0, 0, 0, 0);
+    Error::FILE_NOT_FOUND.0
+}
+
+/// Tells the user why the program cannot go on, and ends it.
+extern "stdcall" fn fatal_app_exit(_action: u32, message: Address) -> u32 {
+    const LONGEST: u32 = 4096;
+    const CODE: u32 = 3;
+    let message = message.read_text(LONGEST).ok().flatten().unwrap_or_default();
+    report::fail(&text::decode(&message));
+    report::end(CODE)
+}
+
+/// The version of Windows that a program was made for: 4.0, as all those of the time.
+extern "stdcall" fn get_process_version(_process: u32) -> u32 {
+    4 << 16
 }

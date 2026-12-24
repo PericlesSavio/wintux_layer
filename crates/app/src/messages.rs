@@ -44,9 +44,9 @@ pub const WM_NCCREATE: u32 = 0x81;
 pub const WM_NCDESTROY: u32 = 0x82;
 pub const WM_KEYDOWN: u32 = 0x100;
 pub const WM_KEYUP: u32 = 0x101;
-const WM_CHAR: u32 = 0x102;
+pub const WM_CHAR: u32 = 0x102;
 pub const WM_SYSKEYDOWN: u32 = 0x104;
-const WM_SYSKEYUP: u32 = 0x105;
+pub const WM_SYSKEYUP: u32 = 0x105;
 pub const WM_COMMAND: u32 = 0x111;
 pub const WM_TIMER: u32 = 0x113;
 /// From a key pressed together with Alt to the usual one.
@@ -66,6 +66,8 @@ pub struct Class {
     pub name: String,
     pub procedure: u32,
     pub cursor: u32,
+    /// The brush that paints its inside, or zero.
+    pub background: u32,
     /// How many bytes each window has for the program to use.
     pub window_bytes: usize,
     /// Whether its windows are told about double clicks.
@@ -77,6 +79,8 @@ pub struct Window {
     pub procedure: u32,
     /// The cursor of its class.
     pub cursor: u32,
+    /// The brush of its class.
+    pub background: u32,
     pub has_double_clicks: bool,
     pub module: u32,
     pub style: u32,
@@ -99,6 +103,9 @@ pub struct Window {
 
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
+
+/// Where the buttons are in `DIMOUSESTATE`, after the three axes, in the order of `Button`.
+const MOUSE_BUTTONS: std::ops::Range<u8> = 12..16;
 
 /// The messages that wait for one thread.
 struct Queue {
@@ -145,6 +152,11 @@ pub struct Windows {
     pub motion: (i32, i32),
     /// The keys that went down or up, for DirectInput.
     pub key_changes: Changes,
+    /// The same for the mouse: how far it went, and its buttons.
+    pub mouse_changes: Changes,
+    /// Set when the keyboard and the mouse change, for a game that asked DirectInput for it.
+    pub key_event: Option<Arc<Signal>>,
+    pub mouse_event: Option<Arc<Signal>>,
     /// The keys and the buttons that are down.
     keys: BTreeMap<u8, Key>,
     /// The last character that each key wrote.
@@ -234,6 +246,64 @@ impl Windows {
     pub fn below(&self, handle: Option<u32>) -> Option<u32> {
         let mut before = self.windows.range(..handle.unwrap_or(u32::MAX)).rev();
         before.find(|(_, window)| window.style & WS_CHILD == 0).map(|(&next, _)| next)
+    }
+
+    /// Where a window is on the screen: left, top, right and bottom.
+    pub fn place(&self, handle: u32) -> Option<[i32; 4]> {
+        let window = self.windows.get(&handle)?;
+        let (mut x, mut y, mut current) = (window.x, window.y, window);
+        while current.style & WS_CHILD != 0
+            && let Some(parent) = self.windows.get(&current.parent)
+        {
+            (x, y) = (x.saturating_add(parent.x), y.saturating_add(parent.y));
+            current = parent;
+        }
+        Some([x, y, x.saturating_add(window.width), y.saturating_add(window.height)])
+    }
+
+    /// The windows inside another one, directly or not, from the oldest.
+    pub fn inside(&self, parent: u32) -> Vec<u32> {
+        let is_inside = |window: &Window| {
+            let mut next = (window.style & WS_CHILD != 0).then_some(window.parent);
+            while let Some(handle) = next.filter(|&handle| handle != parent) {
+                let holder = self.windows.get(&handle).filter(|holder| holder.style & WS_CHILD != 0);
+                next = holder.map(|holder| holder.parent);
+            }
+            next.is_some()
+        };
+        self.windows.iter().filter(|(_, window)| is_inside(window)).map(|(&handle, _)| handle).collect()
+    }
+
+    /// The windows directly inside another one, from the oldest.
+    pub fn children(&self, parent: u32) -> Vec<u32> {
+        let is_it = |window: &Window| window.style & WS_CHILD != 0 && window.parent == parent;
+        self.windows.iter().filter(|(_, window)| is_it(window)).map(|(&handle, _)| handle).collect()
+    }
+
+    /// For a window inside another one, the one behind it there, if there is any. `None` for a window of the screen.
+    pub fn next_inside(&self, handle: u32) -> Option<Option<u32>> {
+        let window = self.windows.get(&handle).filter(|window| window.style & WS_CHILD != 0)?;
+        Some(self.children(window.parent).into_iter().rfind(|&other| other < handle))
+    }
+
+    /// The windows of the screen that a thread made.
+    pub fn of_thread(&self, thread: u32) -> Vec<u32> {
+        let is_it = |window: &Window| window.thread == thread && window.style & WS_CHILD == 0;
+        self.windows.iter().filter(|(_, window)| is_it(window)).map(|(&handle, _)| handle).collect()
+    }
+
+    /// All the visible windows, from the oldest.
+    pub fn visible(&self) -> Vec<u32> {
+        let visible = self.windows.iter().filter(|(_, window)| window.style & WS_VISIBLE != 0);
+        visible.map(|(&handle, _)| handle).collect()
+    }
+
+    /// Where the only window on the screen is, when there is one alone.
+    pub fn only_place(&self) -> Option<[i32; 4]> {
+        let is_shown = |window: &Window| window.style & (WS_CHILD | WS_VISIBLE) == WS_VISIBLE;
+        let mut shown = self.windows.iter().filter(|(_, window)| is_shown(window));
+        let (&handle, _) = shown.next()?;
+        if shown.next().is_some() { None } else { self.place(handle) }
     }
 
     /// The first window of the screen with a class and a title, each of them only when it is given.
@@ -346,6 +416,19 @@ impl Windows {
         self.known.contains(&code)
     }
 
+    /// The program says how the keys are: down with the highest bit, turned on with the lowest one.
+    pub fn set_keys(&mut self, states: &[u8]) {
+        for (code, state) in (0..=u8::MAX).zip(states) {
+            for (keys, bit) in [(&mut self.known, 0x80), (&mut self.turned_on, 1)] {
+                if state & bit == 0 {
+                    keys.remove(&code);
+                } else {
+                    keys.insert(code);
+                }
+            }
+        }
+    }
+
     /// Whether a key, or a button of the mouse by its code, is down now, whatever the program read from its messages.
     pub fn is_down_now(&self, code: u8) -> bool {
         let button = match code {
@@ -403,7 +486,8 @@ impl Windows {
                 let was_down = self.keys.contains_key(&key.code);
                 // A key held down repeats its message, and does not change.
                 if was_down != is_down {
-                    self.key_changes.add(&key, is_down, time);
+                    self.key_changes.add_key(&key, is_down, time);
+                    self.key_event.iter().for_each(|event| event.set());
                 }
                 let has_alt = self.keys.contains_key(&Key::ALT) && !self.keys.contains_key(&Key::CONTROL);
                 if is_down {
@@ -436,8 +520,12 @@ impl Windows {
                 if self.pointer == (x, y) {
                     return;
                 }
-                self.motion = (self.motion.0 + x - self.pointer.0, self.motion.1 + y - self.pointer.1);
+                let gone = (x - self.pointer.0, y - self.pointer.1);
+                self.motion = (self.motion.0 + gone.0, self.motion.1 + gone.1);
+                self.mouse_changes.add_motion(0, gone.0, time, MOUSE_BUTTONS);
+                self.mouse_changes.add_motion(4, gone.1, time, MOUSE_BUTTONS);
                 self.pointer = (x, y);
+                self.mouse_event.iter().for_each(|event| event.set());
                 (WM_MOUSEMOVE, self.mouse_state(), self.pointer_details())
             }
             Input::Button { button, is_down } => {
@@ -445,6 +533,9 @@ impl Windows {
                 if is_down {
                     self.buttons.push(button);
                 }
+                self.mouse_event.iter().for_each(|event| event.set());
+                let place = MOUSE_BUTTONS.start + button as u8;
+                self.mouse_changes.add(place, if is_down { Changes::DOWN } else { 0 }, time);
                 let is_double = is_down && self.is_double_click(button, time);
                 let number = match button {
                     Button::Left => WM_LBUTTONDOWN,
@@ -622,6 +713,7 @@ mod tests {
     fn class_is_found_by_name_and_by_number_and_registered_once() {
         let mut windows = Windows::default();
         let class = |name: &str| Class {
+            background: 0,
             name: name.to_owned(),
             procedure: 7,
             cursor: 0,
@@ -640,6 +732,7 @@ mod tests {
 
     fn window() -> Window {
         Window {
+            background: 0,
             thread: 1,
             procedure: 0,
             cursor: 0,

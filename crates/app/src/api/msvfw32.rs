@@ -1,12 +1,15 @@
 //! `msvfw32.dll`: Video for Windows. Its own codecs decompress the videos of 256 colors: Microsoft Video 1, runs of
-//! one color, and points as they are. None is installed for a game to list.
+//! one color, and points as they are; and Cinepak and Windows Media Video 9 the ones of more colors. None is installed
+//! for a game to list.
 
 #![deny(unsafe_code)]
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use wintux_core::cinepak;
 use wintux_core::video::{self, Kind};
+use wintux_core::wmv9;
 
 use crate::api::error::FALSE;
 use crate::api::{Export, export, export_c};
@@ -30,10 +33,16 @@ const BAD_HANDLE: i32 = -8;
 
 /// A codec that the game opened, with the last frame, over which the next one is decoded.
 struct Decoder {
-    kind: Kind,
     width: usize,
     height: usize,
-    frame: Vec<u8>,
+    codec: Codec,
+}
+
+enum Codec {
+    /// 256 colors, and the points from the bottom row.
+    Indexed(Kind, Vec<u8>),
+    Cinepak(cinepak::Decoder),
+    Wmv9(Box<wmv9::Decoder>),
 }
 
 fn decoders() -> MutexGuard<'static, (u32, BTreeMap<u32, Decoder>)> {
@@ -63,12 +72,35 @@ fn read_format(format: Address) -> Option<Format> {
     })
 }
 
-/// The frames that a codec makes have the size of the ones it receives, and 256 colors.
+/// The frames that a codec makes have the size of the ones it receives; in 256 colors, or in more for the codecs of more colors.
 fn can_make(input: &Format, output: &Format) -> bool {
-    output.bits == 8
-        && output.compression == 0
-        && output.width == input.width
-        && output.height.unsigned_abs() == input.height.unsigned_abs()
+    let is_known = if has_more_colors(input) {
+        matches!((output.bits, output.compression), (16 | 24 | 32, 0) | (16 | 32, BIT_FIELDS))
+    } else {
+        output.bits == 8 && output.compression == 0
+    };
+    is_known && output.width == input.width && output.height.unsigned_abs() == input.height.unsigned_abs()
+}
+
+/// The format says itself where the bits of each color are.
+const BIT_FIELDS: u32 = 3;
+
+fn is_named(format: &Format, name: &[u8; 4]) -> bool {
+    format.compression.to_le_bytes().eq_ignore_ascii_case(name)
+}
+
+/// Whether its codec makes more than 256 colors.
+fn has_more_colors(format: &Format) -> bool {
+    is_named(format, b"cvid") || is_named(format, b"wmv3")
+}
+
+/// The bits of red, green and blue in a point.
+fn read_masks(address: Address, format: &Format) -> Option<[u32; 3]> {
+    match (format.compression, format.bits) {
+        (BIT_FIELDS, _) => address.after(HEADER_SIZE).and_then(Address::read_numbers).ok(),
+        (_, 16) => Some([0x7C00, 0x3E0, 0x1F]),
+        _ => Some([0xFF_0000, 0xFF00, 0xFF]),
+    }
 }
 
 /// Says that no codec is installed.
@@ -78,44 +110,61 @@ extern "stdcall" fn ic_info(_kind: u32, _handler: u32, _to: u32) -> i32 {
 
 /// `ICLocate(kind, handler, input, output, mode)`: a codec for frames of this format, into that one when it is
 /// given. Zero when there is none.
-extern "stdcall" fn ic_locate(_kind: u32, _handler: u32, input: Address, output: Address, _mode: u32) -> u32 {
+pub extern "stdcall" fn ic_locate(_kind: u32, _handler: u32, input: Address, output: Address, _mode: u32) -> u32 {
     let Some(format) = read_format(input) else { return 0 };
-    let kind = Kind::of(format.compression).filter(|_| format.bits == 8);
+    let height = usize::try_from(format.height.unsigned_abs()).unwrap_or(0);
+    let codec = if is_named(&format, b"cvid") {
+        Some(Codec::Cinepak(cinepak::Decoder::new(format.width, height)))
+    } else if is_named(&format, b"wmv3") {
+        let features = input.after(HEADER_SIZE).and_then(Address::read_u32).ok();
+        let decoder = features.and_then(|features| wmv9::Decoder::new(format.width, height, features.to_le_bytes()));
+        decoder.map(|decoder| Codec::Wmv9(Box::new(decoder)))
+    } else {
+        let frame = || vec![0; video::row_size(format.width) * height];
+        Kind::of(format.compression).filter(|_| format.bits == 8).map(|kind| Codec::Indexed(kind, frame()))
+    };
     let fits = output == Address(0) || read_format(output).is_some_and(|output| can_make(&format, &output));
-    let Some(kind) = kind.filter(|_| fits) else {
+    let Some(codec) = codec.filter(|_| fits) else {
         let [a, b, c, d] = format.compression.to_le_bytes().map(char::from);
         let what = format!("msvfw32.dll: a codec for {a}{b}{c}{d} of {} bits, or into the format asked", format.bits);
         state::get().report.add_not_found(what);
         return 0;
     };
-    let height = usize::try_from(format.height.unsigned_abs()).unwrap_or(0);
-    let frame = vec![0; video::row_size(format.width) * height];
     let mut decoders = decoders();
     decoders.0 += 1;
     let handle = decoders.0;
-    decoders.1.insert(handle, Decoder { kind, width: format.width, height, frame });
+    decoders.1.insert(handle, Decoder { width: format.width, height, codec });
     handle
 }
 
-extern "stdcall" fn ic_close(codec: u32) -> i32 {
+pub extern "stdcall" fn ic_close(codec: u32) -> i32 {
     if decoders().1.remove(&codec).is_some() { OK } else { BAD_HANDLE }
 }
 
 /// Starting, ending and checking a decompression need nothing. The format of the frames that come out, and their
-/// colors, are the ones of the frames that go in, without compression; without a place for them, their size.
-extern "stdcall" fn ic_send_message(codec: u32, message: u32, first: u32, second: u32) -> i32 {
-    const GET_FORMAT: u32 = 0x400A;
+/// colors, are the ones of the frames that go in, without compression; without a place for them, their size. The
+/// frames of more colors come out in 24 bits.
+pub extern "stdcall" fn ic_send_message(codec: u32, message: u32, first: u32, second: u32) -> i32 {
     const QUERY: u32 = 0x400B;
     const BEGIN: u32 = 0x400C;
     const END: u32 = 0x400E;
     const GET_PALETTE: u32 = 0x401E;
-    let Some((width, height)) = decoders().1.get(&codec).map(|decoder| (decoder.width, decoder.height)) else {
-        return BAD_HANDLE;
-    };
+    let find = |decoder: &Decoder| (decoder.width, decoder.height, !matches!(decoder.codec, Codec::Indexed(..)));
+    let Some((width, height, has_more_colors)) = decoders().1.get(&codec).map(find) else { return BAD_HANDLE };
     let (input, output) = (Address(first), Address(second));
     match message {
         QUERY | BEGIN | END => OK,
-        GET_FORMAT | GET_PALETTE => {
+        GET_FORMAT if has_more_colors => {
+            if output == Address(0) {
+                return HEADER_SIZE.cast_signed();
+            }
+            let image_size = u32::try_from(cinepak::row_size(width, 3) * height).unwrap_or(0);
+            let width = u32::try_from(width).unwrap_or(0);
+            let height = input.after(8).and_then(Address::read_u32).unwrap_or(0);
+            let header = [HEADER_SIZE, width, height, 1 | 24 << 16, 0, image_size, 0, 0, 0, 0];
+            if output.write_numbers(&header).is_err() { BAD_FORMAT } else { OK }
+        }
+        GET_FORMAT | GET_PALETTE if !has_more_colors => {
             let Some(colors) = read_colors(input) else { return BAD_FORMAT };
             let count = u32::try_from(colors.len() / 4).unwrap_or(0);
             if output == Address(0) {
@@ -142,8 +191,11 @@ extern "stdcall" fn ic_send_message(codec: u32, message: u32, first: u32, second
     }
 }
 
+/// `ICM_DECOMPRESS_GET_FORMAT`.
+pub const GET_FORMAT: u32 = 0x400A;
+
 /// `BITMAPINFOHEADER`.
-const HEADER_SIZE: u32 = 40;
+pub const HEADER_SIZE: u32 = 40;
 
 /// The colors after a `BITMAPINFOHEADER`: as many as it says, or all 256.
 fn read_colors(format: Address) -> Option<Vec<u8>> {
@@ -157,7 +209,7 @@ fn read_colors(format: Address) -> Option<Vec<u8>> {
 
 /// `ICDecompress(codec, flags, input format, data, output format, points)`. The frame goes to the points from the
 /// bottom row, or from the top one when the height of the output is negative.
-extern "C" fn ic_decompress(
+pub extern "C" fn ic_decompress(
     codec: u32,
     _flags: u32,
     input: Address,
@@ -165,26 +217,38 @@ extern "C" fn ic_decompress(
     output: Address,
     to: Address,
 ) -> i32 {
-    let (Some(input), Some(output)) = (read_format(input), read_format(output)) else { return BAD_FORMAT };
-    if !can_make(&input, &output) {
-        return BAD_FORMAT;
-    }
+    let (Some(input), Some(format)) = (read_format(input), read_format(output)) else { return BAD_FORMAT };
+    let Some(masks) = read_masks(output, &format).filter(|_| can_make(&input, &format)) else { return BAD_FORMAT };
     let mut decoders = decoders();
     let Some(decoder) = decoders.1.get_mut(&codec) else { return BAD_HANDLE };
-    let row = video::row_size(decoder.width);
     // Without compression, the size may be left at zero.
-    let size = if input.size == 0 { row * decoder.height } else { usize::try_from(input.size).unwrap_or(0) };
+    let whole = video::row_size(decoder.width) * decoder.height;
+    let size = if input.size == 0 { whole } else { usize::try_from(input.size).unwrap_or(0) };
     let mut bytes = vec![0; size];
     if data.read(&mut bytes).is_err() {
         return BAD_FORMAT;
     }
-    video::decode(decoder.kind, &bytes, decoder.width, decoder.height, &mut decoder.frame);
-    let rows = decoder.frame.chunks(row);
-    let written = if output.height < 0 {
-        let row = u32::try_from(row).unwrap_or(u32::MAX);
-        rows.rev().zip(0..).try_for_each(|(points, index)| to.after(index * row)?.write(points))
-    } else {
-        to.write(&decoder.frame)
+    let width = decoder.width;
+    let to_rows = |points: &[cinepak::Color]| {
+        cinepak::rows(points, width, usize::try_from(format.bits / 8).unwrap_or(0), masks).rev().collect()
     };
-    if written.is_err() { BAD_FORMAT } else { OK }
+    // From the bottom row.
+    let mut rows: Vec<Vec<u8>> = match &mut decoder.codec {
+        Codec::Indexed(kind, frame) => {
+            video::decode(*kind, &bytes, decoder.width, decoder.height, frame);
+            frame.chunks(video::row_size(decoder.width)).map(<[u8]>::to_vec).collect()
+        }
+        Codec::Cinepak(codec) => {
+            codec.decode(&bytes);
+            to_rows(codec.points())
+        }
+        Codec::Wmv9(codec) => {
+            codec.decode(&bytes);
+            to_rows(&codec.points())
+        }
+    };
+    if format.height < 0 {
+        rows.reverse();
+    }
+    if to.write(&rows.concat()).is_err() { BAD_FORMAT } else { OK }
 }

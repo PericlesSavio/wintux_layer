@@ -10,7 +10,7 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use wintux_core::pulse::{self, COOKIE_SIZE, Message};
-use wintux_core::sound::{self, CHANNELS, RATE, Voice, Volume, WaveFormat};
+use wintux_core::sound::{self, CHANNELS, RATE, Voice, Volume, WaveFormat, WaveVolume};
 
 use crate::guest::Address;
 use crate::music;
@@ -29,6 +29,8 @@ pub struct Sound {
     pub volume: Volume,
     /// The devices of `waveOutOpen`, by their handle.
     pub wave_outs: BTreeMap<u32, WaveOut>,
+    /// What the game chose for the whole device of waves, which DirectSound uses too, by its number.
+    pub wave_volume: WaveVolume,
     /// All that was heard, when it is to be saved.
     heard: Vec<u8>,
 }
@@ -47,6 +49,7 @@ pub struct WaveOut {
     /// Set when the device opens, closes and finishes a block (`CALLBACK_EVENT`).
     pub event: Option<Arc<Signal>>,
     pub blocks: VecDeque<Block>,
+    pub volume: WaveVolume,
 }
 
 /// A block of `waveOutWrite`: its `WAVEHDR`, and what of it is still to be heard.
@@ -113,7 +116,12 @@ impl Sound {
         // `waveOut` is apart from DirectSound and from its volume, as the music.
         let mut waves = vec![[0.0; CHANNELS]; frames];
         for device in self.wave_outs.values_mut() {
-            device.mix(&mut waves);
+            let mut wave = vec![[0.0; CHANNELS]; frames];
+            device.mix(&mut wave);
+            device.volume.apply(&mut wave);
+            for (all, one) in waves.as_flattened_mut().iter_mut().zip(wave.as_flattened()) {
+                *all += one;
+            }
         }
         for buffer in self.buffers.values_mut() {
             let memory = Address(buffer.memory);
@@ -122,12 +130,16 @@ impl Sound {
                 let _ = memory.after(offset).and_then(|from| from.read(into));
             });
         }
-        // The music of the disc has a volume of its own.
         let all = sound::gain(self.primary.as_ref().map_or(0, |primary| primary.volume));
+        for (sum, wave) in sums.as_flattened_mut().iter_mut().zip(waves.as_flattened()) {
+            *sum = *sum * all + wave;
+        }
+        self.wave_volume.apply(&mut sums);
+        // The music of the disc has a volume of its own.
         for (index, sums) in sums.iter_mut().enumerate() {
             let music = music.get(index).copied().unwrap_or_default();
-            for ((sum, music), wave) in sums.iter_mut().zip(music).zip(waves[index]) {
-                *sum = *sum * all + music + wave;
+            for (sum, music) in sums.iter_mut().zip(music) {
+                *sum += music;
             }
         }
         self.volume.apply(&mut sums);

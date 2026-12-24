@@ -54,6 +54,8 @@ pub struct Sheet {
     /// As the sheet writes it: usually only a name, in the folder of the sheet.
     pub file: String,
     pub layout: Layout,
+    /// Where the data ends in the file, in bytes, or nothing when it goes to the end of the file.
+    pub end: Option<u64>,
     pub music: Vec<Music>,
 }
 
@@ -109,18 +111,21 @@ impl fmt::Display for Error {
 /// same file, which have the same size in every sheet that is known.
 pub fn read(text: &str) -> Result<Sheet, Error> {
     let tracks = read_tracks(text)?;
-    let data = tracks.iter().find_map(|track| Some((track, track.data?, track.start?)));
-    let Some((track, (size, data), start)) = data else { return Err(Error::NoData) };
+    // Where a track ends: the next one in the same file, from what comes before its own sound.
+    let end = |index: usize| {
+        let next = tracks.get(index + 1).filter(|next| next.file == tracks[index].file)?;
+        Some(next.before.or(next.start)? * u64::from(next.size()))
+    };
+    let data = tracks.iter().enumerate().find_map(|(index, track)| Some((index, track, track.data?, track.start?)));
+    let Some((index, track, (size, data), start)) = data else { return Err(Error::NoData) };
+    let data_end = end(index);
     let layout = Layout { start: start * u64::from(size), size, data };
     let music = tracks.iter().enumerate().filter(|(_, track)| track.data.is_none());
     let music = music.filter_map(|(index, track)| {
         let start = track.start? * u64::from(track.size());
-        // The next track in the same file, from what comes before its own sound.
-        let next = tracks.get(index + 1).filter(|next| next.file == track.file);
-        let end = next.and_then(|next| Some(next.before.or(next.start)? * u64::from(next.size())));
-        Some(Music { number: track.number, file: track.file.to_owned(), start, end })
+        Some(Music { number: track.number, file: track.file.to_owned(), start, end: end(index) })
     });
-    Ok(Sheet { file: track.file.to_owned(), layout, music: music.collect() })
+    Ok(Sheet { file: track.file.to_owned(), layout, end: data_end, music: music.collect() })
 }
 
 fn read_tracks(text: &str) -> Result<Vec<Track<'_>>, Error> {
@@ -212,7 +217,7 @@ mod tests {
         let sheet = "FILE \"Star Craft (Disc 1).bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n";
         let found = read(sheet).unwrap();
         let file = "Star Craft (Disc 1).bin".to_owned();
-        assert_eq!(found, Sheet { file, layout: Layout::of(&whole_start(1)), music: Vec::new() });
+        assert_eq!(found, Sheet { file, layout: Layout::of(&whole_start(1)), end: None, music: Vec::new() });
         let sheet = "file game.bin binary\ntrack 1 mode2/2352\nindex 01 00:02:01\n";
         assert_eq!(read(sheet).unwrap().layout, Layout { start: 151 * 2352, size: 2352, data: 24 });
         // Numbers of one digit, as in the sheet of Take No Prisoners.
@@ -239,9 +244,10 @@ mod tests {
         let sheet = "FILE \"g.bin\" BINARY\n TRACK 01 MODE1/2352\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n PREGAP 00:02:00\n \
             INDEX 01 07:09:00\n TRACK 3 AUDIO\n INDEX 00 08:00:00\n INDEX 01 08:02:00\n TRACK 04 AUDIO\n \
             INDEX 01 09:00:00\nFILE \"h.bin\" BINARY\n TRACK 05 AUDIO\n INDEX 01 00:00:00\n";
-        let music = read(sheet).unwrap().music;
+        let Sheet { end, music, .. } = read(sheet).unwrap();
         let at = |minutes: u64, seconds: u64| (minutes * 60 + seconds) * 75 * 2352;
         let track = |number, file: &str, start, end| Music { number, file: file.to_owned(), start, end };
+        assert_eq!(end, Some(at(7, 9)), "the data");
         assert_eq!(
             music,
             [

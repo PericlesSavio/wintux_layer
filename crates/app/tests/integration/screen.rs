@@ -60,6 +60,20 @@ fn text_and_lines_of_gdi_are_drawn_on_the_screen() {
     for (letter, left) in [(b'A', 100), (b'g', 108)] {
         Font::default().dots(letter).for_each(|(x, y)| set(left + x, 100 + y, 1));
     }
+    // The bitmap in memory: a copy of "Ag" on gray, and white from column 24 on. It is copied to three places, cut by
+    // the corner of the screen in the second.
+    let letters: Vec<_> = [(b'A', 0), (b'g', 8)]
+        .iter()
+        .flat_map(|&(letter, left)| Font::default().dots(letter).map(move |(x, y)| (left + x, y)))
+        .collect();
+    for (x, y) in (0..30).flat_map(|x| (0..16).map(move |y| (x, y))) {
+        let color = if x >= 24 || letters.contains(&(x, y)) { 1 } else { 5 };
+        set(200 + x, 100 + y, color);
+        set(348 + x, 104 + y, color);
+        if x >= 10 && y < 10 {
+            set(x - 10, 470 + y, color);
+        }
+    }
     // Centered at 290 and moved by the viewport (10, 5).
     for (letter, left) in [(b'H', 292), (b'i', 300)] {
         Font::default().dots(letter).for_each(|(x, y)| set(left + x, 400 + y, 1));
@@ -87,6 +101,84 @@ fn text_and_lines_of_gdi_are_drawn_on_the_screen() {
     assert_eq!((found_width, found_height), (width, height));
     for (position, (found, expected)) in found.into_iter().zip(expected).enumerate() {
         assert_eq!(found, colors[expected], "at {}, {}", position % width, position / width);
+    }
+}
+
+#[test]
+fn windows_are_drawn_without_direct_draw() {
+    let folder = empty_folder("screen_without_ddraw");
+    let picture = folder.join("picture.png");
+    let program = compile_exe("without_ddraw", &folder);
+    let output = wintux([Path::new("--capture"), Path::new("15"), &picture, &program]);
+    let answer = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && answer == "ok", "{answer} {}", String::from_utf8_lossy(&output.stderr));
+    let (width, height, colors) = read_picture(&picture);
+    assert_eq!((width, height), (640, 480));
+    // The window inside the main one starts at 120, 60. Outside of it, what matters is that nothing was drawn.
+    let (black, red, green, blue, white) = ([0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]);
+    for ((x, y), color) in [
+        ((119, 60), black),
+        ((120, 60), blue),
+        ((339, 169), blue),
+        ((340, 169), black),
+        ((130, 70), red),
+        ((131, 70), green),
+        ((130, 71), blue),
+        ((131, 71), white),
+        ((149, 79), red),
+        ((150, 79), green),
+        ((159, 89), white),
+        ((160, 89), blue),
+        ((170, 70), [255, 0, 255]),
+        ((171, 71), white),
+        ((180, 70), [255, 255, 0]),
+        ((190, 70), green),
+        ((200, 70), blue),
+    ] {
+        assert_eq!(colors[y * width + x], color, "at {x}, {y}");
+    }
+}
+
+#[test]
+fn only_the_window_of_the_game_is_shown_with_its_figures() {
+    let folder = empty_folder("screen_figures");
+    let picture = folder.join("picture.png");
+    let program = compile_exe("figures", &folder);
+    let output = wintux([Path::new("--capture"), Path::new("15"), &picture, &program]);
+    let answer = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && answer == "ok", "{answer} {}", String::from_utf8_lossy(&output.stderr));
+    let (width, height, colors) = read_picture(&picture);
+    assert_eq!((width, height), (200, 150));
+    let (black, red, green, blue, white) = ([0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]);
+    for ((x, y), color) in [
+        // The rectangle, without its right and bottom.
+        ((10, 10), red),
+        ((29, 19), red),
+        ((11, 11), blue),
+        ((30, 19), black),
+        // The ellipse.
+        ((40, 10), black),
+        ((50, 10), red),
+        ((40, 20), red),
+        ((50, 20), blue),
+        // The polygon and the lines, without their last point.
+        ((70, 20), red),
+        ((74, 14), blue),
+        ((88, 28), black),
+        ((105, 10), red),
+        ((110, 19), red),
+        ((110, 20), black),
+        ((120, 15), green),
+        ((125, 15), black),
+        ((145, 15), white),
+        // The pictures.
+        ((10, 40), red),
+        ((29, 49), green),
+        ((10, 50), blue),
+        ((29, 59), white),
+        ((45, 45), white),
+    ] {
+        assert_eq!(colors[y * width + x], color, "at {x}, {y}");
     }
 }
 

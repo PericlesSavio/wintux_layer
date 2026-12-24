@@ -111,12 +111,16 @@ unsafe fn remember(record: *mut u32) {
 }
 
 /// Continues after the instruction, of `EBX` bytes, with 77 in EAX.
-unsafe extern "C" fn skip(record: *mut u32, _: u32, context: *mut u32, _: u32) -> u32 {
+unsafe extern "C" fn skip(record: *mut u32, frame: u32, context: *mut u32, _: u32) -> u32 {
     // SAFETY: Windows gives both structures.
     unsafe {
         // Repeats a pending float exception, if there is one: the handler must be able to use the FPU.
         asm!("fwait");
         remember(record);
+        // The C++ library changes what the newest frame has after it, which must not be the one of this handler.
+        let newest: *const u32;
+        asm!("mov {}, fs:[0]", out(reg) newest);
+        check("frame of the system", newest.addr() < frame as usize && *newest == frame);
         check("address of the exception", *context.add(EIP) == seen(2));
         *context.add(EIP) += *context.add(EBX);
         *context.add(EAX) = 77;

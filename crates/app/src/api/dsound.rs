@@ -5,6 +5,7 @@
 use wintux_core::sound::{RATES, SILENCE, Voice, WAVE_FORMAT_SIZE, WaveFormat, is_valid_rate};
 
 use crate::api::com::{Failure, code, count, free, new_object, query_interface, unsupported};
+use crate::api::wide::widen;
 use crate::api::{Export, Interface, export};
 use crate::call::call_game;
 use crate::guest::Address;
@@ -20,6 +21,8 @@ const BAD_FORMAT: Failure = of_direct_sound(100);
 pub fn exports() -> Vec<Export> {
     vec![
         export("DirectSoundCreate", 12, direct_sound_create as extern "stdcall" fn(_, _, _) -> _),
+        export("DirectSoundCreate8", 12, direct_sound_create as extern "stdcall" fn(_, _, _) -> _),
+        export("DirectSoundEnumerateW", 8, enumerate_wide as extern "stdcall" fn(_, _) -> _),
         export("DirectSoundEnumerateA", 8, enumerate as extern "stdcall" fn(_, _) -> _),
     ]
 }
@@ -27,12 +30,21 @@ pub fn exports() -> Vec<Export> {
 /// Tells the game about the only card, which is the one that Windows lists first: without a number (`GUID`), and
 /// named so, with no module.
 extern "stdcall" fn enumerate(callback: u32, context: u32) -> u32 {
-    const NAME: &[u8] = b"Primary Sound Driver\0";
-    let size = u32::try_from(NAME.len()).unwrap_or(u32::MAX);
+    enumerate_as(CARD, 1, callback, context)
+}
+
+extern "stdcall" fn enumerate_wide(callback: u32, context: u32) -> u32 {
+    enumerate_as(&widen(CARD), 2, callback, context)
+}
+
+const CARD: &[u8] = b"Primary Sound Driver\0";
+
+fn enumerate_as(name: &[u8], character_size: u32, callback: u32, context: u32) -> u32 {
+    let size = u32::try_from(name.len()).unwrap_or(u32::MAX);
     let Ok(place) = state::get().heaps().take(size) else { return Failure::OUT_OF_MEMORY.0 };
-    let result = Address(place).write(NAME).map_err(Failure::from).map(|()| {
+    let result = Address(place).write(name).map_err(Failure::from).map(|()| {
         // The module is the empty end of the name.
-        call_game(callback, [0, place, place + size - 1, context]);
+        call_game(callback, [0, place, place + size - character_size, context]);
     });
     state::get().heaps().give_back(place);
     code(result)
@@ -52,12 +64,15 @@ const DEVICE: Interface = Interface {
         "GetSpeakerConfig",
         "SetSpeakerConfig",
         "Initialize",
+        // Of `IDirectSound8`.
+        "VerifyCertification",
     ],
     methods: || {
         vec![
             export("QueryInterface", 12, query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, device_add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, device_release as extern "stdcall" fn(_) -> _),
+            export("Initialize", 8, initialize as extern "stdcall" fn(_, _) -> _),
             export("CreateSoundBuffer", 16, create_sound_buffer as extern "stdcall" fn(_, _, _, _) -> _),
             export("GetCaps", 8, get_caps as extern "stdcall" fn(_, _) -> _),
             export("DuplicateSoundBuffer", 12, duplicate_sound_buffer as extern "stdcall" fn(_, _, _) -> _),
@@ -90,10 +105,14 @@ const BUFFER: Interface = Interface {
         "Stop",
         "Unlock",
         "Restore",
+        // Of `IDirectSoundBuffer8`.
+        "SetFX",
+        "AcquireResources",
+        "GetObjectInPath",
     ],
     methods: || {
         vec![
-            export("QueryInterface", 12, query_interface as extern "stdcall" fn(_, _, _) -> _),
+            export("QueryInterface", 12, query_buffer_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, buffer_add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, buffer_release as extern "stdcall" fn(_) -> _),
             export("GetCurrentPosition", 12, get_current_position as extern "stdcall" fn(_, _, _) -> _),
@@ -115,11 +134,22 @@ const BUFFER: Interface = Interface {
 
 /// The card to use makes no difference: there is one output.
 extern "stdcall" fn direct_sound_create(_card: Address, to: Address, _outer: u32) -> u32 {
-    code(new_object(&DEVICE).and_then(|object| {
-        state::get().sound().devices.insert(object, 1);
-        sound::start();
-        Ok(to.write_u32(object)?)
-    }))
+    code(new_device(to))
+}
+
+/// `CLSID_DirectSound`, as it is in memory, for the games that create it by COM.
+pub const CLASS: [u8; 16] = *b"\x46\xd9\xd4\x47\xe8\x62\xcf\x11\x93\xbc\x44\x45\x53\x54\x00\x00";
+
+pub fn new_device(to: Address) -> Result<(), Failure> {
+    let object = new_object(&DEVICE)?;
+    state::get().sound().devices.insert(object, 1);
+    sound::start();
+    Ok(to.write_u32(object)?)
+}
+
+/// What COM creates has to choose its card before it is used. There is only one.
+extern "stdcall" fn initialize(_device: u32, _card: Address) -> u32 {
+    0
 }
 
 extern "stdcall" fn device_add_ref(device: u32) -> u32 {
@@ -158,8 +188,14 @@ extern "stdcall" fn get_caps(_device: u32, to: Address) -> u32 {
     code(describe())
 }
 
-/// Says how much the game may change the output, which here is only ours.
-extern "stdcall" fn set_cooperative_level(_device: u32, _window: u32, _level: u32) -> u32 {
+/// Says how much the game may change the output, which here is only ours. A game cannot write what goes to the speakers
+/// by itself, as with some sound cards in Windows: it uses a buffer then.
+extern "stdcall" fn set_cooperative_level(_device: u32, _window: u32, level: u32) -> u32 {
+    /// `DSSCL_WRITEPRIMARY`.
+    const WRITES_PRIMARY: u32 = 4;
+    if level == WRITES_PRIMARY {
+        return unsupported("DirectSound, to write in the primary buffer").0;
+    }
     0
 }
 
@@ -235,6 +271,18 @@ impl Sound {
 
 extern "stdcall" fn buffer_add_ref(buffer: u32) -> u32 {
     count(state::get().sound().users(buffer), true)
+}
+
+/// The buffer is the same one in DirectSound 8, with more functions at the end.
+extern "stdcall" fn query_buffer_interface(buffer: u32, id: Address, to: Address) -> u32 {
+    /// `IID_IDirectSoundBuffer8`, as it is in memory.
+    const BUFFER_8: [u8; 16] = *b"\x49\xa4\x25\x68\x24\x75\x82\x4d\x92\x0f\x50\xe3\x6a\xb3\xab\x1e";
+    let mut bytes = [0; 16];
+    if id.read(&mut bytes).is_ok() && bytes == BUFFER_8 && to.write_u32(buffer).is_ok() {
+        buffer_add_ref(buffer);
+        return 0;
+    }
+    query_interface(buffer, id, to)
 }
 
 extern "stdcall" fn buffer_release(buffer: u32) -> u32 {

@@ -40,6 +40,7 @@ unsafe extern "stdcall" {
     fn mmioSeek(file: u32, distance: i32, origin: i32) -> i32;
     fn mmioGetInfo(file: u32, info: *mut [u32; 18], flags: u32) -> u32;
     fn mmioAdvance(file: u32, info: *mut [u32; 18], flags: u32) -> u32;
+    fn mmioSetBuffer(file: u32, buffer: *mut u8, size: i32, flags: u32) -> u32;
     fn mmioSetInfo(file: u32, info: *const [u32; 18], flags: u32) -> u32;
     fn mmioClose(file: u32, flags: u32) -> u32;
     fn timeBeginPeriod(milliseconds: u32) -> u32;
@@ -152,6 +153,13 @@ extern "C" fn start() -> ! {
             "set",
             mmioSetInfo(wave, &info, 0) == 0 && mmioRead(wave, header.as_mut_ptr(), 9) == 5 && header[..5] == *b"defgh",
         );
+        // A buffer that Windows makes, and one of the game, both smaller than the data.
+        check("back", mmioSeek(wave, 44, 0) == 44 && mmioSetBuffer(wave, null_mut(), 4, 0) == 0);
+        check("small", mmioGetInfo(wave, &mut info, 0) == 0 && mmioAdvance(wave, &mut info, 0) == 0);
+        check("its bytes", info[5] == 4 && (info[7] as *const [u8; 4]).read() == *b"abcd" && info[8] - info[7] == 4);
+        let mut own = [0u8; 2];
+        check("back again", mmioSeek(wave, 46, 0) == 46 && mmioSetBuffer(wave, own.as_mut_ptr(), 2, 0) == 0);
+        check("own", mmioGetInfo(wave, &mut info, 0) == 0 && mmioAdvance(wave, &mut info, 0) == 0 && own == *b"cd");
         check("closed", mmioClose(wave, 0) == 0 && mmioClose(wave, 0) == 5);
         check("period", timeBeginPeriod(1) == 0);
         let mut periods = [0; 2];

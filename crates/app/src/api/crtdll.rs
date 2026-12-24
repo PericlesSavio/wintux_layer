@@ -23,13 +23,20 @@ pub fn exports() -> Vec<Export> {
 const MAX_TEXT: u32 = 0x10_0000;
 const NULL: Address = Address(0);
 
-fn read_text(from: Address) -> Option<Vec<u8>> {
+pub(super) fn read_text(from: Address) -> Option<Vec<u8>> {
     from.read_text(MAX_TEXT).ok().flatten()
 }
 
 pub(super) extern "C" fn toupper(character: i32) -> i32 {
     match u8::try_from(character) {
         Ok(byte) => byte.to_ascii_uppercase().into(),
+        Err(_) => character,
+    }
+}
+
+pub(super) extern "C" fn tolower(character: i32) -> i32 {
+    match u8::try_from(character) {
+        Ok(byte) => byte.to_ascii_lowercase().into(),
         Err(_) => character,
     }
 }
@@ -44,7 +51,7 @@ extern "C" fn strupr(to: Address) -> Address {
 }
 
 /// Where a text is inside another one, or null.
-extern "C" fn strstr(place: Address, wanted: Address) -> Address {
+pub(super) extern "C" fn strstr(place: Address, wanted: Address) -> Address {
     let (Some(text), Some(wanted)) = (read_text(place), read_text(wanted)) else { return NULL };
     if wanted.is_empty() {
         return place;

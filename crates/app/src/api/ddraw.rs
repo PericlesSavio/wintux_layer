@@ -10,7 +10,7 @@ use crate::api::com::{Failure, code, count, free, new_object, query_interface, r
 use crate::api::{Export, Interface, d3d, export, gdi32, user32};
 use crate::call::call_game;
 use crate::clock;
-use crate::display::{Area, Clipper, Display, GamePalette, Mode, Surface};
+use crate::display::{Area, Clipper, Display, GamePalette, Mode, Surface, new_version};
 use crate::guest::Address;
 use crate::linux::Access;
 use crate::state;
@@ -20,11 +20,11 @@ use crate::window;
 impl Failure {
     const CANNOT_ATTACH: Self = Self::of_direct_draw(110);
     const INVALID_MODE: Self = Self::of_direct_draw(120);
-    const INVALID_OBJECT: Self = Self::of_direct_draw(130);
+    pub const INVALID_OBJECT: Self = Self::of_direct_draw(130);
     const INVALID_PIXEL_FORMAT: Self = Self::of_direct_draw(145);
     const INVALID_RECT: Self = Self::of_direct_draw(150);
     const NO_COLOR_KEY: Self = Self::of_direct_draw(215);
-    const NOT_FOUND: Self = Self::of_direct_draw(255);
+    pub const NOT_FOUND: Self = Self::of_direct_draw(255);
     const SURFACE_BUSY: Self = Self::of_direct_draw(430);
     const PRIMARY_EXISTS: Self = Self::of_direct_draw(564);
     const NO_CLIPPER: Self = Self::of_direct_draw(568);
@@ -111,6 +111,7 @@ const DRAW: Interface = Interface {
             export("GetCaps", 12, get_caps as extern "stdcall" fn(_, _, _) -> _),
             export("GetDisplayMode", 8, get_display_mode as extern "stdcall" fn(_, _) -> _),
             export("RestoreDisplayMode", 4, restore_display_mode as extern "stdcall" fn(_) -> _),
+            export("FlipToGDISurface", 4, flip_to_gdi as extern "stdcall" fn(_) -> _),
             export("SetCooperativeLevel", 12, set_cooperative_level as extern "stdcall" fn(_, _, _) -> _),
             export("SetDisplayMode", 16, set_display_mode as extern "stdcall" fn(_, _, _, _) -> _),
             export("WaitForVerticalBlank", 12, wait_for_vertical_blank as extern "stdcall" fn(_, _, _) -> _),
@@ -315,6 +316,7 @@ const SURFACE: Interface = Interface {
             export("BltFast", 24, blt_fast as extern "stdcall" fn(_, _, _, _, _, _) -> _),
             export("Flip", 12, flip as extern "stdcall" fn(_, _, _) -> _),
             export("GetAttachedSurface", 12, get_attached_surface as extern "stdcall" fn(_, _, _) -> _),
+            export("EnumAttachedSurfaces", 12, enum_attached_surfaces as extern "stdcall" fn(_, _, _) -> _),
             export("AddAttachedSurface", 8, add_attached_surface as extern "stdcall" fn(_, _) -> _),
             export("GetPixelFormat", 8, get_pixel_format as extern "stdcall" fn(_, _) -> _),
             export("GetDC", 8, surface_get_dc as extern "stdcall" fn(_, _) -> _),
@@ -361,7 +363,16 @@ const SURFACE4: Interface = Interface {
         }
         order
     },
-    methods: || (SURFACE.methods)(),
+    methods: || {
+        let mut methods = (SURFACE.methods)();
+        for method in &mut methods {
+            if method.name == "EnumAttachedSurfaces" {
+                *method =
+                    export("EnumAttachedSurfaces", 12, enum_attached_surfaces4 as extern "stdcall" fn(_, _, _) -> _);
+            }
+        }
+        methods
+    },
 };
 
 const PALETTE: Interface = Interface {
@@ -404,6 +415,7 @@ const CLIPPER: Interface = Interface {
 
 /// The driver to use makes no difference: there is one screen.
 extern "stdcall" fn direct_draw_create(_driver: Address, to: Address, _outer: u32) -> u32 {
+    gdi32::close_screen();
     code(new_object(&DRAW).and_then(|object| {
         state::get().display().draws.insert(object, 1);
         Ok(to.write_u32(object)?)
@@ -431,7 +443,7 @@ extern "stdcall" fn set_cooperative_level(_draw: u32, window: u32, flags: u32) -
 }
 
 /// What the screens of the time offered.
-const SIZES: [(u32, u32); 6] = [(320, 200), (320, 240), (512, 384), (640, 480), (800, 600), (1024, 768)];
+pub const SIZES: [(u32, u32); 6] = [(320, 200), (320, 240), (512, 384), (640, 480), (800, 600), (1024, 768)];
 
 extern "stdcall" fn set_display_mode(_draw: u32, width: u32, height: u32, bits: u32) -> u32 {
     let format = Format::from_bits(bits).filter(|_| SIZES.contains(&(width, height)));
@@ -448,7 +460,7 @@ extern "stdcall" fn restore_display_mode(_draw: u32) -> u32 {
     0
 }
 
-fn change_mode(mode: Mode) {
+pub fn change_mode(mode: Mode) {
     let window = {
         let mut display = state::get().display();
         if display.mode == mode {
@@ -457,7 +469,13 @@ fn change_mode(mode: Mode) {
         display.mode = mode;
         display.window
     };
+    gdi32::change_screen();
     user32::cover_screen(window);
+}
+
+/// The windows of GDI are always drawn on the surface that is on the screen.
+extern "stdcall" fn flip_to_gdi(_draw: u32) -> u32 {
+    0
 }
 
 extern "stdcall" fn wait_for_vertical_blank(_draw: u32, _flags: u32, _event: u32) -> u32 {
@@ -539,6 +557,12 @@ fn describe_format(format: Format) -> [u32; 8] {
     match format {
         Format::Indexed => [32, RGB | PALETTE_8_BITS, 0, 8, 0, 0, 0, 0],
         Format::Rgb565 => [32, RGB, 0, 16, 0xF800, 0x07E0, 0x001F, 0],
+        // These are only of bitmaps in memory.
+        Format::Rgb555 => [32, RGB, 0, 16, 0x7C00, 0x03E0, 0x001F, 0],
+        Format::Rgb888 => [32, RGB, 0, 24, 0xFF_0000, 0xFF00, 0xFF, 0],
+        Format::Rgb8888 => [32, RGB, 0, 32, 0xFF_0000, 0xFF00, 0xFF, 0],
+        Format::Argb8888 => [32, RGB | ALPHA_PIXELS, 0, 32, 0xFF_0000, 0xFF00, 0xFF, 0xFF00_0000],
+        Format::Argb1555 => [32, RGB | ALPHA_PIXELS, 0, 16, 0x7C00, 0x03E0, 0x001F, 0x8000],
         Format::Argb4444 => [32, RGB | ALPHA_PIXELS, 0, 16, 0x0F00, 0x00F0, 0x000F, 0xF000],
     }
 }
@@ -549,7 +573,7 @@ fn describe(surface: &Surface, size: u32) -> Description {
     description[FLAGS] = HAS_CAPABILITIES | HAS_HEIGHT | HAS_WIDTH | HAS_PITCH | HAS_PIXEL_FORMAT;
     description[HEIGHT] = surface.height;
     description[WIDTH] = surface.width;
-    description[PITCH] = surface.pitch();
+    description[PITCH] = surface.pitch;
     if let Some(key) = surface.key {
         description[FLAGS] |= HAS_SOURCE_KEY;
         description[KEY..KEY + 2].fill(key);
@@ -661,7 +685,15 @@ fn new_surface(description: &Description) -> Result<u32, Failure> {
     let place = if asked & SYSTEM_MEMORY == 0 { VIDEO_MEMORY } else { SYSTEM_MEMORY };
     let kind = if asked & TEXTURE == 0 { OFF_SCREEN } else { 0 };
     let capabilities = asked & !(SYSTEM_MEMORY | VIDEO_MEMORY) | kind | place;
-    add_surface(interface, Mode { width, height, format }, capabilities, Vec::new())
+    let size = Mode { width, height, format };
+    if !has(HAS_PIXELS) {
+        return add_surface(interface, size, capabilities, Vec::new());
+    }
+    let (pixels, pitch) = (description[PIXELS], description[PITCH]);
+    if !has(HAS_PITCH) || pixels == 0 || !(width * format.bytes()..=0x1_0000).contains(&pitch) {
+        return Err(Failure::INVALID_PARAMETERS);
+    }
+    add_surface_on(interface, size, capabilities, Vec::new(), (Address(pixels), pitch, true))
 }
 
 /// Of 16 bits: only memory where the game keeps the depth of each point, with two bytes each, as in 16-bit colors.
@@ -706,19 +738,36 @@ fn read_format(description: &Description) -> Result<Format, Failure> {
             && (*format == Format::Indexed || wanted[4..7] == known[4..7])
             && (wanted[1] & ALPHA_PIXELS == 0 || wanted[7] == known[7])
     };
-    [Format::Indexed, Format::Rgb565, Format::Argb4444].into_iter().find(is_it).ok_or_else(|| {
+    [Format::Indexed, Format::Rgb565, Format::Argb4444, Format::Argb1555].into_iter().find(is_it).ok_or_else(|| {
         unsupported(&format!("pixel format {wanted:x?}"));
         Failure::INVALID_PIXEL_FORMAT
     })
 }
 
 fn add_surface(interface: &Interface, size: Mode, capabilities: u32, back: Vec<u32>) -> Result<u32, Failure> {
-    let mut surface = Surface {
+    let pitch = (size.width * size.format.bytes()).next_multiple_of(8);
+    let bytes = pitch * size.height;
+    let pixels = Address(state::get().heaps().take(bytes)?);
+    pixels.clear(bytes)?;
+    add_surface_on(interface, size, capabilities, back, (pixels, pitch, false))
+}
+
+/// With its pixels in this place, with this many bytes from one row to the next one, and whether the game lent it.
+fn add_surface_on(
+    interface: &Interface,
+    size: Mode,
+    capabilities: u32,
+    back: Vec<u32>,
+    (pixels, pitch, is_lent): (Address, u32, bool),
+) -> Result<u32, Failure> {
+    let surface = Surface {
         users: 1,
         width: size.width,
         height: size.height,
         format: size.format,
-        pixels: Address(0),
+        pixels,
+        pitch,
+        is_lent,
         capabilities,
         key: None,
         palette: None,
@@ -727,18 +776,62 @@ fn add_surface(interface: &Interface, size: Mode, capabilities: u32, back: Vec<u
         back,
         depth: None,
         is_primary: capabilities & PRIMARY != 0,
+        version: new_version(),
     };
-    let bytes = surface.pitch() * surface.height;
-    surface.pixels = Address(state::get().heaps().take(bytes)?);
-    surface.pixels.clear(bytes)?;
     let object = new_object(interface)?;
     state::get().display().surfaces.insert(object, surface);
     Ok(object)
 }
 
+/// The surface on the screen and the one that waits to be shown, for Direct3D 8. The first one has the other, which has
+/// the one with the depths.
+pub fn new_screen(interface: &Interface, mode: Mode, has_depth: bool) -> Result<(u32, u32), Failure> {
+    let back = add_surface(interface, mode, BACK_BUFFER | FLIP | COMPLEX | VIDEO_MEMORY, Vec::new())?;
+    if has_depth {
+        let depth = add_surface(interface, mode, DEPTH_BUFFER | VIDEO_MEMORY, Vec::new())?;
+        with_surface(back, |back| {
+            back.depth = Some(depth);
+            Ok(())
+        })?;
+    }
+    let capabilities = PRIMARY | VISIBLE | FRONT_BUFFER | FLIP | COMPLEX | VIDEO_MEMORY;
+    Ok((add_surface(interface, mode, capabilities, vec![back])?, back))
+}
+
+/// A picture of Direct3D 8: a level of a texture, or only memory.
+pub fn new_picture(interface: &Interface, size: Mode, is_in_memory: bool) -> Result<u32, Failure> {
+    if !(1..=MAX_SIDE).contains(&size.width) || !(1..=MAX_SIDE).contains(&size.height) {
+        return Err(Failure::INVALID_PARAMETERS);
+    }
+    add_surface(interface, size, if is_in_memory { SYSTEM_MEMORY } else { TEXTURE }, Vec::new())
+}
+
+impl Surface {
+    pub fn is_for_depth(&self) -> bool {
+        self.capabilities & DEPTH_BUFFER != 0
+    }
+
+    pub fn is_in_memory(&self) -> bool {
+        self.capabilities & SYSTEM_MEMORY != 0
+    }
+
+    pub fn is_texture(&self) -> bool {
+        self.capabilities & TEXTURE != 0
+    }
+}
+
 /// Uses a surface, with the screen locked.
-fn with_surface<T>(surface: u32, action: impl FnOnce(&mut Surface) -> Result<T, Failure>) -> Result<T, Failure> {
+pub fn with_surface<T>(surface: u32, action: impl FnOnce(&mut Surface) -> Result<T, Failure>) -> Result<T, Failure> {
     state::get().display().surfaces.get_mut(&surface).ok_or(Failure::INVALID_OBJECT).and_then(action)
+}
+
+/// `IID_IDirectDrawSurface4`, as it is in memory.
+const SURFACE4_ID: [u8; 16] = *b"\x30\x86\x2b\x0b\x35\xad\xd0\x11\x8e\xa6\x00\x60\x97\x97\xea\x5b";
+
+/// A surface of DirectX 6 with the colors of the screen, for the frames of a film.
+pub fn new_plain_surface((width, height): (u32, u32)) -> Result<u32, Failure> {
+    let format = state::get().display().mode.format;
+    add_surface(&SURFACE4, Mode { width, height, format }, OFF_SCREEN | SYSTEM_MEMORY, Vec::new())
 }
 
 /// A surface is also a texture of Direct3D.
@@ -749,6 +842,12 @@ extern "stdcall" fn surface_query_interface(surface: u32, id: Address, to: Addre
         && state::get().display().surfaces.contains_key(&surface)
     {
         return code(d3d::new_texture(surface, to));
+    }
+    // The surfaces of DirectX 6 are asked for by their own number too.
+    let is_newest = || Address(surface).read_u32().ok() == state::get().modules().table(&SURFACE4).ok();
+    if bytes == SURFACE4_ID && is_newest() {
+        surface_add_ref(surface);
+        return code(to.write_u32(surface).map_err(Failure::from));
     }
     query_interface(surface, id, to)
 }
@@ -769,7 +868,9 @@ fn release_surface(display: &mut Display, handle: u32) -> u32 {
         }
         if let Some(surface) = display.surfaces.remove(&handle) {
             free(handle);
-            free(surface.pixels.0);
+            if !surface.is_lent {
+                free(surface.pixels.0);
+            }
             if let Some(palette) = surface.palette {
                 release_palette(display, palette);
             }
@@ -805,7 +906,8 @@ extern "stdcall" fn surface_get_dc(surface: u32, to: Address) -> u32 {
     code(with_surface(surface, |_| Ok(())).and_then(|()| Ok(to.write_u32(gdi32::new_context(surface))?)))
 }
 
-extern "stdcall" fn surface_release_dc(_surface: u32, context: u32) -> u32 {
+extern "stdcall" fn surface_release_dc(surface: u32, context: u32) -> u32 {
+    mark_changed(surface);
     code(if gdi32::release_context(context) { Ok(()) } else { Err(Failure::INVALID_PARAMETERS) })
 }
 
@@ -860,18 +962,17 @@ extern "stdcall" fn lock(surface: u32, area: Address, to: Address, _flags: u32, 
             description[PIXELS] = surface.address(area.x, area.y)?.0;
             write_description(to, &description)?;
             surface.is_locked = true;
+            surface.version = new_version();
             Ok(())
         })
     }))
 }
 
 extern "stdcall" fn unlock(surface: u32, _pixels: u32) -> u32 {
-    code(with_surface(
-        surface,
-        |surface| {
-            if std::mem::take(&mut surface.is_locked) { Ok(()) } else { Err(Failure::NOT_LOCKED) }
-        },
-    ))
+    code(with_surface(surface, |surface| {
+        surface.version = new_version();
+        if std::mem::take(&mut surface.is_locked) { Ok(()) } else { Err(Failure::NOT_LOCKED) }
+    }))
 }
 
 extern "stdcall" fn get_attached_surface(surface: u32, capabilities: Address, to: Address) -> u32 {
@@ -885,6 +986,51 @@ extern "stdcall" fn get_attached_surface(surface: u32, capabilities: Address, to
         count(display.surfaces.get_mut(&found).map(|surface| &mut surface.users), true);
         Ok(())
     }))
+}
+
+extern "stdcall" fn enum_attached_surfaces(surface: u32, context: u32, callback: u32) -> u32 {
+    enumerate_attached(surface, DESC_SIZE, context, callback)
+}
+
+extern "stdcall" fn enum_attached_surfaces4(surface: u32, context: u32, callback: u32) -> u32 {
+    enumerate_attached(surface, DESC2_SIZE, context, callback)
+}
+
+/// Tells the game about the surfaces attached to one: its depth, and the next one of the ones that take turns on the
+/// screen, which are in a ring. Each is given with one more user, which the game has to release.
+fn enumerate_attached(surface: u32, size: u32, context: u32, callback: u32) -> u32 {
+    const GO_ON: u32 = 1;
+    let found: Vec<u32> = {
+        let mut display = state::get().display();
+        let Some(asked) = display.surfaces.get(&surface) else { return Failure::INVALID_OBJECT.0 };
+        let next = display.surfaces.iter().find_map(|(&front, first)| {
+            let ring: Vec<u32> = std::iter::once(front).chain(first.back.iter().copied()).collect();
+            let place = ring.iter().position(|&handle| handle == surface).filter(|_| ring.len() > 1)?;
+            ring.get((place + 1) % ring.len()).copied()
+        });
+        let found: Vec<u32> = next.into_iter().chain(asked.depth).collect();
+        for handle in &found {
+            count(display.surfaces.get_mut(handle).map(|surface| &mut surface.users), true);
+        }
+        found
+    };
+    let Ok(place) = state::get().heaps().take(DESC2_SIZE) else { return Failure::OUT_OF_MEMORY.0 };
+    let mut result = Ok(());
+    let mut goes_on = true;
+    for handle in found {
+        let description = state::get().display().surfaces.get(&handle).map(|surface| describe(surface, size));
+        match description {
+            Some(description) if goes_on => {
+                result = write_description(Address(place), &description);
+                goes_on = result.is_ok() && call_game(callback, [handle, place, context]) == GO_ON;
+            }
+            _ => {
+                surface_release(handle);
+            }
+        }
+    }
+    state::get().heaps().give_back(place);
+    code(result)
 }
 
 extern "stdcall" fn flip(surface: u32, target: u32, _flags: u32) -> u32 {
@@ -911,6 +1057,7 @@ extern "stdcall" fn set_color_key(surface: u32, flags: u32, key: Address) -> u32
         }
         // The game gives a range, of which the cards of the time only used the first color.
         surface.key = if key == Address(0) { None } else { Some(key.read_u32()?) };
+        surface.version = new_version();
         Ok(())
     }))
 }
@@ -930,6 +1077,7 @@ extern "stdcall" fn blt(target: u32, to: Address, source: u32, from: Address, fl
         COLOR_FILL => effects.after(FILL_COLOR).and_then(Address::read_u32).map_err(Failure::from).and_then(|color| {
             with_surface(target, |target| {
                 can_draw(target)?;
+                target.version = new_version();
                 Ok(target.fill(read_area(target, to)?, color)?)
             })
         }),
@@ -962,17 +1110,25 @@ extern "stdcall" fn blt_fast(target: u32, x: i32, y: i32, source: u32, from: Add
     })
 }
 
+/// The picture of the surface, if there is such a surface, is not the one that was there.
+fn mark_changed(surface: u32) {
+    if let Some(surface) = state::get().display().surfaces.get_mut(&surface) {
+        surface.version = new_version();
+    }
+}
+
 /// While the game writes to a surface by itself, the card cannot use it.
 fn can_draw(surface: &Surface) -> Result<(), Failure> {
     if surface.is_locked { Err(Failure::SURFACE_BUSY) } else { Ok(()) }
 }
 
 /// Copies between surfaces. `plan` chooses where to, where from and the color that is not copied.
-fn copy(
+pub fn copy(
     target: u32,
     source: u32,
     plan: impl FnOnce(&Surface, &Surface) -> Result<(Area, Area, Option<u32>), Failure>,
 ) -> Result<(), Failure> {
+    mark_changed(target);
     let display = state::get().display();
     let get = |handle| display.surfaces.get(&handle).ok_or(Failure::INVALID_OBJECT);
     let (target, source) = (get(target)?, get(source)?);

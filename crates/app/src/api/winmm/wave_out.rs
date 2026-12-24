@@ -2,12 +2,11 @@
 //! are mixed with the rest by `sound`, which gives them back when they end.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-use wintux_core::sound::{Voice, WaveFormat};
+use wintux_core::sound::{Voice, WaveFormat, WaveVolume};
 
 use crate::guest::{Address, BadAddress};
-use crate::sound::{BLOCK_DONE, BLOCK_FLAGS_AT, BLOCK_IN_QUEUE, Block, WaveOut};
+use crate::sound::{BLOCK_DONE, BLOCK_FLAGS_AT, BLOCK_IN_QUEUE, Block, Sound, WaveOut};
 use crate::state::{self, Object};
 
 const INVALID_HANDLE: u32 = 5;
@@ -84,7 +83,7 @@ fn open(to: Address, device: u32, format: Address, callback: u32, flags: u32) ->
     if let Some(event) = &event {
         event.set();
     }
-    sound.wave_outs.insert(handle, WaveOut { format, event, blocks: VecDeque::new() });
+    sound.wave_outs.insert(handle, WaveOut { format, event, blocks: VecDeque::new(), volume: WaveVolume::default() });
     drop(sound);
     crate::sound::start();
     Ok(())
@@ -103,21 +102,51 @@ pub extern "stdcall" fn wave_out_close(handle: u32) -> u32 {
     0
 }
 
-/// What the game chose, the left side in the low half and the right one in the high half. It is remembered but does not
-/// change the sound: the user changes the volume of all of it in the menu.
-static VOLUME: AtomicU32 = AtomicU32::new(u32::MAX);
-
-/// Only by the handle of an open device: there are no devices to name by their number.
-pub extern "stdcall" fn wave_out_get_volume(handle: u32, to: Address) -> u32 {
-    let give = || {
-        has_device(handle)?;
-        Ok(to.write_u32(VOLUME.load(Ordering::Relaxed))?)
-    };
-    give().err().unwrap_or(0)
+/// The volume of an open device, by its handle, or the one of all the waves, by the number of the only device.
+fn volume_of(sound: &mut Sound, device: u32) -> Result<&mut WaveVolume, u32> {
+    const WAVE_MAPPER: u32 = u32::MAX;
+    match device {
+        0 | WAVE_MAPPER => Ok(&mut sound.wave_volume),
+        _ => sound.wave_outs.get_mut(&device).map(|device| &mut device.volume).ok_or(INVALID_HANDLE),
+    }
 }
 
-pub extern "stdcall" fn wave_out_set_volume(handle: u32, volume: u32) -> u32 {
-    has_device(handle).map(|()| VOLUME.store(volume, Ordering::Relaxed)).err().unwrap_or(0)
+/// `WAVEOUTCAPSA`: every usual format, two channels, and a volume for each of them.
+pub extern "stdcall" fn wave_out_get_dev_caps(device: u32, to: Address, size: u32) -> u32 {
+    const BAD_DEVICE: u32 = 2;
+    const SIZE: usize = 52;
+    const NAME: &[u8] = b"WinTux";
+    const FORMATS: u32 = 0xFFF;
+    const VOLUMES: u32 = 0x0C;
+    if device != WAVE_MAPPER && device != 0 {
+        return BAD_DEVICE;
+    }
+    let mut caps = [0; SIZE];
+    // The maker, the product, and the version 4.0.
+    caps[..8].copy_from_slice(&[1, 0, 1, 0, 0, 4, 0, 0]);
+    caps[8..8 + NAME.len()].copy_from_slice(NAME);
+    caps[40..44].copy_from_slice(&FORMATS.to_le_bytes());
+    caps[44] = 2;
+    caps[48..].copy_from_slice(&VOLUMES.to_le_bytes());
+    let size = usize::try_from(size).unwrap_or(SIZE).min(SIZE);
+    result(to.write(&caps[..size]).map_err(u32::from))
+}
+
+/// There is only one device, the first.
+pub extern "stdcall" fn wave_out_get_id(device: u32, to: Address) -> u32 {
+    if !state::get().sound().wave_outs.contains_key(&device) {
+        return INVALID_HANDLE;
+    }
+    result(to.write_u32(0).map_err(u32::from))
+}
+
+pub extern "stdcall" fn wave_out_get_volume(device: u32, to: Address) -> u32 {
+    let volume = volume_of(&mut state::get().sound(), device).map(|volume| volume.0);
+    result(volume.and_then(|volume| Ok(to.write_u32(volume)?)))
+}
+
+pub extern "stdcall" fn wave_out_set_volume(device: u32, volume: u32) -> u32 {
+    result(volume_of(&mut state::get().sound(), device).map(|chosen| *chosen = WaveVolume(volume)))
 }
 
 fn flags_of(header: Address) -> Result<(Address, u32), u32> {

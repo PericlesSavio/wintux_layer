@@ -96,8 +96,9 @@ itself.
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE). The letters of the menu are from [Spleen](https://github.com/fcambus/spleen), by
-Frederic Cambus, with [its own license](assets/fonts/spleen-LICENSE.txt). The TrueType fonts that games ask for are
-drawn with [Liberation Sans](https://github.com/liberationfonts/liberation-fonts), under the
-[SIL Open Font License](assets/fonts/liberation-LICENSE.txt).
+Frederic Cambus, with [its own license](assets/fonts/spleen-LICENSE.txt). The TrueType fonts that games ask for, and
+do not bring, are drawn with [Liberation Sans](https://github.com/liberationfonts/liberation-fonts), under the
+[SIL Open Font License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media Video 9 are from
+[FFmpeg](https://ffmpeg.org), under the LGPL, version 2.1 or later.
 
 Copyright (C) 2026 Péricles S.

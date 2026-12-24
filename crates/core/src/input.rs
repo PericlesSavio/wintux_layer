@@ -7,23 +7,27 @@ use crate::keys::{Combo, Keys, Name};
 use std::collections::VecDeque;
 use std::time::Duration;
 
-/// A key that went down or up, as DirectInput tells it to the games that read the keyboard as a list of changes.
+/// A key or a button that went down or up, or how far the mouse went, as DirectInput tells it to the games that read
+/// the keyboard and the mouse as a list of changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change {
-    /// The scan code, with 0x80 added for the keys that came later.
+    /// Where it is in the state of the device. For a key, its scan code, with 0x80 added for the ones that came later.
     pub place: u8,
-    pub is_down: bool,
+    /// `DOWN` or zero, or how far the mouse went.
+    pub data: u32,
     /// Milliseconds, as `GetTickCount` counts them.
     pub time: u32,
     /// Counts the changes from 1.
     pub sequence: u32,
 }
 
-/// The last changes of the keys, for every reader, each one with what it has already read.
+/// The last changes of a device, for every reader, each one with what it has already read.
 #[derive(Default)]
 pub struct Changes {
     kept: VecDeque<Change>,
     last: u32,
+    /// The last change that some reader received.
+    taken: u32,
 }
 
 /// What a reader receives.
@@ -40,17 +44,42 @@ impl Changes {
     /// Enough for a game that stops reading for a while; older changes are forgotten.
     const KEPT: usize = 1024;
 
-    pub fn add(&mut self, key: &Key, is_down: bool, time: u32) {
+    /// In the data of a change, for a key or a button that went down.
+    pub const DOWN: u32 = 0x80;
+
+    pub fn add_key(&mut self, key: &Key, is_down: bool, time: u32) {
+        let place = key.scan | if key.is_extended { 0x80 } else { 0 };
+        self.add(place, if is_down { Self::DOWN } else { 0 }, time);
+    }
+
+    /// How far the mouse went on one axis. It is added to the last one that nobody received, since the mice of today
+    /// tell it far more often than the games of the time have room for.
+    pub fn add_motion(&mut self, place: u8, distance: i32, time: u32, buttons: std::ops::Range<u8>) {
+        if distance == 0 {
+            return;
+        }
+        let taken = self.taken;
+        let since_button = self.kept.iter_mut().rev().take_while(|change| {
+            change.sequence.wrapping_sub(taken).cast_signed() > 0 && !buttons.contains(&change.place)
+        });
+        match since_button.into_iter().find(|change| change.place == place) {
+            Some(change) => change.data = change.data.wrapping_add_signed(distance),
+            None => self.add(place, distance.cast_unsigned(), time),
+        }
+    }
+
+    pub fn add(&mut self, place: u8, data: u32, time: u32) {
         if self.kept.len() == Self::KEPT {
             self.kept.pop_front();
         }
         self.last = self.last.wrapping_add(1);
-        let place = key.scan | if key.is_extended { 0x80 } else { 0 };
-        self.kept.push_back(Change { place, is_down, time, sequence: self.last });
+        self.kept.push_back(Change { place, data, time, sequence: self.last });
     }
 
-    /// The number of the last change: a reader that starts now has seen it.
-    pub fn last(&self) -> u32 {
+    /// For a reader that starts now: the number of the last change, as if it had read it. What the mouse does next is
+    /// not added to that one, which nobody will read again.
+    pub fn skip(&mut self) -> u32 {
+        self.take_until(self.last);
         self.last
     }
 
@@ -61,6 +90,13 @@ impl Changes {
         let changes: Vec<Change> = new.iter().take(room.min(wanted)).copied().collect();
         let seen = changes.last().map_or(seen, |change| change.sequence);
         Read { overflowed: new.len() > room, seen, changes }
+    }
+
+    /// A reader will not ask for these changes again.
+    pub fn take_until(&mut self, seen: u32) {
+        if seen.wrapping_sub(self.taken).cast_signed() > 0 {
+            self.taken = seen;
+        }
     }
 }
 
@@ -490,14 +526,14 @@ mod tests {
     fn changes_are_read_once_by_each_reader() {
         let key = |scan, is_extended| Key { code: 0, scan, is_extended, written: written(None, None) };
         let mut changes = Changes::default();
-        changes.add(&key(0x1E, false), true, 10);
-        let late = changes.last();
-        changes.add(&key(0x48, true), true, 20);
-        changes.add(&key(0x1E, false), false, 30);
+        changes.add_key(&key(0x1E, false), true, 10);
+        let late = changes.skip();
+        changes.add_key(&key(0x48, true), true, 20);
+        changes.add_key(&key(0x1E, false), false, 30);
         let all = changes.read(0, 100, 100);
         assert_eq!(
-            all.changes.iter().map(|change| (change.place, change.is_down)).collect::<Vec<_>>(),
-            [(0x1E, true), (0xC8, true), (0x1E, false)]
+            all.changes.iter().map(|change| (change.place, change.data)).collect::<Vec<_>>(),
+            [(0x1E, 0x80), (0xC8, 0x80), (0x1E, 0)]
         );
         assert_eq!((all.seen, all.overflowed, all.changes[1].time), (3, false, 20));
         assert!(changes.read(all.seen, 100, 100).changes.is_empty());
@@ -507,10 +543,39 @@ mod tests {
         let small = changes.read(0, 1, 100);
         assert_eq!((small.changes.len(), small.overflowed), (1, true), "the reader keeps one");
         for time in 0..2000 {
-            changes.add(&key(2, false), time % 2 == 0, time);
+            changes.add_key(&key(2, false), time % 2 == 0, time);
         }
         let old = changes.read(0, 5000, 5000);
         assert_eq!((old.changes.len(), old.seen), (1024, 2003), "older changes are forgotten");
+    }
+
+    #[test]
+    fn motion_is_added_up_until_it_is_read() {
+        let buttons = 12..16;
+        let mut changes = Changes::default();
+        for _ in 0..500 {
+            changes.add_motion(0, 2, 10, buttons.clone());
+            changes.add_motion(4, -1, 10, buttons.clone());
+        }
+        let list = |changes: &Changes, seen| {
+            let read = changes.read(seen, 100, 100);
+            (read.changes.iter().map(|change| (change.place, change.data.cast_signed())).collect::<Vec<_>>(), read.seen)
+        };
+        let (first, seen) = list(&changes, 0);
+        assert_eq!((first, seen), (vec![(0, 1000), (4, -500)], 2));
+        changes.take_until(1);
+        changes.add_motion(0, 7, 20, buttons.clone());
+        changes.add_motion(4, -1, 20, buttons.clone());
+        // What was read stays as it was, and what goes after a button is not put before it.
+        assert_eq!(list(&changes, 0).0, [(0, 1000), (4, -501), (0, 7)]);
+        changes.add(12, Changes::DOWN, 30);
+        changes.add_motion(0, 5, 40, buttons.clone());
+        changes.add_motion(0, 0, 40, buttons);
+        assert_eq!(list(&changes, 1).0, [(4, -501), (0, 7), (12, 0x80), (0, 5)]);
+        // A reader that starts now receives only what comes next.
+        let seen = changes.skip();
+        changes.add_motion(0, 3, 50, 12..16);
+        assert_eq!(list(&changes, seen).0, [(0, 3)]);
     }
 
     #[test]

@@ -1,14 +1,23 @@
 //! What the system is like for all programs: its colors and its settings.
 
-use crate::api::error::{Error, FALSE, TRUE, success};
+use crate::api::error::{Error, FALSE, TRUE, success, value_or};
+use crate::api::kernel32::global_add_atom;
 use crate::api::{Export, export};
 use crate::guest::Address;
 use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("GetSysColorBrush", 4, get_sys_color_brush as extern "stdcall" fn(_) -> _),
+        export("RegisterClipboardFormatA", 4, register_name as extern "stdcall" fn(_) -> _),
+        export("RegisterWindowMessageA", 4, register_name as extern "stdcall" fn(_) -> _),
         export("GetSysColor", 4, get_sys_color as extern "stdcall" fn(_) -> _),
+        export("OpenClipboard", 4, open_clipboard as extern "stdcall" fn(_) -> _),
+        export("EmptyClipboard", 0, without_clipboard as extern "stdcall" fn() -> _),
+        export("CloseClipboard", 0, without_clipboard as extern "stdcall" fn() -> _),
+        export("SetClipboardData", 8, set_clipboard_data as extern "stdcall" fn(_, _) -> _),
         export("SystemParametersInfoA", 16, system_parameters_info as extern "stdcall" fn(_, _, _, _) -> _),
+        export("SystemParametersInfoW", 16, system_parameters_info as extern "stdcall" fn(_, _, _, _) -> _),
     ]
 }
 
@@ -26,6 +35,29 @@ pub fn system_color(index: u32) -> u32 {
 
 extern "stdcall" fn get_sys_color(index: u32) -> u32 {
     system_color(index)
+}
+
+/// A color plus one is its brush.
+extern "stdcall" fn get_sys_color_brush(index: u32) -> u32 {
+    index + 1
+}
+
+/// A number for a kind of message or of data, the same for every program that knows its name.
+extern "stdcall" fn register_name(name: Address) -> u32 {
+    global_add_atom(name).into()
+}
+
+/// What the game copies does not go to the other programs: the clipboard is always in use by another one.
+extern "stdcall" fn open_clipboard(_window: u32) -> i32 {
+    success(Err(Error::ACCESS_DENIED))
+}
+
+extern "stdcall" fn without_clipboard() -> i32 {
+    success(Err(Error::ACCESS_DENIED))
+}
+
+extern "stdcall" fn set_clipboard_data(_format: u32, _data: u32) -> u32 {
+    value_or(0, Err(Error::ACCESS_DENIED))
 }
 
 /// Games turn the screen saver and the saving of energy off while they run, and back on at the end. Those of Linux are

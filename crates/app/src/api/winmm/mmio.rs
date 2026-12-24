@@ -18,6 +18,8 @@ struct Open {
     /// Its buffer, in the memory of the game, and its size.
     buffer: u32,
     size: u32,
+    /// The game gave the buffer, and takes care of it.
+    is_of_the_game: bool,
     /// Where in the file the bytes of the buffer come from, and how many there are.
     buffered_from: u32,
     buffered: u32,
@@ -60,28 +62,51 @@ pub extern "stdcall" fn mmio_open(path: Address, info: Address, flags: u32) -> u
     if flags & MMIO_EXIST != 0 {
         return 1;
     }
-    let buffer = {
-        let mut heaps = state::get().heaps();
-        let heap = heaps.process().ok();
-        heap.and_then(|heap| heaps.allocate(heap, BUFFER_SIZE)?.ok())
-    };
-    let Some(buffer) = buffer else { return fail(MMIOERR_CANNOTOPEN) };
+    let Some(buffer) = new_buffer(BUFFER_SIZE) else { return fail(MMIOERR_CANNOTOPEN) };
     let handle = {
         let mut next = NEXT.lock().unwrap_or_else(PoisonError::into_inner);
         *next += 4;
         *next
     };
-    let open = Open { data, position: 0, buffer, size: BUFFER_SIZE, buffered_from: 0, buffered: 0 };
+    let open =
+        Open { data, position: 0, buffer, size: BUFFER_SIZE, is_of_the_game: false, buffered_from: 0, buffered: 0 };
     files().insert(handle, open);
     handle
 }
 
-pub extern "stdcall" fn mmio_close(file: u32, _flags: u32) -> u32 {
-    let Some(open) = files().remove(&file) else { return MMSYSERR_INVALHANDLE };
+fn new_buffer(size: u32) -> Option<u32> {
     let mut heaps = state::get().heaps();
-    if let Some(blocks) = heaps.process().ok().and_then(|heap| heaps.blocks(heap)) {
+    let heap = heaps.process().ok()?;
+    heaps.allocate(heap, size)?.ok()
+}
+
+fn free_buffer(open: &Open) {
+    let mut heaps = state::get().heaps();
+    if !open.is_of_the_game
+        && let Some(blocks) = heaps.process().ok().and_then(|heap| heaps.blocks(heap))
+    {
         blocks.free(open.buffer);
     }
+}
+
+pub extern "stdcall" fn mmio_close(file: u32, _flags: u32) -> u32 {
+    let Some(open) = files().remove(&file) else { return MMSYSERR_INVALHANDLE };
+    free_buffer(&open);
+    0
+}
+
+/// Changes the buffer for one of this size, which the game gives or leaves for us to make.
+pub extern "stdcall" fn mmio_set_buffer(file: u32, buffer: Address, size: u32, _flags: u32) -> u32 {
+    const MMIOERR_OUTOFMEMORY: u32 = 258;
+    let mut files = files();
+    let Some(open) = files.get_mut(&file) else { return MMSYSERR_INVALHANDLE };
+    let is_of_the_game = buffer != Address(0);
+    let Some(new) = (if is_of_the_game { Some(buffer.0) } else { new_buffer(size) }) else {
+        return MMIOERR_OUTOFMEMORY;
+    };
+    free_buffer(open);
+    (open.buffer, open.size, open.is_of_the_game) = (new, size, is_of_the_game);
+    (open.buffered_from, open.buffered) = (open.position, 0);
     0
 }
 

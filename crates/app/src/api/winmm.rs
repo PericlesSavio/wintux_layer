@@ -17,13 +17,19 @@ use crate::timers::{self, Timer};
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("auxGetDevCapsA", 12, no_device_details as extern "stdcall" fn(_, _, _) -> _),
         export("auxGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
+        export("auxGetVolume", 8, no_device_volume as extern "stdcall" fn(_, _) -> _),
         export("auxSetVolume", 8, no_device_volume as extern "stdcall" fn(_, _) -> _),
         export("joyGetDevCapsA", 12, no_joystick as extern "stdcall" fn(_, _, _) -> _),
         export("joyGetNumDevs", 0, no_joystick_driver as extern "stdcall" fn() -> _),
+        export("joyGetPos", 8, no_joystick_position as extern "stdcall" fn(_, _) -> _),
         export("joyGetPosEx", 8, no_joystick_position as extern "stdcall" fn(_, _) -> _),
         export("joyReleaseCapture", 4, joy_release_capture as extern "stdcall" fn(_) -> _),
         export("joySetCapture", 16, joy_set_capture as extern "stdcall" fn(_, _, _, _) -> _),
+        export("midiOutClose", 4, midi_stream::midi_stream_close as extern "stdcall" fn(_) -> _),
+        export("midiOutLongMsg", 12, midi_stream::midi_out_long_msg as extern "stdcall" fn(_, _, _) -> _),
+        export("midiOutOpen", 20, midi_stream::midi_out_open as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("midiOutPrepareHeader", 12, midi_stream::midi_out_prepare_header as extern "stdcall" fn(_, _, _) -> _),
         export("midiOutReset", 4, midi_stream::midi_out_reset as extern "stdcall" fn(_) -> _),
         export("midiOutShortMsg", 8, midi_stream::midi_out_short_msg as extern "stdcall" fn(_, _) -> _),
@@ -58,6 +64,7 @@ pub fn exports() -> Vec<Export> {
         export("mmioOpenA", 12, mmio::mmio_open as extern "stdcall" fn(_, _, _) -> _),
         export("mmioRead", 12, mmio::mmio_read as extern "stdcall" fn(_, _, _) -> _),
         export("mmioSeek", 12, mmio::mmio_seek as extern "stdcall" fn(_, _, _) -> _),
+        export("mmioSetBuffer", 16, mmio::mmio_set_buffer as extern "stdcall" fn(_, _, _, _) -> _),
         export("mmioSetInfo", 12, mmio::mmio_set_info as extern "stdcall" fn(_, _, _) -> _),
         export("timeBeginPeriod", 4, time_period as extern "stdcall" fn(_) -> _),
         export("timeEndPeriod", 4, time_period as extern "stdcall" fn(_) -> _),
@@ -65,6 +72,15 @@ pub fn exports() -> Vec<Export> {
         export("timeGetTime", 0, time_get_time as extern "stdcall" fn() -> _),
         export("timeKillEvent", 4, time_kill_event as extern "stdcall" fn(_) -> _),
         export("timeSetEvent", 20, time_set_event as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("waveInAddBuffer", 12, no_input_block as extern "stdcall" fn(_, _, _) -> _),
+        export("waveInClose", 4, no_input as extern "stdcall" fn(_) -> _),
+        export("waveInOpen", 24, no_input_to_open as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("waveInPrepareHeader", 12, no_input_block as extern "stdcall" fn(_, _, _) -> _),
+        export("waveInReset", 4, no_input as extern "stdcall" fn(_) -> _),
+        export("waveInStart", 4, no_input as extern "stdcall" fn(_) -> _),
+        export("waveInUnprepareHeader", 12, no_input_block as extern "stdcall" fn(_, _, _) -> _),
+        export("waveOutGetDevCapsA", 12, wave_out::wave_out_get_dev_caps as extern "stdcall" fn(_, _, _) -> _),
+        export("waveOutGetID", 8, wave_out::wave_out_get_id as extern "stdcall" fn(_, _) -> _),
         export("waveOutGetVolume", 8, wave_out::wave_out_get_volume as extern "stdcall" fn(_, _) -> _),
         export("waveOutSetVolume", 8, wave_out::wave_out_set_volume as extern "stdcall" fn(_, _) -> _),
         export("waveOutGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
@@ -84,6 +100,24 @@ extern "stdcall" fn no_devices() -> u32 {
 
 /// `MMSYSERR_BADDEVICEID`, as there are none.
 extern "stdcall" fn no_device_volume(_device: u32, _volume: u32) -> u32 {
+    2
+}
+
+/// `MMSYSERR_BADDEVICEID`: there is no microphone.
+extern "stdcall" fn no_input_to_open(_: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> u32 {
+    2
+}
+
+/// `MMSYSERR_INVALHANDLE`, as none was opened.
+extern "stdcall" fn no_input(_device: u32) -> u32 {
+    5
+}
+
+extern "stdcall" fn no_input_block(_device: u32, _header: u32, _size: u32) -> u32 {
+    5
+}
+
+extern "stdcall" fn no_device_details(_device: u32, _to: u32, _size: u32) -> u32 {
     2
 }
 

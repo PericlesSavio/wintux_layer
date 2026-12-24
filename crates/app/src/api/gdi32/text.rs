@@ -1,12 +1,14 @@
-//! Fonts and text. TrueType fonts are drawn with Liberation Sans, and the others with Spleen, at the size that the
+//! Fonts and text. TrueType fonts are drawn with Liberation Sans or with the file that the program added, and the others with Spleen, at the size that the
 //! program asks for.
 
 use wintux_core::edit;
-use wintux_core::font::{Family, Font};
+use wintux_core::font::Font;
 use wintux_core::{gdi, text, text_box};
 
-use super::{Object, draw, with_context};
+use super::shapes::intersect_clip_rect;
+use super::{DOTS_PER_INCH, Object, draw, with_context};
 use crate::api::error::{Error, success, value_or};
+use crate::api::wide::{address_of, narrow_part};
 use crate::api::{Export, export};
 use crate::guest::Address;
 use crate::{state, thread};
@@ -16,9 +18,20 @@ pub fn exports() -> Vec<Export> {
         export("CreateFontIndirectA", 4, create_font_indirect as extern "stdcall" fn(_) -> _),
         export("SetTextCharacterExtra", 8, set_text_character_extra as extern "stdcall" fn(_, _) -> _),
         export("CreateFontA", 56, create_font as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _, _, _, _, _) -> _),
+        export("GetTextExtentPointA", 16, get_text_extent_point as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetTextExtentPoint32A", 16, get_text_extent_point as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetCharWidthA", 16, get_char_width as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetTextMetricsA", 8, get_text_metrics as extern "stdcall" fn(_, _) -> _),
+        export("ExtTextOutA", 32, ext_text_out as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
         export("TextOutA", 20, text_out as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export(
+            "CreateFontW",
+            56,
+            create_wide_font as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _, _, _, _, _) -> _,
+        ),
+        export("GetTextExtentPoint32W", 16, get_wide_text_extent as extern "stdcall" fn(_, _, _, _) -> _),
+        export("ExtTextOutW", 32, ext_wide_text_out as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
+        export("SetMapMode", 8, set_map_mode as extern "stdcall" fn(_, _) -> _),
         export("SetTextAlign", 8, set_text_align as extern "stdcall" fn(_, _) -> _),
         export("GetTextExtentExPointA", 28, get_text_extent_ex_point as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
     ]
@@ -63,6 +76,36 @@ extern "stdcall" fn create_font(
     name.map_or(0, |name| add_font(&name, height, width, weight))
 }
 
+extern "stdcall" fn create_wide_font(
+    height: i32,
+    width: i32,
+    _angle: i32,
+    _orientation: i32,
+    weight: i32,
+    _italic: u32,
+    _underline: u32,
+    _strike_out: u32,
+    _characters: u32,
+    _precision: u32,
+    _clip: u32,
+    _quality: u32,
+    _family: u32,
+    name: Address,
+) -> u32 {
+    let name = if name == Address(0) { Ok(Vec::new()) } else { narrow_part(name, -1) };
+    name.map_or(0, |name| add_font(&name, height, width, weight))
+}
+
+/// How a unit of the program becomes dots: only one by one. Returns the way before, or zero.
+extern "stdcall" fn set_map_mode(_context: u32, mode: u32) -> u32 {
+    const DOTS: u32 = 1;
+    if mode == DOTS {
+        return DOTS;
+    }
+    state::get().report.add_not_found(format!("gdi32.dll: SetMapMode {mode}"));
+    value_or(0, Err(Error::INVALID_PARAMETER))
+}
+
 fn add_font(name: &[u8], height: i32, width: i32, weight: i32) -> u32 {
     let name = text::decode(name);
     let font = thread::with_whole_precision(|| Font::named(&name, height, width, weight));
@@ -95,6 +138,40 @@ fn font_of(context: u32) -> Result<(Font, i32), Error> {
     Ok((gdi.font(context)?, gdi.context(context)?.character_extra))
 }
 
+/// The width of each letter, from the first to the last one asked for.
+extern "stdcall" fn get_char_width(context: u32, first: u32, last: u32, to: Address) -> i32 {
+    let measure = || {
+        let (Ok(first), Ok(last)) = (u8::try_from(first), u8::try_from(last)) else {
+            return Err(Error::INVALID_PARAMETER);
+        };
+        let (font, _) = font_of(context)?;
+        let widths: Vec<u32> = (first..=last).map(|letter| width_of(&font, 0, &[letter]).cast_unsigned()).collect();
+        Ok(to.write_numbers(&widths)?)
+    };
+    success(measure())
+}
+
+/// The width and height of a line of text, as `SIZE`, whose tabs go to the next of the places given in `stops`. With one
+/// place, the others repeat its distance; without any, they are eight letters apart.
+pub fn tabbed_size(context: u32, text: &[u8], stops: &[i32]) -> Result<[i32; 2], Error> {
+    const LETTERS: i32 = 8;
+    let (font, extra) = font_of(context)?;
+    let distance = match stops {
+        [] => width_of(&font, 0, b"x") * LETTERS,
+        [distance, ..] => *distance,
+    }
+    .max(1);
+    let mut width = 0;
+    for (index, piece) in text.split(|&byte| byte == b'\t').enumerate() {
+        if index > 0 {
+            let next = stops.iter().copied().find(|&stop| stops.len() > 1 && stop > width);
+            width = next.unwrap_or((width / distance + 1) * distance);
+        }
+        width += width_of(&font, extra, piece);
+    }
+    Ok([width, i32::try_from(font.height).unwrap_or(0)])
+}
+
 /// The width and height of a line of text, as `SIZE`.
 extern "stdcall" fn get_text_extent_point(context: u32, text: Address, count: i32, to: Address) -> i32 {
     let measure = || {
@@ -106,25 +183,100 @@ extern "stdcall" fn get_text_extent_point(context: u32, text: Address, count: i3
     success(measure())
 }
 
-/// `TEXTMETRICA`: eleven numbers and then nine bytes.
-extern "stdcall" fn get_text_metrics(context: u32, to: Address) -> i32 {
+extern "stdcall" fn get_wide_text_extent(context: u32, text: Address, count: i32, to: Address) -> i32 {
+    match narrow_part(text, count) {
+        Ok(text) => get_text_extent_point(context, address_of(&text), length_of(&text), to),
+        Err(error) => success(Err(error.into())),
+    }
+}
+
+fn length_of(text: &[u8]) -> i32 {
+    i32::try_from(text.len()).unwrap_or(0)
+}
+
+/// `TEXTMETRICA`: eleven numbers and then nine bytes, with three of padding.
+pub fn metrics(font: &Font) -> Vec<u8> {
     const NORMAL: u32 = 400;
     const BOLD: u32 = 700;
-    const ASPECT: u32 = 96;
     /// `FF_MODERN`, with the bit of a variable pitch clear.
     const FIXED_PITCH: u8 = 0x30;
     /// `FF_SWISS`, with the bits of a variable pitch, of a vector font and of TrueType.
     const TRUETYPE: u8 = 0x27;
-    let describe = || {
-        let font = state::get().gdi().font(context)?;
-        let ((ascent, descent), (average, widest), leading) =
-            thread::with_whole_precision(|| (font.ascent_and_descent(), font.widths(), font.leading()));
-        let weight = if font.is_bold { BOLD } else { NORMAL };
-        let pitch = if font.family == Family::Sans { TRUETYPE } else { FIXED_PITCH };
-        to.write_numbers(&[font.height, ascent, descent, leading, 0, average, widest, weight, 0, ASPECT, ASPECT])?;
-        Ok(to.after(44)?.write(&[b' ', 0xFF, b'?', b' ', 0, 0, 0, pitch, 0, 0, 0, 0])?)
+    let ((ascent, descent), (average, widest)) = (font.ascent_and_descent(), font.widths());
+    let weight = if font.is_bold { BOLD } else { NORMAL };
+    let pitch = if font.is_truetype() { TRUETYPE } else { FIXED_PITCH };
+    let aspect = DOTS_PER_INCH;
+    let numbers = [font.height, ascent, descent, font.leading(), 0, average, widest, weight, 0, aspect, aspect];
+    let bytes = [b' ', 0xFF, b'?', b' ', 0, 0, 0, pitch, 0, 0, 0, 0];
+    numbers.into_iter().flat_map(u32::to_le_bytes).chain(bytes).collect()
+}
+
+extern "stdcall" fn get_text_metrics(context: u32, to: Address) -> i32 {
+    let font = state::get().gdi().font(context);
+    success(font.and_then(|font| Ok(to.write(&thread::with_whole_precision(|| metrics(&font)))?)))
+}
+
+/// The same as `TextOutA`, in a rectangle that may be painted with the color of the background, may cut the text, or
+/// both.
+extern "stdcall" fn ext_text_out(
+    context: u32,
+    x: i32,
+    y: i32,
+    options: u32,
+    rect: Address,
+    text: Address,
+    count: i32,
+    spaces: Address,
+) -> i32 {
+    const PAINTED: u32 = 0x2;
+    const CUT: u32 = 0x4;
+    if spaces != Address(0) && count > 0 {
+        state::get().report.add_not_found("gdi32.dll: ExtTextOutA, the space of each letter".to_owned());
+    }
+    let paint = || {
+        if rect == Address(0) || options & (PAINTED | CUT) == 0 {
+            return Ok(None);
+        }
+        let rect = rect.read_numbers()?.map(u32::cast_signed);
+        let chosen = state::get().gdi().context(context)?.clone();
+        if options & PAINTED != 0 {
+            draw(&chosen, |canvas| canvas.fill(rect, chosen.back_color))?;
+        }
+        Ok((options & CUT != 0).then_some((rect, chosen.clip)))
     };
-    success(describe())
+    let cut = match paint() {
+        Ok(cut) => cut,
+        Err(error) => return success(Err(error)),
+    };
+    if count <= 0 {
+        return success(Ok(()));
+    }
+    if let Some(([left, top, right, bottom], _)) = cut {
+        intersect_clip_rect(context, left, top, right, bottom);
+    }
+    let result = text_out(context, x, y, text, count);
+    if let Some((_, clip)) = cut {
+        let _ = with_context(context, |context| context.clip = clip);
+    }
+    result
+}
+
+extern "stdcall" fn ext_wide_text_out(
+    context: u32,
+    x: i32,
+    y: i32,
+    options: u32,
+    rect: Address,
+    text: Address,
+    count: i32,
+    spaces: Address,
+) -> i32 {
+    // Without letters, only the rectangle is painted.
+    let text = if count <= 0 { Ok(Vec::new()) } else { narrow_part(text, count) };
+    match text {
+        Ok(text) => ext_text_out(context, x, y, options, rect, address_of(&text), length_of(&text), spaces),
+        Err(error) => success(Err(error.into())),
+    }
 }
 
 /// Writes a line of text, placed from its point as the alignment of the context says.

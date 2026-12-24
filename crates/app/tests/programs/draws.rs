@@ -45,6 +45,18 @@ fn done(name: &str, code: u32) {
     check(name, code == 0);
 }
 
+/// The surfaces that it was told about are kept in the array that it receives, after their count.
+extern "stdcall" fn attached(surface: u32, description: *const Description, found: *mut [u32; 3]) -> u32 {
+    // SAFETY: both pointers are valid during the call.
+    unsafe {
+        check("attached description", (*description)[0] == 108 && (*description)[3] == 640);
+        (*found)[0] += 1;
+        (*found)[1] = surface;
+        (*found)[2] = (*description)[26];
+    }
+    1
+}
+
 fn description(flags: u32) -> Description {
     let mut description = [0; 27];
     description[0] = 108;
@@ -127,6 +139,21 @@ unsafe fn in_16_bits(draw: Object) -> ! {
         let mut there = description(0);
         done("lock", call!(screen, 25, null() => *const Rect, &mut there => *mut Description, 0 => u32, 0 => u32));
         check("format", there[4] == 640 && there[21..25] == [16, 0xF800, 0x07E0, 0x001F]);
+        // A surface on memory of the program, with rows longer than its pixels.
+        let mut own = [0u16; 14];
+        let mut lent = description(0x180F);
+        (lent[2], lent[3], lent[4], lent[9], lent[26]) = (2, 4, 14, (&raw mut own) as u32, 0x840);
+        lent[18..26].copy_from_slice(&[32, 0x40, 0, 16, 0xF800, 0x07E0, 0x001F, 0]);
+        let surface = create_surface(draw, &lent);
+        fill(surface, &[1, 0, 4, 2], 0x1234);
+        let row = [0, 0x1234, 0x1234, 0x1234, 0, 0, 0];
+        let own = (&raw const own).read_volatile();
+        check("drawn in its memory", own[..7] == row && own[7..] == row);
+        done("gone", call!(surface, 2));
+        lent[4] = 7;
+        let mut none = null();
+        let code = call!(draw, 6, &lent => *const Description, &mut none => *mut Object, 0 => u32);
+        check("rows too short", code == 0x8007_0057);
         // Drawn while locked, as the games that never unlock.
         (there[9] as *mut u16).add(319).write_volatile(0x001F);
         // Longer than the test waits.
@@ -162,6 +189,15 @@ unsafe fn in_8_bits(draw: Object, window: u32) -> ! {
         });
         let mut back = null();
         done("back", call!(screen, 12, &4 => *const u32, &mut back => *mut Object));
+
+        // The two take turns on the screen: each has the other.
+        for (surface, next, kind) in [(screen, back, 0x04), (back, screen, 0x200)] {
+            let mut found = [0; 3];
+            let callback = attached as *const () as u32;
+            done("attached", call!(surface, 9, &mut found => *mut [u32; 3], callback => u32));
+            check("the next one", found[..2] == [1, next as u32] && found[2] & kind != 0);
+            call!(next, 2);
+        }
 
         let mut colors = [[0u8; 4]; 256];
         for (index, color) in colors.iter_mut().enumerate() {

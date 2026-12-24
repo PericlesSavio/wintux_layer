@@ -5,7 +5,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use wintux_core::text;
 
 use crate::api::error::{TRUE, success, value_or};
-use crate::api::kernel32::files;
+use crate::api::kernel32::{files, libraries};
 use crate::api::{Error, Export, export};
 use crate::clock;
 use crate::guest::{Address, BadAddress};
@@ -38,16 +38,33 @@ pub fn exports() -> Vec<Export> {
     ]
 }
 
-/// 4.10. The highest bits say that it is not Windows NT.
-extern "stdcall" fn get_version() -> u32 {
-    0xC000_0A04
+/// Whether the program was made with the tools of 2003 (Visual C++ 7.1) or later, by the number that they leave in it.
+/// Its time already had Windows XP, whose memory these programs count on.
+fn is_for_windows_xp() -> bool {
+    const HEADER: u32 = 60;
+    const TOOLS: u32 = 26;
+    let read = || -> Result<(u8, u8), Error> {
+        let program = Address(libraries::get_module_handle(Address(0)));
+        let mut version = [0; 2];
+        program.after(program.after(HEADER)?.read_u32()?)?.after(TOOLS)?.read(&mut version)?;
+        Ok((version[0], version[1]))
+    };
+    read().is_ok_and(|version| version >= (7, 10))
 }
 
-/// `OSVERSIONINFOA`: Windows 98, its first edition, which says that it is not Windows NT.
+/// 5.1, of Windows XP, or 4.10, of Windows 98, where the highest bits say that it is not Windows NT.
+extern "stdcall" fn get_version() -> u32 {
+    if is_for_windows_xp() { 0x0A28_0105 } else { 0xC000_0A04 }
+}
+
+/// `OSVERSIONINFOA`: Windows 98, its first edition, which says that it is not Windows NT; or Windows XP.
 extern "stdcall" fn get_version_ex(to: Address) -> i32 {
     const SIZE: u32 = 148;
     const WINDOWS_95_AND_98: u32 = 1;
     let fill = || {
+        if is_for_windows_xp() {
+            return write_windows_xp(to, (SIZE, SIZE + 8), b"Service Pack 2\0");
+        }
         if to.read_u32()? != SIZE {
             return Err(Error::INVALID_PARAMETER);
         }
@@ -56,6 +73,24 @@ extern "stdcall" fn get_version_ex(to: Address) -> i32 {
         Ok(to.after(20)?.write(&[0; 128])?)
     };
     success(fill())
+}
+
+/// `OSVERSIONINFO` with this size, or `OSVERSIONINFOEX` with the longer one, which also tells the parts of the service
+/// pack and which edition it is.
+pub fn write_windows_xp(to: Address, (short, long): (u32, u32), pack: &[u8]) -> Result<(), Error> {
+    const WINDOWS_NT: u32 = 2;
+    const WORKSTATION: u32 = 1;
+    let size = to.read_u32()?;
+    if size != short && size != long {
+        return Err(Error::INVALID_PARAMETER);
+    }
+    to.clear(size)?;
+    to.write_numbers(&[size, 5, 1, 2600, WINDOWS_NT])?;
+    to.after(20)?.write(pack)?;
+    if size == long {
+        to.after(short)?.write_numbers(&[2, WORKSTATION << 16])?;
+    }
+    Ok(())
 }
 
 /// `SYSTEM_INFO`: one Pentium, with the addresses that Windows 98 gives to programs.
@@ -188,7 +223,7 @@ extern "stdcall" fn get_environment_strings() -> u32 {
 }
 
 /// A null value removes the variable.
-extern "stdcall" fn set_environment_variable(name: Address, value: Address) -> i32 {
+pub extern "stdcall" fn set_environment_variable(name: Address, value: Address) -> i32 {
     let change = || {
         let name = read_variable(name)?;
         let value = if value == Address(0) { None } else { Some(read_variable(value)?) };
