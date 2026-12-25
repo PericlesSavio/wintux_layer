@@ -3,10 +3,13 @@
 Runs 32-bit Windows games from the 95 to the XP era on Linux. The code of the game runs directly on the CPU; WinTux
 Layer implements only its calls to Windows. It is not an emulator, and not a replacement for Wine.
 
-**Status:** the playable games are in the [compatibility list](docs/COMPATIBILITY.md). Other games are likely to stop at
-something that is not implemented yet.
-
 ![BHunter (1999) running in a window of WinTux Layer, with its menu bar](screenshots/bhunter.png)
+
+## Compatibility
+
+**32 games are playable: see the
+[compatibility list](https://github.com/PericlesSavio/wintux_layer/blob/main/docs/COMPATIBILITY.md)**, with what each one
+needs and what is missing. Other games are likely to stop at something that is not implemented yet.
 
 ## Why it exists
 
