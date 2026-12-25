@@ -121,7 +121,8 @@ fn add_pieces(file: &[u8], from: u32, end: u32, streams: &mut [Stream]) {
             let number = (tens.is_ascii_digit() && units.is_ascii_digit())
                 .then(|| usize::from(tens - b'0') * 10 + usize::from(units - b'0'));
             if let Some(stream) = number.and_then(|number| streams.get_mut(number))
-                && chunk.size > 0
+                // An empty frame repeats the one before it.
+                && (chunk.size > 0 || stream.kind() == VIDEO)
             {
                 stream.pieces.push((chunk.data, chunk.size));
             }
@@ -172,6 +173,7 @@ mod tests {
                 chunk(b"01wb", b"abcd"),
                 list(b"rec ", &[chunk(b"00dc", b"frame two"), chunk(b"01wb", b"ef")]),
                 chunk(b"01wb", b""),
+                chunk(b"00dc", b""),
             ],
         );
         let mut avi = b"AVI ".to_vec();
@@ -185,10 +187,11 @@ mod tests {
         let streams = read(&file).expect("a video");
         let [picture, sound] = &streams[..] else { panic!("two streams") };
         assert_eq!((picture.kind(), sound.kind()), (VIDEO, AUDIO));
-        assert_eq!((picture.format.len(), picture.length(), sound.length()), (40, 2, 3));
+        assert_eq!((picture.format.len(), picture.length(), sound.length()), (40, 3, 3));
         assert_eq!(picture.read(&file, 1, 1, 100), Ok((b"frame two".to_vec(), 1)));
         assert_eq!(picture.read(&file, 1, 1, 8), Err(ReadError::TooSmall(9)));
-        assert_eq!(picture.read(&file, 2, 1, 100), Err(ReadError::NoData));
+        assert_eq!(picture.read(&file, 2, 1, 100), Ok((Vec::new(), 1)), "the same frame again");
+        assert_eq!(picture.read(&file, 3, 1, 100), Err(ReadError::NoData));
         assert_eq!(sound.read(&file, 1, 2, 100), Ok((b"cdef".to_vec(), 2)), "across pieces");
         assert_eq!(sound.read(&file, 0, 3, 5), Ok((b"abcd".to_vec(), 2)), "whole blocks only");
         assert_eq!(sound.read(&file, 3, 1, 100), Err(ReadError::NoData));

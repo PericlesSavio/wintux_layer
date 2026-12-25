@@ -32,6 +32,8 @@ extern "C" fn start() -> ! {
         let window = CreateWindowExA(0, atom as usize as *const i8, null(), 0, 0, 0, 64, 48, 0, 0, 1, 0);
         check("no such device", answers(c"open waveaudio alias W", 306, b""));
         check("not open", answers(c"status CD mode", 263, b""));
+        check("opened to answer", answers(c"status CDAudio mode", 0, b"stopped"));
+        check("and closed", answers(c"stop CDAudio", 263, b""));
         check("open", answers(c"open D: type cdaudio alias CD shareable", 0, b"1"));
         check("times in tracks", answers(c"set CD time format tmsf", 0, b""));
         check("other time format", answers(c"set CD time format frames", 273, b""));

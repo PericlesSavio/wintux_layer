@@ -10,6 +10,7 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("GlobalCompact", 4, global_compact as extern "stdcall" fn(_) -> _),
         export("GetProcessHeap", 0, get_process_heap as extern "stdcall" fn() -> _),
         export("HeapAlloc", 12, heap_alloc as extern "stdcall" fn(_, _, _) -> _),
         export("HeapCreate", 12, heap_create as extern "stdcall" fn(_, _, _) -> _),
@@ -211,4 +212,9 @@ extern "stdcall" fn global_realloc(handle: u32, size: u32, flags: u32) -> u32 {
         moveable.insert(block);
     }
     value_or(0, changed)
+}
+
+/// As `HeapCompact`.
+extern "stdcall" fn global_compact(_wanted: u32) -> u32 {
+    heap_compact(0, 0)
 }

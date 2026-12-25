@@ -2,6 +2,8 @@
 //! one byte for each point, a row after another from the bottom, each row a multiple of 4 bytes long, as in a
 //! bitmap of Windows. A frame may only tell what changed since the one before it.
 
+use crate::cinepak::Color;
+
 const fn name(text: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*text)
 }
@@ -131,9 +133,81 @@ fn video1(data: &[u8], width: usize, height: usize, frame: &mut [u8]) {
     }
 }
 
+/// Microsoft Video 1 of 16 bits, over the frame before it, whose points are from the top row. The blocks are the same,
+/// with colors of two bytes, five bits for each part: the highest bit of the first one says that there are eight.
+pub fn video1_of_16_bits(data: &[u8], width: usize, height: usize, points: &mut [Color]) {
+    if points.len() < width * height {
+        return;
+    }
+    let word = |index: usize| Some(u16::from_le_bytes([*data.get(index * 2)?, *data.get(index * 2 + 1)?]));
+    let mut skipped = 0usize;
+    let mut at = 0;
+    for block_y in 0..height / 4 {
+        for block_x in 0..width / 4 {
+            if skipped > 0 {
+                skipped -= 1;
+                continue;
+            }
+            let Some(flags) = word(at) else { return };
+            at += 1;
+            if (0x8400..0x8800).contains(&flags) {
+                skipped = usize::from(flags - 0x8400).saturating_sub(1);
+                continue;
+            }
+            let mut colors = [flags; 8];
+            if flags < 0x8000 {
+                const HAS_EIGHT: u16 = 0x8000;
+                let Some(first) = word(at) else { return };
+                let count = if first & HAS_EIGHT != 0 { 8 } else { 2 };
+                for (index, color) in colors.iter_mut().enumerate() {
+                    let Some(read) = word(at + index % count) else { return };
+                    *color = read;
+                }
+                at += count;
+            }
+            for y in 0..4 {
+                for x in 0..4 {
+                    let is_set = flags >> (y * 4 + x) & 1 != 0;
+                    // Two colors for each quarter, which are always the same two when there are no more.
+                    let color = colors[(y & 2) * 2 + (x & 2) + usize::from(!is_set)];
+                    points[(height - 1 - block_y * 4 - y) * width + block_x * 4 + x] = levels(color);
+                }
+            }
+        }
+    }
+}
+
+/// The parts of a color of 15 bits, from 0 to 255.
+fn levels(color: u16) -> Color {
+    [10, 5, 0].map(|shift| {
+        let level = color.wrapping_shr(shift).to_le_bytes()[0] & 0x1F;
+        level << 3 | level >> 2
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_of_16_bits_have_blocks_of_one_two_and_eight_colors() {
+        const RED: u16 = 0x7C00;
+        const BLUE: u16 = 0x001F;
+        let bytes = |words: &[u16]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
+        let mut points = vec![[1, 2, 3]; 4 * 12];
+        // From the bottom: two colors, the first row red; one that stays; and one color.
+        video1_of_16_bits(&bytes(&[0x000F, RED, BLUE, 0x8401, 0x8000 | RED]), 4, 12, &mut points);
+        assert!(points[11 * 4..].iter().all(|point| *point == [255, 0, 0]));
+        assert!(points[8 * 4..11 * 4].iter().all(|point| *point == [0, 0, 255]));
+        assert!(points[4 * 4..8 * 4].iter().all(|point| *point == [1, 2, 3]));
+        assert!(points[..4 * 4].iter().all(|point| *point == [255, 0, 0]));
+        // Eight colors: the ones of a quarter that is not set are the second of each pair.
+        let colors = [0x8000, RED, 0, BLUE, 0, RED, 0, BLUE];
+        video1_of_16_bits(&bytes(&[&[0u16][..], &colors].concat()), 4, 4, &mut points);
+        assert_eq!(points[..4], [[255, 0, 0], [255, 0, 0], [0, 0, 255], [0, 0, 255]]);
+        // Data that ends early does nothing more.
+        video1_of_16_bits(&[0, 0, 1], 4, 4, &mut points);
+    }
 
     #[test]
     fn kinds_are_known_by_their_names() {

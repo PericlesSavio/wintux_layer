@@ -40,6 +40,7 @@ pub fn open_screen() {
         depth: None,
         is_primary: true,
         version: 0,
+        notes: std::collections::BTreeMap::new(),
     };
     state::get().display().surfaces.insert(SCREEN_SURFACE, surface);
     window::open();

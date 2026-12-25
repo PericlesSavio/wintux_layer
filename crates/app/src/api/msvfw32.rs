@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wintux_core::cinepak;
+use wintux_core::indeo3;
 use wintux_core::video::{self, Kind};
 use wintux_core::wmv9;
 
@@ -18,6 +19,7 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export_c("MCIWndCreateA", mci_window as extern "C" fn(_, _, _, _) -> _),
         export("ICClose", 4, ic_close as extern "stdcall" fn(_) -> _),
         export_c("ICDecompress", ic_decompress as extern "C" fn(_, _, _, _, _, _) -> _),
         export("ICInfo", 12, ic_info as extern "stdcall" fn(_, _, _) -> _),
@@ -42,6 +44,9 @@ enum Codec {
     /// 256 colors, and the points from the bottom row.
     Indexed(Kind, Vec<u8>),
     Cinepak(cinepak::Decoder),
+    /// Microsoft Video 1 of 16 bits.
+    Video1(Vec<cinepak::Color>),
+    Indeo3(indeo3::Decoder),
     Wmv9(Box<wmv9::Decoder>),
 }
 
@@ -91,7 +96,15 @@ fn is_named(format: &Format, name: &[u8; 4]) -> bool {
 
 /// Whether its codec makes more than 256 colors.
 fn has_more_colors(format: &Format) -> bool {
-    is_named(format, b"cvid") || is_named(format, b"wmv3")
+    is_named(format, b"cvid") || is_named(format, b"wmv3") || is_video1_of_16_bits(format) || is_indeo3(format)
+}
+
+fn is_video1_of_16_bits(format: &Format) -> bool {
+    format.bits == 16 && [b"cram", b"msvc", b"wham"].iter().any(|name| is_named(format, name))
+}
+
+fn is_indeo3(format: &Format) -> bool {
+    is_named(format, b"iv31") || is_named(format, b"iv32")
 }
 
 /// The bits of red, green and blue in a point.
@@ -119,6 +132,10 @@ pub extern "stdcall" fn ic_locate(_kind: u32, _handler: u32, input: Address, out
         let features = input.after(HEADER_SIZE).and_then(Address::read_u32).ok();
         let decoder = features.and_then(|features| wmv9::Decoder::new(format.width, height, features.to_le_bytes()));
         decoder.map(|decoder| Codec::Wmv9(Box::new(decoder)))
+    } else if is_video1_of_16_bits(&format) {
+        Some(Codec::Video1(vec![[0; 3]; format.width * height]))
+    } else if is_indeo3(&format) {
+        indeo3::Decoder::new(format.width, height).map(Codec::Indeo3)
     } else {
         let frame = || vec![0; video::row_size(format.width) * height];
         Kind::of(format.compression).filter(|_| format.bits == 8).map(|kind| Codec::Indexed(kind, frame()))
@@ -143,25 +160,34 @@ pub extern "stdcall" fn ic_close(codec: u32) -> i32 {
 
 /// Starting, ending and checking a decompression need nothing. The format of the frames that come out, and their
 /// colors, are the ones of the frames that go in, without compression; without a place for them, their size. The
-/// frames of more colors come out in 24 bits.
+/// frames of more colors come out in 24 bits, and the ones of Video 1 in 16, as they were made.
 pub extern "stdcall" fn ic_send_message(codec: u32, message: u32, first: u32, second: u32) -> i32 {
     const QUERY: u32 = 0x400B;
     const BEGIN: u32 = 0x400C;
     const END: u32 = 0x400E;
     const GET_PALETTE: u32 = 0x401E;
-    let find = |decoder: &Decoder| (decoder.width, decoder.height, !matches!(decoder.codec, Codec::Indexed(..)));
-    let Some((width, height, has_more_colors)) = decoders().1.get(&codec).map(find) else { return BAD_HANDLE };
+    let find = |decoder: &Decoder| {
+        let bytes = match decoder.codec {
+            Codec::Indexed(..) => 1,
+            Codec::Video1(_) => 2,
+            _ => 3,
+        };
+        (decoder.width, decoder.height, bytes)
+    };
+    let Some((width, height, bytes)) = decoders().1.get(&codec).map(find) else { return BAD_HANDLE };
     let (input, output) = (Address(first), Address(second));
+    let has_more_colors = bytes > 1;
     match message {
         QUERY | BEGIN | END => OK,
         GET_FORMAT if has_more_colors => {
             if output == Address(0) {
                 return HEADER_SIZE.cast_signed();
             }
-            let image_size = u32::try_from(cinepak::row_size(width, 3) * height).unwrap_or(0);
+            let image_size = u32::try_from(cinepak::row_size(width, bytes) * height).unwrap_or(0);
             let width = u32::try_from(width).unwrap_or(0);
             let height = input.after(8).and_then(Address::read_u32).unwrap_or(0);
-            let header = [HEADER_SIZE, width, height, 1 | 24 << 16, 0, image_size, 0, 0, 0, 0];
+            let bits = if bytes == 2 { 16 } else { 24 };
+            let header = [HEADER_SIZE, width, height, 1 | bits << 16, 0, image_size, 0, 0, 0, 0];
             if output.write_numbers(&header).is_err() { BAD_FORMAT } else { OK }
         }
         GET_FORMAT | GET_PALETTE if !has_more_colors => {
@@ -242,6 +268,14 @@ pub extern "C" fn ic_decompress(
             codec.decode(&bytes);
             to_rows(codec.points())
         }
+        Codec::Video1(points) => {
+            video::video1_of_16_bits(&bytes, width, decoder.height, points);
+            to_rows(points)
+        }
+        Codec::Indeo3(codec) => {
+            codec.decode(&bytes);
+            to_rows(&codec.points())
+        }
         Codec::Wmv9(codec) => {
             codec.decode(&bytes);
             to_rows(&codec.points())
@@ -251,4 +285,12 @@ pub extern "C" fn ic_decompress(
         rows.reverse();
     }
     if to.write(&rows.concat()).is_err() { BAD_FORMAT } else { OK }
+}
+
+/// The window that plays a film by itself is not made: games go on without the film.
+extern "C" fn mci_window(_parent: u32, _module: u32, _style: u32, path: Address) -> u32 {
+    let path = path.read_text(260).ok().flatten().unwrap_or_default();
+    let path = wintux_core::text::decode(&path);
+    state::get().report.add_not_found(format!("msvfw32.dll: MCIWndCreateA, to play {path:?}"));
+    0
 }

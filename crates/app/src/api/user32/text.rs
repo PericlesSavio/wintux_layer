@@ -5,13 +5,16 @@ use std::arch::naked_asm;
 use wintux_core::format::{self, Values};
 
 use crate::api::error::value_or;
-use crate::api::kernel32::uppercase;
+use crate::api::kernel32::{lowercase, uppercase};
 use crate::api::{Export, export, export_c, gdi32};
 use crate::guest::Address;
 use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("CharLowerBuffA", 8, char_lower_buffer as extern "stdcall" fn(_, _) -> _),
+        export("CharLowerA", 4, char_lower as extern "stdcall" fn(_) -> _),
+        export("IsCharAlphaNumericA", 4, is_char_alphanumeric as extern "stdcall" fn(_) -> _),
         export("CharNextA", 4, char_next as extern "stdcall" fn(_) -> _),
         export("CharPrevA", 8, char_previous as extern "stdcall" fn(_, _) -> _),
         export("CharUpperA", 4, char_upper as extern "stdcall" fn(_) -> _),
@@ -131,4 +134,34 @@ extern "C" fn write(to: Address, model: Address, values: Address) -> i32 {
     let length = i32::try_from(text.len()).unwrap_or(0);
     text.push(0);
     if to.write(&text).is_ok() { length } else { 0 }
+}
+
+/// As `CharUpperA`.
+extern "stdcall" fn char_lower(text: u32) -> u32 {
+    if text >> 16 == 0 {
+        return u32::from(lowercase(text.to_le_bytes()[0]));
+    }
+    if let Ok(Some(mut bytes)) = Address(text).read_text(MAX_TEXT) {
+        bytes.iter_mut().for_each(|byte| *byte = lowercase(*byte));
+        let _ = Address(text).write(&bytes);
+    }
+    text
+}
+
+/// The same for this many characters. Returns how many.
+extern "stdcall" fn char_lower_buffer(text: Address, size: u32) -> u32 {
+    let mut bytes = vec![0; size.min(MAX_TEXT) as usize];
+    if text.read(&mut bytes).is_err() {
+        return 0;
+    }
+    bytes.iter_mut().for_each(|byte| *byte = lowercase(*byte));
+    // It was read from there.
+    let _ = text.write(&bytes);
+    size
+}
+
+/// Letters with accents count too.
+extern "stdcall" fn is_char_alphanumeric(character: u32) -> i32 {
+    let byte = character.to_le_bytes()[0];
+    (byte.is_ascii_digit() || uppercase(byte) != byte || lowercase(byte) != byte).into()
 }

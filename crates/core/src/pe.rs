@@ -161,6 +161,8 @@ pub struct Program<'a> {
     imports_rva: u32,
     /// Where the resources are. Zero when there are none.
     pub resources: u32,
+    /// Where the variables that each thread has for itself are described. Zero when there are none.
+    pub thread_data: u32,
     /// Address and size of the table of corrections.
     relocations: (u32, u32),
     pub is_dll: bool,
@@ -215,6 +217,7 @@ impl<'a> Program<'a> {
         let (imports_rva, _) = directory(1)?;
         let (resources, _) = directory(2)?;
         let relocations = directory(5)?;
+        let (thread_data, _) = directory(9)?;
         if directory(14)? != (0, 0) {
             return Err(Error::DotNet);
         }
@@ -243,6 +246,7 @@ impl<'a> Program<'a> {
             exports_rva,
             imports_rva,
             resources,
+            thread_data,
             relocations,
             is_dll: bytes::u16_at(data, at(22))? & FILE_IS_DLL != 0,
             base: optional(28)?,

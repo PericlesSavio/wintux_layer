@@ -1,12 +1,12 @@
-//! `ole32.dll`: COM, by which programs ask Windows for its objects by number. Only DirectPlay, its lobby,
-//! DirectSound, and the graphs and films of DirectShow are registered.
+//! `ole32.dll`: COM, by which programs ask Windows for its objects by number. Only DirectDraw, DirectPlay, its
+//! lobby, DirectSound, and the graphs and films of DirectShow are registered.
 
 #![deny(unsafe_code)]
 
 use wintux_core::uuid;
 
 use crate::api::com::{Failure, code, unsupported};
-use crate::api::{Export, amstream, dplayx, dsound, export, quartz};
+use crate::api::{Export, amstream, ddraw, dplayx, dsound, export, quartz};
 use crate::guest::Address;
 use crate::state;
 
@@ -93,6 +93,7 @@ extern "stdcall" fn co_create_instance(
         match id {
             dplayx::LOBBY_CLASS => return dplayx::new_lobby(to),
             dplayx::PLAY_CLASS => return dplayx::new_play(to),
+            ddraw::CLASS | ddraw::CLASS7 => return ddraw::new_draw(interface, to),
             dsound::CLASS => return dsound::new_device(to),
             amstream::FILM_CLASS => return amstream::new_film(to),
             quartz::GRAPH_CLASS => return quartz::new_graph(interface, to),

@@ -360,6 +360,59 @@ pub fn map_key(number: u32, mapping: Mapping) -> u32 {
     found.map_or(0, u32::from)
 }
 
+/// The name of a key, as `GetKeyNameText` writes it for a keyboard of the United States.
+#[must_use]
+pub fn key_name(scan: u8, is_extended: bool) -> Option<String> {
+    let named = match (is_extended, scan) {
+        (false, 1) => "Esc",
+        (false, 14) => "Backspace",
+        (false, 15) => "Tab",
+        (false, 28) => "Enter",
+        (false, 29) => "Ctrl",
+        (false, 42) => "Shift",
+        (_, 54) => "Right Shift",
+        (false, 55) => "Num *",
+        (false, 56) => "Alt",
+        (false, 57) => "Space",
+        (false, 58) => "Caps Lock",
+        (false, 69) => "Pause",
+        (false, 70) => "Scroll Lock",
+        (false, 74) => "Num -",
+        (false, 78) => "Num +",
+        (false, 83) => "Num Del",
+        (true, 28) => "Num Enter",
+        (true, 29) => "Right Ctrl",
+        (true, 53) => "Num /",
+        (true, 55) => "Prnt Scrn",
+        (true, 56) => "Right Alt",
+        (true, 69) => "Num Lock",
+        (true, 70) => "Break",
+        (true, 71) => "Home",
+        (true, 72) => "Up",
+        (true, 73) => "Page Up",
+        (true, 75) => "Left",
+        (true, 77) => "Right",
+        (true, 79) => "End",
+        (true, 80) => "Down",
+        (true, 81) => "Page Down",
+        (true, 82) => "Insert",
+        (true, 83) => "Delete",
+        (true, 91) => "Left Windows",
+        (true, 92) => "Right Windows",
+        (true, 93) => "Application",
+        (true, _) => return None,
+        (false, 51) => ",",
+        (false, _) => {
+            let name = KEYS.iter().find(|key| key.0 == scan)?.2;
+            return match name.strip_prefix("pad") {
+                Some(digit) => Some(format!("Num {digit}")),
+                None => Some(name.to_ascii_uppercase()),
+            };
+        }
+    };
+    Some(named.to_owned())
+}
+
 /// What the user asks of `wintux` itself, with the keyboard or in its menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

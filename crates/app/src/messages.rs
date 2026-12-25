@@ -292,6 +292,12 @@ impl Windows {
         self.windows.iter().filter(|(_, window)| is_it(window)).map(|(&handle, _)| handle).collect()
     }
 
+    /// The windows of the screen, of all threads.
+    pub fn of_screen(&self) -> Vec<u32> {
+        let found = self.windows.iter().filter(|(_, window)| window.style & WS_CHILD == 0);
+        found.map(|(&handle, _)| handle).collect()
+    }
+
     /// All the visible windows, from the oldest.
     pub fn visible(&self) -> Vec<u32> {
         let visible = self.windows.iter().filter(|(_, window)| window.style & WS_VISIBLE != 0);

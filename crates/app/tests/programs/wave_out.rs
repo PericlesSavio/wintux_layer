@@ -65,8 +65,12 @@ extern "C" fn start() -> ! {
         let mut device = 0;
         let mono = format(1, 22_050, 16);
         let (mut mixer, mut line) = (0, [0u8; 168]);
-        check("no mixer", mixerOpen(&mut mixer, 0, 0, 0, 0) == 2 && mixerClose(mixer) == 5);
-        check("no lines", mixerGetLineInfoA(0, line.as_mut_ptr(), 0) == 2);
+        check("only one mixer", mixerOpen(&mut mixer, 1, 0, 0, 0) == 2 && mixerClose(mixer) == 5);
+        check("a mixer", mixerOpen(&mut mixer, 0, 0, 0, 0) == 0);
+        check("its line of the speakers", mixerGetLineInfoA(mixer, line.as_mut_ptr(), 0) == 0 && line[24] == 4);
+        line[4] = 2;
+        check("no more lines", mixerGetLineInfoA(mixer, line.as_mut_ptr(), 0) == 1024);
+        check("the mixer closes", mixerClose(mixer) == 0);
         check(
             "no such format",
             waveOutOpen(&mut device, WAVE_MAPPER, &format(3, 22_050, 16), event, 0, CALLBACK_EVENT) == 32,

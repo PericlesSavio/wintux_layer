@@ -198,7 +198,7 @@ extern "C" fn unlock(number: u32) {
 /// Where each thread has the number of its last error. What is ours never sets it: only the game does.
 static ERRORS: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
 
-extern "C" fn errno() -> Address {
+pub(super) extern "C" fn errno() -> Address {
     let mut errors = ERRORS.lock().unwrap_or_else(PoisonError::into_inner);
     let me = linux::thread_number();
     // A thread that ends leaves its four bytes, as there is no place to learn of it.

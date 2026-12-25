@@ -140,6 +140,13 @@ pub extern "stdcall" fn wave_out_get_id(device: u32, to: Address) -> u32 {
     result(to.write_u32(0).map_err(u32::from))
 }
 
+/// `MMSYSERR_NOTSUPPORTED`: how much was played is only known by the blocks that come back.
+pub extern "stdcall" fn wave_out_get_position(_device: u32, _to: Address, _size: u32) -> u32 {
+    const NOT_SUPPORTED: u32 = 8;
+    not_found("waveOutGetPosition");
+    NOT_SUPPORTED
+}
+
 pub extern "stdcall" fn wave_out_get_volume(device: u32, to: Address) -> u32 {
     let volume = volume_of(&mut state::get().sound(), device).map(|volume| volume.0);
     result(volume.and_then(|volume| Ok(to.write_u32(volume)?)))

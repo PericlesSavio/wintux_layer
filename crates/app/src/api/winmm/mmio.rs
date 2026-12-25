@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use wintux_core::riff::{self, Chunk, Wanted};
 
+use crate::api::Error;
 use crate::api::kernel32::{locate_existing, read_path};
 use crate::guest::Address;
 use crate::state;
@@ -40,10 +41,9 @@ fn files() -> std::sync::MutexGuard<'static, BTreeMap<u32, Open>> {
     FILES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Opens a file to read it. Returns its handle, or zero and the reason in `wErrorRet` of `MMIOINFO`.
+/// Opens a file to read it, even when the game says that it will write too. Returns its handle, or zero and the reason in `wErrorRet` of `MMIOINFO`.
 pub extern "stdcall" fn mmio_open(path: Address, info: Address, flags: u32) -> u32 {
     const MMIO_WRITE: u32 = 0x1;
-    const MMIO_READWRITE: u32 = 0x2;
     const MMIO_CREATE: u32 = 0x1000;
     const MMIO_EXIST: u32 = 0x4000;
     let fail = |reason: u16| {
@@ -52,11 +52,12 @@ pub extern "stdcall" fn mmio_open(path: Address, info: Address, flags: u32) -> u
         }
         0
     };
-    if flags & (MMIO_WRITE | MMIO_READWRITE | MMIO_CREATE) != 0 || path == Address(0) {
+    if flags & (MMIO_WRITE | MMIO_CREATE) != 0 {
         state::get().report.add_not_found(format!("winmm.dll: mmioOpenA with the flags {flags:#x}"));
         return fail(MMIOERR_CANNOTOPEN);
     }
-    let Ok(data) = read_path(path).and_then(|path| Ok(locate_existing(&path)?.read()?)) else {
+    let data = if path == Address(0) { read_memory(info) } else { read_whole(path) };
+    let Ok(data) = data else {
         return fail(MMIOERR_FILENOTFOUND);
     };
     if flags & MMIO_EXIST != 0 {
@@ -72,6 +73,25 @@ pub extern "stdcall" fn mmio_open(path: Address, info: Address, flags: u32) -> u
         Open { data, position: 0, buffer, size: BUFFER_SIZE, is_of_the_game: false, buffered_from: 0, buffered: 0 };
     files().insert(handle, open);
     handle
+}
+
+fn read_whole(path: Address) -> Result<Vec<u8>, Error> {
+    Ok(locate_existing(&read_path(path)?)?.read()?)
+}
+
+/// Without a path, `MMIOINFO` tells where in the memory of the game the file is, and its size. It is copied.
+fn read_memory(info: Address) -> Result<Vec<u8>, Error> {
+    const IN_MEMORY: u32 = u32::from_le_bytes(*b"MEM ");
+    const LARGEST: u32 = 0x1000_0000;
+    let [_, kind, _, _, _, size, from] = info.read_numbers()?;
+    // The kind may be left at zero, when there is a place.
+    if ![0, IN_MEMORY].contains(&kind) || from == 0 || size > LARGEST {
+        state::get().report.add_not_found(format!("winmm.dll: mmioOpenA of the kind {kind:#x}, without a path"));
+        return Err(Error::INVALID_PARAMETER);
+    }
+    let mut data = vec![0; size as usize];
+    Address(from).read(&mut data)?;
+    Ok(data)
 }
 
 fn new_buffer(size: u32) -> Option<u32> {

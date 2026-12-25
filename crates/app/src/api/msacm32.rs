@@ -19,6 +19,7 @@ pub fn exports() -> Vec<Export> {
         export("acmDriverDetailsW", 12, no_driver_3 as extern "stdcall" fn(_, _, _) -> _),
         export("acmDriverEnum", 12, driver_enum as extern "stdcall" fn(_, _, _) -> _),
         export("acmDriverOpen", 12, no_driver_3 as extern "stdcall" fn(_, _, _) -> _),
+        export("acmFormatSuggest", 20, suggest as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("acmFormatTagDetailsW", 12, no_driver_3 as extern "stdcall" fn(_, _, _) -> _),
         export("acmStreamClose", 8, close as extern "stdcall" fn(_, _) -> _),
         export("acmStreamConvert", 12, convert as extern "stdcall" fn(_, _, _) -> _),
@@ -72,6 +73,25 @@ extern "stdcall" fn no_driver_2(_: u32, _: u32) -> u32 {
 
 extern "stdcall" fn no_driver_3(_: u32, _: u32, _: u32) -> u32 {
     code(Err(INVALID_HANDLE))
+}
+
+/// The plain sound that a compressed one becomes: 16 bits, with the same rate and channels. What the program already
+/// chose of it is not looked at.
+extern "stdcall" fn suggest(_driver: u32, from: Address, to: Address, _size: u32, _chosen: u32) -> u32 {
+    const PLAIN: u16 = 1;
+    let suggest = || {
+        let mut header = [0; HEADER_SIZE];
+        from.read(&mut header)?;
+        let source = Sound::read(&header).ok_or(NOT_POSSIBLE)?;
+        let channels = u16::from_le_bytes([header[2], header[3]]);
+        let block = channels.checked_mul(2).ok_or(INVALID_PARAMETER)?;
+        let bytes = source.rate.checked_mul(block.into()).ok_or(INVALID_PARAMETER)?;
+        let start = [PLAIN, channels].map(u16::to_le_bytes).concat();
+        let middle = [source.rate, bytes].map(u32::to_le_bytes).concat();
+        let end = [block, 16].map(u16::to_le_bytes).concat();
+        Ok(to.write(&[start, middle, end].concat())?)
+    };
+    code(suggest())
 }
 
 /// The rate has to be the same. With the flag that only asks, no converter is opened.

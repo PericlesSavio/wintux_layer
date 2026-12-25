@@ -1,11 +1,13 @@
-//! `quartz.dll`: DirectShow, by which games play films and compressed music. It plays MP3. For anything else, the game
-//! is told that the file cannot be played, so that it goes on without it.
+//! `quartz.dll`: DirectShow, by which games play films and compressed music. It plays MP3, and
+//! the sound of films. For anything else, the game is told that the file cannot be played, so that it goes on without
+//! it.
 
 #![deny(unsafe_code)]
 
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
+use wintux_core::film::Film;
 use wintux_core::mp3::Decoder;
 use wintux_core::path::WindowsPath;
 use wintux_core::sound::SILENCE;
@@ -13,7 +15,7 @@ use wintux_core::sound::SILENCE;
 use crate::api::com::{Failure, code, count, free, new_object, refuse_interface, unsupported};
 use crate::api::kernel32::files::locate_existing;
 use crate::api::{Interface, export};
-use crate::graph::Graph;
+use crate::graph::{Graph, Music};
 use crate::guest::Address;
 use crate::{sound, state, thread};
 
@@ -47,6 +49,7 @@ fn interface(id: [u8; 16]) -> Option<&'static Interface> {
         0x56A8_68B1 => Some(&CONTROL),
         0x56A8_68B3 => Some(&AUDIO),
         0x56A8_68B4 => Some(&WINDOW),
+        0x56A8_68B5 => Some(&VIDEO),
         0x56A8_68B6 | 0x56A8_68C0 => Some(&EVENTS),
         _ => None,
     }
@@ -126,7 +129,14 @@ extern "stdcall" fn render_file(graph: u32, name: Address, _plan: Address) -> u3
         let name = name.read_wide_text()?;
         let path = WindowsPath::parse(&name, &state::get().current_folder()).map_err(|_| CANNOT_RENDER)?;
         let data = locate_existing(&path).ok().and_then(|item| item.read().ok());
-        let Some(music) = data.and_then(Decoder::new) else {
+        let film = data.as_ref().filter(|data| data.starts_with(b"RIFF")).cloned().and_then(Film::new);
+        if film.as_ref().is_some_and(|film| !film.has_picture()) {
+            unsupported(&format!("DirectShow, the picture of {name}"));
+        }
+        let music = film
+            .map(|film| Music::Film(Box::new(film)))
+            .or_else(|| data.and_then(Decoder::new).map(|music| Music::Mp3(Box::new(music))));
+        let Some(music) = music else {
             unsupported(&format!("DirectShow, to play {name}"));
             return Err(CANNOT_RENDER);
         };
@@ -229,10 +239,16 @@ const SEEKING: Interface = Interface {
             export("QueryInterface", 12, query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
+            export("SetTimeFormat", 8, set_time_format as extern "stdcall" fn(_, _) -> _),
             export("SetPositions", 20, set_positions as extern "stdcall" fn(_, _, _, _, _) -> _),
         ]
     },
 };
+
+/// Positions may be counted in many ways, and the start, which is the only one accepted, is zero in all of them.
+extern "stdcall" fn set_time_format(_object: u32, _format: Address) -> u32 {
+    0
+}
 
 /// Only to the start, which is where games go.
 extern "stdcall" fn set_positions(object: u32, now: Address, now_kind: u32, _end: Address, end_kind: u32) -> u32 {
@@ -375,7 +391,7 @@ extern "stdcall" fn free_event(_object: u32, _event: u32, _first: u32, _second: 
     0
 }
 
-/// The window of a film. Without films, only its first functions exist.
+/// The window of a film, which is shown over the screen while it plays.
 const WINDOW: Interface = Interface {
     name: "IVideoWindow",
     order: &[
@@ -431,6 +447,88 @@ const WINDOW: Interface = Interface {
             export("QueryInterface", 12, query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
+            export("put_WindowStyle", 8, put_style as extern "stdcall" fn(_, _) -> _),
+            export("put_Owner", 8, put_owner as extern "stdcall" fn(_, _) -> _),
+            export("get_Owner", 8, get_owner as extern "stdcall" fn(_, _) -> _),
+            export("SetWindowPosition", 20, put_place as extern "stdcall" fn(_, _, _, _, _) -> _),
+            export("GetWindowPosition", 20, get_place as extern "stdcall" fn(_, _, _, _, _) -> _),
         ]
     },
 };
+
+/// Uses the graph of an object that has a film.
+fn with_film<T>(object: u32, action: impl FnOnce(&mut Graph, [u32; 2]) -> Result<T, Failure>) -> Result<T, Failure> {
+    with_graph(object, |graph| match &graph.music {
+        Some(Music::Film(film)) => {
+            let size = film.size;
+            action(graph, size)
+        }
+        _ => Err(Failure::NO_INTERFACE),
+    })
+}
+
+extern "stdcall" fn put_style(object: u32, _style: u32) -> u32 {
+    code(with_film(object, |_, _| Ok(())))
+}
+
+extern "stdcall" fn put_owner(object: u32, owner: u32) -> u32 {
+    code(with_film(object, |graph, _| {
+        graph.owner = owner;
+        Ok(())
+    }))
+}
+
+extern "stdcall" fn get_owner(object: u32, to: Address) -> u32 {
+    code(with_film(object, |graph, _| Ok(to.write_u32(graph.owner)?)))
+}
+
+extern "stdcall" fn put_place(object: u32, left: u32, top: u32, width: u32, height: u32) -> u32 {
+    code(with_film(object, |graph, _| {
+        graph.place = [left, top, width, height];
+        Ok(())
+    }))
+}
+
+extern "stdcall" fn get_place(object: u32, left: Address, top: Address, width: Address, height: Address) -> u32 {
+    code(with_film(object, |graph, _| {
+        for (to, value) in [left, top, width, height].into_iter().zip(graph.place) {
+            to.write_u32(value)?;
+        }
+        Ok(())
+    }))
+}
+
+const VIDEO: Interface = Interface {
+    name: "IBasicVideo",
+    order: &[
+        "QueryInterface",
+        "AddRef",
+        "Release",
+        "GetTypeInfoCount",
+        "GetTypeInfo",
+        "GetIDsOfNames",
+        "Invoke",
+        "get_AvgTimePerFrame",
+        "get_BitRate",
+        "get_BitErrorRate",
+        "get_VideoWidth",
+        "get_VideoHeight",
+    ],
+    methods: || {
+        vec![
+            export("QueryInterface", 12, query_interface as extern "stdcall" fn(_, _, _) -> _),
+            export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
+            export("Release", 4, release as extern "stdcall" fn(_) -> _),
+            export("get_VideoWidth", 8, get_width as extern "stdcall" fn(_, _) -> _),
+            export("get_VideoHeight", 8, get_height as extern "stdcall" fn(_, _) -> _),
+        ]
+    },
+};
+
+extern "stdcall" fn get_width(object: u32, to: Address) -> u32 {
+    code(with_film(object, |_, [width, _]| Ok(to.write_u32(width)?)))
+}
+
+extern "stdcall" fn get_height(object: u32, to: Address) -> u32 {
+    code(with_film(object, |_, [_, height]| Ok(to.write_u32(height)?)))
+}

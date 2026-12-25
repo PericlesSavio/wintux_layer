@@ -2,12 +2,13 @@
 //!
 //! The order of the functions, the structures and the constants are the ones of `ddraw.h`.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use wintux_core::pixels::Format;
 
 use crate::api::com::{Failure, code, count, free, new_object, query_interface, refuse_interface, unsupported};
-use crate::api::{Export, Interface, d3d, export, gdi32, user32};
+use crate::api::{Export, Interface, d3d, d3d7, export, gdi32, user32};
 use crate::call::call_game;
 use crate::clock;
 use crate::display::{Area, Clipper, Display, GamePalette, Mode, Surface, new_version};
@@ -25,6 +26,7 @@ impl Failure {
     const INVALID_RECT: Self = Self::of_direct_draw(150);
     const NO_COLOR_KEY: Self = Self::of_direct_draw(215);
     pub const NOT_FOUND: Self = Self::of_direct_draw(255);
+    const MORE_DATA: Self = Self::of_direct_draw(690);
     const SURFACE_BUSY: Self = Self::of_direct_draw(430);
     const PRIMARY_EXISTS: Self = Self::of_direct_draw(564);
     const NO_CLIPPER: Self = Self::of_direct_draw(568);
@@ -40,6 +42,8 @@ impl Failure {
 pub fn exports() -> Vec<Export> {
     vec![
         export("DirectDrawCreate", 12, direct_draw_create as extern "stdcall" fn(_, _, _) -> _),
+        export("DirectDrawCreateEx", 16, direct_draw_create_ex as extern "stdcall" fn(_, _, _, _) -> _),
+        export("DirectDrawEnumerateExA", 12, direct_draw_enumerate_ex as extern "stdcall" fn(_, _, _) -> _),
         export("DirectDrawEnumerateA", 8, direct_draw_enumerate as extern "stdcall" fn(_, _) -> _),
     ]
 }
@@ -66,6 +70,15 @@ extern "stdcall" fn direct_draw_enumerate(callback: u32, context: u32) -> u32 {
     const MAIN: u32 = 0;
     code(display_names().ok_or(Failure::OUT_OF_MEMORY).map(|(description, name)| {
         call_game(callback, [MAIN, description, name, context]);
+    }))
+}
+
+/// The same, with the number of the monitor, which the main one does not have. The flags ask for other kinds of
+/// displays, and there are none.
+extern "stdcall" fn direct_draw_enumerate_ex(callback: u32, context: u32, _flags: u32) -> u32 {
+    const MAIN: u32 = 0;
+    code(display_names().ok_or(Failure::OUT_OF_MEMORY).map(|(description, name)| {
+        call_game(callback, [MAIN, description, name, context, 0]);
     }))
 }
 
@@ -111,9 +124,12 @@ const DRAW: Interface = Interface {
             export("GetCaps", 12, get_caps as extern "stdcall" fn(_, _, _) -> _),
             export("GetDisplayMode", 8, get_display_mode as extern "stdcall" fn(_, _) -> _),
             export("RestoreDisplayMode", 4, restore_display_mode as extern "stdcall" fn(_) -> _),
+            export("Initialize", 8, initialize as extern "stdcall" fn(_, _) -> _),
             export("FlipToGDISurface", 4, flip_to_gdi as extern "stdcall" fn(_) -> _),
             export("SetCooperativeLevel", 12, set_cooperative_level as extern "stdcall" fn(_, _, _) -> _),
             export("SetDisplayMode", 16, set_display_mode as extern "stdcall" fn(_, _, _, _) -> _),
+            export("GetMonitorFrequency", 8, get_monitor_frequency as extern "stdcall" fn(_, _) -> _),
+            export("GetVerticalBlankStatus", 8, get_vertical_blank_status as extern "stdcall" fn(_, _) -> _),
             export("WaitForVerticalBlank", 12, wait_for_vertical_blank as extern "stdcall" fn(_, _, _) -> _),
         ]
     },
@@ -148,13 +164,20 @@ const DRAW2: Interface = Interface {
     },
 };
 
-/// Of DirectX 6: the same as `IDirectDraw2`, with four more functions, and descriptions of surfaces that are longer.
-const DRAW4: Interface = Interface {
-    name: "IDirectDraw4",
+/// Of DirectX 6 and 7: the same as `IDirectDraw2`, with more functions, and descriptions of surfaces that are longer.
+/// The one of DirectX 7 has the last two.
+const DRAW7: Interface = Interface {
+    name: "IDirectDraw7",
     order: &{
-        const MORE: [&str; 4] =
-            ["GetSurfaceFromDC", "RestoreAllSurfaces", "TestCooperativeLevel", "GetDeviceIdentifier"];
-        let mut order = [""; 28];
+        const MORE: [&str; 6] = [
+            "GetSurfaceFromDC",
+            "RestoreAllSurfaces",
+            "TestCooperativeLevel",
+            "GetDeviceIdentifier",
+            "StartModeTest",
+            "EvaluateMode",
+        ];
+        let mut order = [""; 30];
         let mut at = 0;
         while at < DRAW_ORDER.len() {
             order[at] = DRAW_ORDER[at];
@@ -176,34 +199,58 @@ const DRAW4: Interface = Interface {
                     export("EnumDisplayModes", 20, enum_display_modes4 as extern "stdcall" fn(_, _, _, _, _) -> _);
             }
         }
-        methods.push(export("GetDeviceIdentifier", 12, get_device_identifier as extern "stdcall" fn(_, _, _) -> _));
+        methods.extend([
+            export("GetDeviceIdentifier", 12, get_device_identifier as extern "stdcall" fn(_, _, _) -> _),
+            export("RestoreAllSurfaces", 4, flip_to_gdi as extern "stdcall" fn(_) -> _),
+            export("TestCooperativeLevel", 4, flip_to_gdi as extern "stdcall" fn(_) -> _),
+        ]);
         methods
     },
 };
 
-/// `IID_IDirectDraw`, `IID_IDirectDraw2` and `IID_IDirectDraw4`, as they are in memory.
+/// `IID_IDirectDraw`, `IID_IDirectDraw2`, `IID_IDirectDraw4` and `IID_IDirectDraw7`, as they are in memory.
 const DRAW_ID: [u8; 16] = *b"\x80\xdb\x14\x6c\x33\xa7\xce\x11\xa5\x21\x00\x20\xaf\x0b\xe5\x60";
 const DRAW2_ID: [u8; 16] = *b"\xe0\xf3\xa6\xb3\x43\x2b\xcf\x11\xa2\xde\x00\xaa\x00\xb9\x33\x56";
 const DRAW4_ID: [u8; 16] = *b"\x9a\x50\x59\x9c\xbd\x39\xd1\x11\x8c\x4a\x00\xc0\x4f\xd9\x30\xc5";
+pub const DRAW7_ID: [u8; 16] = *b"\xc0\x5e\xe6\x15\x9c\x3b\xd2\x11\xb9\x2f\x00\x60\x97\x97\xea\x5b";
 
 /// All versions use the same screen, so each one is another object for the same thing.
 extern "stdcall" fn draw_query_interface(_draw: u32, id: Address, to: Address) -> u32 {
+    code(new_draw(id, to))
+}
+
+/// The classes of DirectDraw and of DirectDraw 7 for COM, as they are in memory.
+pub const CLASS: [u8; 16] = *b"\xe0\x0e\xb7\xd7\x40\x43\xcf\x11\xb0\x63\x00\x20\xaf\xc2\xcd\x35";
+pub const CLASS7: [u8; 16] = *b"\x96\x51\x30\x3c\xdb\x50\xd3\x11\x9c\xfe\x00\xc0\x4f\xd9\x30\xc5";
+
+/// A new object of the version with this number.
+pub fn new_draw(id: Address, to: Address) -> Result<(), Failure> {
     let mut bytes = [0; 16];
-    code(id.read(&mut bytes).map_err(Failure::from).and_then(|()| {
-        let interface = match bytes {
-            DRAW_ID => &DRAW,
-            DRAW2_ID => &DRAW2,
-            DRAW4_ID => &DRAW4,
-            d3d::DIRECT3D3_ID => return d3d::new_direct3d(to),
-            _ => {
-                to.write_u32(0)?;
-                return Err(refuse_interface(&bytes));
-            }
-        };
-        let object = new_object(interface)?;
-        state::get().display().draws.insert(object, 1);
-        Ok(to.write_u32(object)?)
-    }))
+    id.read(&mut bytes)?;
+    let interface = match bytes {
+        DRAW_ID => &DRAW,
+        DRAW2_ID => &DRAW2,
+        DRAW4_ID | DRAW7_ID => &DRAW7,
+        d3d::DIRECT3D3_ID => return d3d::new_direct3d(to),
+        d3d7::ID => return d3d7::new_direct3d(to),
+        _ => {
+            to.write_u32(0)?;
+            return Err(refuse_interface(&bytes));
+        }
+    };
+    let object = new_object(interface)?;
+    state::get().display().draws.insert(object, 1);
+    Ok(to.write_u32(object)?)
+}
+
+extern "stdcall" fn direct_draw_create_ex(_driver: Address, to: Address, id: Address, _outer: u32) -> u32 {
+    gdi32::close_screen();
+    code(new_draw(id, to))
+}
+
+/// What COM creates has to choose its card before it is used. There is only one.
+extern "stdcall" fn initialize(_draw: u32, _card: Address) -> u32 {
+    0
 }
 
 extern "stdcall" fn set_display_mode2(draw: u32, width: u32, height: u32, bits: u32, _rate: u32, _flags: u32) -> u32 {
@@ -306,9 +353,15 @@ const SURFACE: Interface = Interface {
         "UpdateOverlay",
         "UpdateOverlayDisplay",
         "UpdateOverlayZOrder",
+        "GetDDInterface",
+        "PageLock",
+        "PageUnlock",
+        "SetSurfaceDesc",
     ],
     methods: || {
         vec![
+            export("PageLock", 8, is_done as extern "stdcall" fn(_, _) -> _),
+            export("PageUnlock", 8, is_done as extern "stdcall" fn(_, _) -> _),
             export("QueryInterface", 12, surface_query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, surface_add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, surface_release as extern "stdcall" fn(_) -> _),
@@ -329,6 +382,9 @@ const SURFACE: Interface = Interface {
             export("GetClipper", 8, get_clipper as extern "stdcall" fn(_, _) -> _),
             export("GetFlipStatus", 8, is_done as extern "stdcall" fn(_, _) -> _),
             export("SetClipper", 8, set_clipper as extern "stdcall" fn(_, _) -> _),
+            export("GetCaps", 8, surface_caps as extern "stdcall" fn(_, _) -> _),
+            export("GetColorKey", 12, get_color_key as extern "stdcall" fn(_, _, _) -> _),
+            export("GetPalette", 8, get_palette as extern "stdcall" fn(_, _) -> _),
             export("SetColorKey", 12, set_color_key as extern "stdcall" fn(_, _, _) -> _),
             export("SetPalette", 8, set_palette as extern "stdcall" fn(_, _) -> _),
             export("Unlock", 8, unlock as extern "stdcall" fn(_, _) -> _),
@@ -336,22 +392,23 @@ const SURFACE: Interface = Interface {
     },
 };
 
-/// Of DirectX 6: the same functions, with more at the end, and descriptions that are longer.
-const SURFACE4: Interface = Interface {
-    name: "IDirectDrawSurface4",
+/// Of DirectX 6 and 7: the same functions, with more at the end, and descriptions that are longer. The one of DirectX 7
+/// has the last four.
+const SURFACE7: Interface = Interface {
+    name: "IDirectDrawSurface7",
     order: &{
         const MORE: [&str; 9] = [
-            "GetDDInterface",
-            "PageLock",
-            "PageUnlock",
-            "SetSurfaceDesc",
             "SetPrivateData",
             "GetPrivateData",
             "FreePrivateData",
             "GetUniquenessValue",
             "ChangeUniquenessValue",
+            "SetPriority",
+            "GetPriority",
+            "SetLOD",
+            "GetLOD",
         ];
-        let mut order = [""; 45];
+        let mut order = [""; 49];
         let mut at = 0;
         while at < SURFACE.order.len() {
             order[at] = SURFACE.order[at];
@@ -371,6 +428,11 @@ const SURFACE4: Interface = Interface {
                     export("EnumAttachedSurfaces", 12, enum_attached_surfaces4 as extern "stdcall" fn(_, _, _) -> _);
             }
         }
+        methods.extend([
+            export("SetPrivateData", 20, set_private_data as extern "stdcall" fn(_, _, _, _, _) -> _),
+            export("GetPrivateData", 16, get_private_data as extern "stdcall" fn(_, _, _, _) -> _),
+            export("FreePrivateData", 8, free_private_data as extern "stdcall" fn(_, _) -> _),
+        ]);
         methods
     },
 };
@@ -431,6 +493,10 @@ extern "stdcall" fn draw_release(draw: u32) -> u32 {
     let left = count(display.draws.get_mut(&draw), false);
     if left == 0 && display.draws.remove(&draw).is_some() {
         free(draw);
+        // The screen goes with the last one, even when the game did not release it. It stays only until another is made.
+        if display.draws.is_empty() {
+            display.is_screen_left = true;
+        }
     }
     left
 }
@@ -446,7 +512,9 @@ extern "stdcall" fn set_cooperative_level(_draw: u32, window: u32, flags: u32) -
 pub const SIZES: [(u32, u32); 6] = [(320, 200), (320, 240), (512, 384), (640, 480), (800, 600), (1024, 768)];
 
 extern "stdcall" fn set_display_mode(_draw: u32, width: u32, height: u32, bits: u32) -> u32 {
-    let format = Format::from_bits(bits).filter(|_| SIZES.contains(&(width, height)));
+    // The modes of 32 bits are not in the list that games get: some would choose them only for being the last ones.
+    let format = if bits == 32 { Some(Format::Rgb8888) } else { Format::from_bits(bits) };
+    let format = format.filter(|_| SIZES.contains(&(width, height)));
     let Some(format) = format else {
         unsupported(&format!("mode {width}x{height} with {bits} bits"));
         return code(Err(Failure::INVALID_MODE));
@@ -483,6 +551,16 @@ extern "stdcall" fn wait_for_vertical_blank(_draw: u32, _flags: u32, _event: u32
     0
 }
 
+/// How many pictures the screen shows in a second.
+extern "stdcall" fn get_monitor_frequency(_draw: u32, to: Address) -> u32 {
+    code(to.write_u32(clock::REFRESH_RATE).map_err(Failure::from))
+}
+
+/// Whether the screen is between two pictures.
+extern "stdcall" fn get_vertical_blank_status(_draw: u32, to: Address) -> u32 {
+    code(to.write_u32(clock::is_between_pictures().into()).map_err(Failure::from))
+}
+
 // `DDSURFACEDESC`: 27 numbers, and `DDSURFACEDESC2` of DirectX 6: 31, with three more numbers of capabilities and
 // the stage of a texture. Positions of the ones in use.
 const DESC_SIZE: u32 = 108;
@@ -515,6 +593,8 @@ const ALPHA_PIXELS: u32 = 0x01;
 
 const BACK_BUFFER: u32 = 0x04;
 const COMPLEX: u32 = 0x08;
+/// `DDSCAPS_3DDEVICE`.
+const FOR_3D: u32 = 0x2000;
 const FLIP: u32 = 0x10;
 const FRONT_BUFFER: u32 = 0x20;
 const OFF_SCREEN: u32 = 0x40;
@@ -548,9 +628,9 @@ fn write_description(to: Address, description: &Description) -> Result<(), Failu
     Ok(to.write_numbers(&description[..count])?)
 }
 
-/// The surfaces of a description of DirectX 6 are of DirectX 6.
+/// The surfaces of a longer description are of DirectX 6 and 7.
 fn interface_of(description: &Description) -> &'static Interface {
-    if description[0] == DESC2_SIZE { &SURFACE4 } else { &SURFACE }
+    if description[0] == DESC2_SIZE { &SURFACE7 } else { &SURFACE }
 }
 
 fn describe_format(format: Format) -> [u32; 8] {
@@ -653,6 +733,9 @@ fn new_surface(description: &Description) -> Result<u32, Failure> {
     if asked & DEPTH_BUFFER != 0 {
         return new_depth_surface(description, asked);
     }
+    if std::mem::take(&mut state::get().display().is_screen_left) {
+        state::get().display().surfaces.values_mut().for_each(|surface| surface.is_primary = false);
+    }
     let (mode, has_primary) = {
         let display = state::get().display();
         (display.mode, display.surfaces.values().any(|surface| surface.is_primary))
@@ -666,7 +749,8 @@ fn new_surface(description: &Description) -> Result<u32, Failure> {
             return Err(Failure::INVALID_PARAMETERS);
         }
         let turns = if back_count > 0 { FLIP | COMPLEX } else { 0 };
-        let capabilities = |own| own | turns | VIDEO_MEMORY;
+        // All of them are for Direct3D when the game asks it for the first.
+        let capabilities = |own| own | turns | VIDEO_MEMORY | asked & FOR_3D;
         let back = (0..back_count)
             .map(|_| add_surface(interface, mode, capabilities(BACK_BUFFER), Vec::new()))
             .collect::<Result<Vec<_>, _>>()?;
@@ -738,7 +822,17 @@ fn read_format(description: &Description) -> Result<Format, Failure> {
             && (*format == Format::Indexed || wanted[4..7] == known[4..7])
             && (wanted[1] & ALPHA_PIXELS == 0 || wanted[7] == known[7])
     };
-    [Format::Indexed, Format::Rgb565, Format::Argb4444, Format::Argb1555].into_iter().find(is_it).ok_or_else(|| {
+    const FORMATS: [Format; 8] = [
+        Format::Indexed,
+        Format::Rgb565,
+        Format::Rgb555,
+        Format::Argb4444,
+        Format::Argb1555,
+        Format::Rgb888,
+        Format::Rgb8888,
+        Format::Argb8888,
+    ];
+    FORMATS.into_iter().find(is_it).ok_or_else(|| {
         unsupported(&format!("pixel format {wanted:x?}"));
         Failure::INVALID_PIXEL_FORMAT
     })
@@ -777,6 +871,7 @@ fn add_surface_on(
         depth: None,
         is_primary: capabilities & PRIMARY != 0,
         version: new_version(),
+        notes: BTreeMap::new(),
     };
     let object = new_object(interface)?;
     state::get().display().surfaces.insert(object, surface);
@@ -825,13 +920,18 @@ pub fn with_surface<T>(surface: u32, action: impl FnOnce(&mut Surface) -> Result
     state::get().display().surfaces.get_mut(&surface).ok_or(Failure::INVALID_OBJECT).and_then(action)
 }
 
-/// `IID_IDirectDrawSurface4`, as it is in memory.
+/// `IID_IDirectDrawSurface4` and `IID_IDirectDrawSurface7`, as they are in memory.
 const SURFACE4_ID: [u8; 16] = *b"\x30\x86\x2b\x0b\x35\xad\xd0\x11\x8e\xa6\x00\x60\x97\x97\xea\x5b";
+const SURFACE7_ID: [u8; 16] = *b"\x80\x5a\x67\x06\x9b\x3b\xd2\x11\xb9\x2f\x00\x60\x97\x97\xea\x5b";
+
+/// `IID_IDirectDrawSurface2` and `IID_IDirectDrawSurface3`.
+const SURFACE2_ID: [u8; 16] = *b"\x85\x58\x80\x57\xec\x6e\xcf\x11\x94\x41\xa8\x23\x03\xc1\x0e\x27";
+const SURFACE3_ID: [u8; 16] = *b"\x00\x4e\x04\xda\xb2\x69\xd0\x11\xa1\xd5\x00\xaa\x00\xb8\xdf\xbb";
 
 /// A surface of DirectX 6 with the colors of the screen, for the frames of a film.
 pub fn new_plain_surface((width, height): (u32, u32)) -> Result<u32, Failure> {
     let format = state::get().display().mode.format;
-    add_surface(&SURFACE4, Mode { width, height, format }, OFF_SCREEN | SYSTEM_MEMORY, Vec::new())
+    add_surface(&SURFACE7, Mode { width, height, format }, OFF_SCREEN | SYSTEM_MEMORY, Vec::new())
 }
 
 /// A surface is also a texture of Direct3D.
@@ -843,13 +943,34 @@ extern "stdcall" fn surface_query_interface(surface: u32, id: Address, to: Addre
     {
         return code(d3d::new_texture(surface, to));
     }
-    // The surfaces of DirectX 6 are asked for by their own number too.
-    let is_newest = || Address(surface).read_u32().ok() == state::get().modules().table(&SURFACE4).ok();
-    if bytes == SURFACE4_ID && is_newest() {
+    // The surfaces of DirectX 6 and 7 are asked for by their own number too.
+    if [SURFACE4_ID, SURFACE7_ID].contains(&bytes) && is_newest(surface) {
         surface_add_ref(surface);
         return code(to.write_u32(surface).map_err(Failure::from));
     }
+    // The ones of DirectX 2 and 5 are the first one with more functions at the end.
+    if [SURFACE2_ID, SURFACE3_ID].contains(&bytes) {
+        surface_add_ref(surface);
+        return code(to.write_u32(surface).map_err(Failure::from));
+    }
+    // An older one becomes one of DirectX 6 or 7, which has all that it had, in the same places.
+    if [SURFACE4_ID, SURFACE7_ID].contains(&bytes) && state::get().display().surfaces.contains_key(&surface) {
+        return code(become_newest(surface).and_then(|()| {
+            surface_add_ref(surface);
+            Ok(to.write_u32(surface)?)
+        }));
+    }
     query_interface(surface, id, to)
+}
+
+/// Whether it is a surface of DirectX 6 or 7.
+fn is_newest(surface: u32) -> bool {
+    Address(surface).read_u32().ok() == state::get().modules().table(&SURFACE7).ok()
+}
+
+fn become_newest(surface: u32) -> Result<(), Failure> {
+    let table = state::get().modules().table(&SURFACE7).map_err(|_| Failure::OUT_OF_MEMORY)?;
+    Ok(Address(surface).write_u32(table)?)
 }
 
 pub extern "stdcall" fn surface_add_ref(surface: u32) -> u32 {
@@ -927,6 +1048,50 @@ extern "stdcall" fn get_pixel_format(surface: u32, to: Address) -> u32 {
         }
         let format = with_surface(surface, |surface| Ok(describe_format(surface.format)))?;
         Ok(to.write_numbers(&format)?)
+    }))
+}
+
+/// The game keeps something of its own with the surface.
+extern "stdcall" fn set_private_data(surface: u32, id: Address, data: Address, size: u32, flags: u32) -> u32 {
+    const IS_OBJECT: u32 = 1;
+    const MOST: u32 = 0x10_0000;
+    if flags & IS_OBJECT != 0 {
+        return unsupported("an object kept with a surface").0;
+    }
+    if size > MOST {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    let set = || {
+        let mut number = [0; 16];
+        id.read(&mut number)?;
+        let mut kept = vec![0; size as usize];
+        data.read(&mut kept)?;
+        let mut display = state::get().display();
+        display.surfaces.get_mut(&surface).ok_or(Failure::INVALID_OBJECT)?.notes.insert(number, kept);
+        Ok(())
+    };
+    code(set())
+}
+
+/// Gives it back, and its size. When there is less room than that, only the size.
+extern "stdcall" fn get_private_data(surface: u32, id: Address, to: Address, size: Address) -> u32 {
+    let get = || {
+        let mut number = [0; 16];
+        id.read(&mut number)?;
+        let kept = with_surface(surface, |surface| surface.notes.get(&number).cloned().ok_or(Failure::NOT_FOUND))?;
+        let room = size.read_u32()? as usize;
+        size.write_u32(u32::try_from(kept.len()).unwrap_or(u32::MAX))?;
+        if room < kept.len() { Err(Failure::MORE_DATA) } else { Ok(to.write(&kept)?) }
+    };
+    code(get())
+}
+
+extern "stdcall" fn free_private_data(surface: u32, id: Address) -> u32 {
+    let mut number = [0; 16];
+    code(id.read(&mut number).map_err(Failure::from).and_then(|()| {
+        let mut display = state::get().display();
+        let surface = display.surfaces.get_mut(&surface).ok_or(Failure::INVALID_OBJECT)?;
+        surface.notes.remove(&number).map(drop).ok_or(Failure::NOT_FOUND)
     }))
 }
 
@@ -1058,6 +1223,37 @@ extern "stdcall" fn set_color_key(surface: u32, flags: u32, key: Address) -> u32
         // The game gives a range, of which the cards of the time only used the first color.
         surface.key = if key == Address(0) { None } else { Some(key.read_u32()?) };
         surface.version = new_version();
+        Ok(())
+    }))
+}
+
+/// The range of the color that is not drawn, which here is always of one color.
+extern "stdcall" fn get_color_key(surface: u32, flags: u32, to: Address) -> u32 {
+    code(with_surface(surface, |surface| {
+        let key = surface.key.filter(|_| flags == SOURCE_KEY).ok_or(Failure::NO_COLOR_KEY)?;
+        Ok(to.write_numbers(&[key, key])?)
+    }))
+}
+
+/// `DDSCAPS`, or `DDSCAPS2` since DirectX 6, which has three more numbers.
+extern "stdcall" fn surface_caps(surface: u32, to: Address) -> u32 {
+    let is_newest = is_newest(surface);
+    code(with_surface(surface, |surface| {
+        let caps = [surface.capabilities, 0, 0, 0];
+        Ok(to.write_numbers(&caps[..if is_newest { 4 } else { 1 }])?)
+    }))
+}
+
+/// The palette of a surface, which then has one more user.
+extern "stdcall" fn get_palette(surface: u32, to: Address) -> u32 {
+    let mut display = state::get().display();
+    let found = match display.surfaces.get(&surface) {
+        Some(surface) => surface.palette.ok_or(Failure::NO_PALETTE),
+        None => Err(Failure::INVALID_OBJECT),
+    };
+    code(found.and_then(|palette| {
+        to.write_u32(palette)?;
+        count(display.palettes.get_mut(&palette).map(|palette| &mut palette.users), true);
         Ok(())
     }))
 }

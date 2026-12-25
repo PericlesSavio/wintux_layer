@@ -12,6 +12,12 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("GetDIBColorTable", 16, get_dib_color_table as extern "stdcall" fn(_, _, _, _) -> _),
+        export(
+            "SetDIBitsToDevice",
+            48,
+            set_di_bits_to_device as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _, _, _) -> _,
+        ),
         export("CreateDIBSection", 24, create_dib_section as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("CreateDIBitmap", 24, create_di_bitmap as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("GetDIBits", 28, get_di_bits as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
@@ -201,8 +207,9 @@ extern "stdcall" fn create_di_bitmap(
 }
 
 /// A bitmap from a resource, which is a picture (`BITMAPINFO`) with its points after its colors. Pictures of 1 and 4
-/// bits become of 8 first.
-pub fn bitmap_from_resource(data: &[u8]) -> Result<u32, Error> {
+/// bits become of 8 first. The bitmap is as the screen, or, for `keeps_format`, as the picture, with points that the
+/// program can read.
+pub fn bitmap_from_picture(data: &[u8], keeps_format: bool) -> Result<u32, Error> {
     const HEADER: usize = 40;
     let bad = Error::INVALID_PARAMETER;
     let number = |at: usize| data.get(at..).and_then(<[u8]>::first_chunk).copied().map(u32::from_le_bytes).ok_or(bad);
@@ -245,6 +252,13 @@ pub fn bitmap_from_resource(data: &[u8]) -> Result<u32, Error> {
         let description = read(place, 0)?;
         if picture.len() - points_at < (description.row() * description.height) as usize {
             return Err(bad);
+        }
+        if keeps_format {
+            let bitmap = create_dib_section(0, place, 0, Address(0), 0, 0);
+            let section = state::get().gdi().bitmaps.get(&bitmap).and_then(|bitmap| bitmap.section);
+            let size = (description.row() * description.height) as usize;
+            section.ok_or(bad)?.write(&picture[points_at..points_at + size])?;
+            return Ok(bitmap);
         }
         Ok(create_di_bitmap(0, place, WITH_PICTURE, points, place, 0))
     };
@@ -386,4 +400,45 @@ extern "stdcall" fn set_brush_org(_context: u32, _x: i32, _y: i32, old: Address)
 extern "stdcall" fn set_stretch_mode(_context: u32, _mode: i32) -> i32 {
     const LEAVE_OUT: i32 = 3;
     LEAVE_OUT
+}
+
+/// Gives colors of the bitmap of a context. Returns how many.
+extern "stdcall" fn get_dib_color_table(context: u32, first: u32, count: u32, to: Address) -> u32 {
+    let get = || {
+        let mut gdi = state::get().gdi();
+        let bitmap = gdi.context(context)?.bitmap.ok_or(Error::INVALID_HANDLE)?;
+        let bitmap = gdi.bitmaps.get(&bitmap).ok_or(Error::INVALID_HANDLE)?;
+        let Some(colors) = bitmap.colors.as_deref().and_then(|colors| colors.get(first as usize..)) else {
+            return Ok(0);
+        };
+        let colors = &colors[..colors.len().min(count as usize)];
+        to.write_numbers(colors)?;
+        Ok(u32::try_from(colors.len()).unwrap_or(0))
+    };
+    value_or(0, get())
+}
+
+/// Puts a part of a picture of the program in a context, with its own size. The rows may come in parts, which begin
+/// at one that is not the first.
+extern "stdcall" fn set_di_bits_to_device(
+    context: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    from_x: i32,
+    from_y: i32,
+    first: u32,
+    count: u32,
+    points: Address,
+    info: Address,
+    usage: u32,
+) -> u32 {
+    const COPY: u32 = 0x00CC_0020;
+    if first != 0 || count.cast_signed() < from_y + height {
+        state::get().report.add_not_found("gdi32.dll: SetDIBitsToDevice, of a part of the rows".to_owned());
+        return 0;
+    }
+    let drawn = stretch_di_bits(context, x, y, width, height, from_x, from_y, width, height, points, info, usage, COPY);
+    if drawn == 0 { 0 } else { count }
 }

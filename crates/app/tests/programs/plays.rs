@@ -6,7 +6,7 @@
 mod windows;
 use core::mem::transmute;
 use core::ptr::null;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use windows::*;
 
 #[link(name = "dsound", kind = "raw-dylib", import_name_type = "undecorated")]
@@ -83,8 +83,23 @@ unsafe fn timers() {
         let calls = CALLS.load(Relaxed);
         Sleep(60);
         check("silence", CALLS.load(Relaxed) == calls);
+        // Its function returns before the timer is said to have ended.
+        let slow = timeSetEvent(5, 0, slow_tick, 0, 1);
+        while !IS_INSIDE.load(Relaxed) {
+            Sleep(0);
+        }
+        check("kill the slow one", timeKillEvent(slow) == 0 && !IS_INSIDE.load(Relaxed));
         check("no such delay", timeSetEvent(0, 0, tick, 0, 0) == 0);
     }
+}
+
+static IS_INSIDE: AtomicBool = AtomicBool::new(false);
+
+extern "stdcall" fn slow_tick(_: u32, _: u32, _: u32, _: u32, _: u32) {
+    IS_INSIDE.store(true, Relaxed);
+    // SAFETY: it only takes a number.
+    unsafe { Sleep(30) };
+    IS_INSIDE.store(false, Relaxed);
 }
 
 static CARDS: AtomicU32 = AtomicU32::new(0);
@@ -156,6 +171,9 @@ extern "C" fn start() -> ! {
         let mut high = null();
         done("duplicate", call!(device, 5, low => Object, &mut high => *mut Object));
         done("volume", call!(high, 15, -2000 => i32));
+        let mut volume = 0;
+        done("its volume", call!(high, 6, &mut volume => *mut i32));
+        check("quieter", volume == -2000);
         done("pan", call!(high, 16, 2000 => i32));
         check("too loud", call!(high, 15, 1 => i32) == INVALID);
 
@@ -174,6 +192,27 @@ extern "C" fn start() -> ! {
         check("ahead", (writing + 4000 - playing) % 4000 == 882);
         done("stop", call!(high, 18));
         check("other sound stays", call!(high, 2) == 0);
+
+        // Told when it passes the middle, and when it stops.
+        /// `IID_IDirectSoundNotify`.
+        const NOTIFIER: [u8; 16] = *b"\x83\x07\x21\xb0\xcd\x89\xd0\x11\xaf\x08\x00\xa0\xc9\x25\xcd\x16";
+        const TIMED_OUT: u32 = 258;
+        let mut notifier = null();
+        done("notifier", call!(low, 0, &NOTIFIER => *const [u8; 16], &mut notifier => *mut Object));
+        let (middle, stopped) = (CreateEventA(0, 0, 0, 0), CreateEventA(0, 0, 0, 0));
+        let outside = call!(notifier, 3, 1 => u32, &[4000, middle] => *const [u32; 2]);
+        check("place outside", outside == INVALID);
+        done("places", call!(notifier, 3, 2 => u32, &[2000, middle, u32::MAX, stopped] => *const [u32; 4]));
+        check("the middle", WaitForSingleObject(middle, 2000) == 0);
+        check("in the next turn", WaitForSingleObject(middle, 2000) == 0);
+        check("not stopped", WaitForSingleObject(stopped, 0) == TIMED_OUT);
+        done("stop", call!(low, 18));
+        check("stopped", WaitForSingleObject(stopped, 0) == 0);
+        done("no places", call!(notifier, 3, 0 => u32, null() => *const u32));
+        check("notifier released", call!(notifier, 2) == 0);
+        let mut caps = [20, 0, 0, 9, 9];
+        done("caps of the sound", call!(low, 3, &mut caps => *mut [u32; 5]));
+        check("its size", caps == [20, 0xE8, 4000, 0, 0]);
 
         // Without repetition, it stops by itself.
         done("frequency", call!(low, 17, 22_050 => u32));

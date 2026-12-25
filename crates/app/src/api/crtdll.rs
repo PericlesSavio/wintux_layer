@@ -1,22 +1,102 @@
 //! `crtdll.dll`: the C library that came with the first versions of 32-bit Windows. It uses the "C" locale, where only
-//! the letters of English have two cases.
+//! the letters of English have two cases. What the later `msvcrt.dll` has too is there.
 
 use wintux_core::path::WindowsPath;
 use wintux_core::{order, text};
 
-use crate::api::{Export, export_c};
+use crate::api::kernel32::files;
+use crate::api::{Error, Export, export_c, msvcrt};
 use crate::call::call_game;
 use crate::guest::{Address, BadAddress};
 use crate::state;
 
 pub fn exports() -> Vec<Export> {
-    vec![
+    let own = vec![
+        export_c("_close", close as extern "C" fn(_) -> _),
+        export_c("_fstat", file_status as extern "C" fn(_, _) -> _),
         export_c("_fullpath", full_path as extern "C" fn(_, _, _) -> _),
+        export_c("_lseek", seek as extern "C" fn(_, _, _) -> _),
+        export_c("_open", open as extern "C" fn(_, _, _) -> _),
+        export_c("_read", read as extern "C" fn(_, _, _) -> _),
+        export_c("_setjmp", msvcrt::setjmp as extern "C" fn(_, _)),
+        export_c("_write", write as extern "C" fn(_, _, _) -> _),
         export_c("_strupr", strupr as extern "C" fn(_) -> _),
         export_c("qsort", qsort as extern "C" fn(_, _, _, _)),
         export_c("strstr", strstr as extern "C" fn(_, _) -> _),
         export_c("toupper", toupper as extern "C" fn(_) -> _),
-    ]
+    ];
+    let mut shared = msvcrt::exports();
+    shared.retain(|shared| own.iter().all(|own| own.name != shared.name));
+    shared.extend(own);
+    shared
+}
+
+// Files by a number, which here is their handle. Nothing changes in the ends of lines.
+
+const FAILED: i32 = -1;
+
+/// What each bit of `flags` asks is `_O_WRONLY`, `_O_RDWR`, `_O_APPEND`, `_O_CREAT`, `_O_TRUNC` and `_O_EXCL`.
+extern "C" fn open(path: Address, flags: u32, _permission: u32) -> i32 {
+    const READ: u32 = 0x8000_0000;
+    const WRITE: u32 = 0x4000_0000;
+    const FROM_END: u32 = 2;
+    let has = |flag: u32| flags & flag != 0;
+    let access = match flags & 3 {
+        0 => READ,
+        1 => WRITE,
+        _ => READ | WRITE,
+    };
+    let disposition = match (has(0x100), has(0x200), has(0x400)) {
+        (true, _, true) => 1,
+        (true, true, false) => 2,
+        (false, false, _) => 3,
+        (true, false, false) => 4,
+        (false, true, _) => 5,
+    };
+    if !has(0x8000) {
+        state::get().report.add_not_found("crtdll.dll: _open, the ends of lines of a text".to_owned());
+    }
+    let handle = files::open(path, access, disposition).and_then(|handle| {
+        if has(8) {
+            files::move_position(handle, 0, NULL, FROM_END)?;
+        }
+        Ok(handle)
+    });
+    handle.ok().and_then(|handle| i32::try_from(handle).ok()).unwrap_or(FAILED)
+}
+
+extern "C" fn close(file: u32) -> i32 {
+    if files::close(file).is_ok() { 0 } else { FAILED }
+}
+
+fn count_or_failure((count, result): (u32, Result<(), Error>)) -> i32 {
+    result.ok().and_then(|()| i32::try_from(count).ok()).unwrap_or(FAILED)
+}
+
+extern "C" fn read(file: u32, to: Address, size: u32) -> i32 {
+    count_or_failure(files::read_into(file, to, size))
+}
+
+extern "C" fn write(file: u32, from: Address, size: u32) -> i32 {
+    count_or_failure(files::write_from(file, from, size))
+}
+
+extern "C" fn seek(file: u32, distance: i32, origin: u32) -> i32 {
+    files::move_position(file, distance, NULL, origin)
+        .ok()
+        .and_then(|place| i32::try_from(place).ok())
+        .unwrap_or(FAILED)
+}
+
+/// `struct _stat`, only with the kind of file and its size.
+extern "C" fn file_status(file: u32, to: Address) -> i32 {
+    /// A file that everybody reads and writes, in the higher half of the second number.
+    const FILE: u32 = 0o100_666 << 16;
+    let place = seek(file, 0, 1);
+    let size = seek(file, 0, 2);
+    let Ok(size) = u32::try_from(size) else { return FAILED };
+    seek(file, place, 0);
+    if to.write_numbers(&[0, FILE, 1, 0, 0, size, 0, 0, 0]).is_ok() { 0 } else { FAILED }
 }
 
 /// Longest text accepted, far above any that a program has.

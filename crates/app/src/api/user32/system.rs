@@ -8,6 +8,10 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("GetClipboardData", 4, nothing_copied as extern "stdcall" fn(_) -> _),
+        export("IsClipboardFormatAvailable", 4, nothing_copied as extern "stdcall" fn(_) -> _),
+        export("SetSysColors", 12, set_sys_colors as extern "stdcall" fn(_, _, _) -> _),
+        export("GetCaretBlinkTime", 0, caret_blink_time as extern "stdcall" fn() -> _),
         export("GetSysColorBrush", 4, get_sys_color_brush as extern "stdcall" fn(_) -> _),
         export("RegisterClipboardFormatA", 4, register_name as extern "stdcall" fn(_) -> _),
         export("RegisterWindowMessageA", 4, register_name as extern "stdcall" fn(_) -> _),
@@ -81,4 +85,19 @@ extern "stdcall" fn system_parameters_info(action: u32, _number: u32, data: u32,
             FALSE
         }
     }
+}
+
+/// Nothing was copied from another program.
+extern "stdcall" fn nothing_copied(_format: u32) -> u32 {
+    0
+}
+
+/// The colors of the desktop are not of the game: it is told that they changed, as nothing on its screen has them.
+extern "stdcall" fn set_sys_colors(_count: u32, _which: u32, _colors: u32) -> i32 {
+    1
+}
+
+/// In milliseconds, as Windows comes.
+extern "stdcall" fn caret_blink_time() -> u32 {
+    530
 }

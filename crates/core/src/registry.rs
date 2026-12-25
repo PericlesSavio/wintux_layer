@@ -28,6 +28,14 @@ impl Registry {
         self.keys.contains_key(path)
     }
 
+    /// The name of one of the keys that are right inside of another one, counted from zero.
+    #[must_use]
+    pub fn child(&self, path: &str, index: usize) -> Option<&str> {
+        let start = format!("{path}\\");
+        let inside = self.keys.range(start.clone()..).map(|(key, _)| key).take_while(|key| key.starts_with(&start));
+        inside.filter_map(|key| key.get(start.len()..)).filter(|name| !name.contains('\\')).nth(index)
+    }
+
     /// Creates a key and the ones above it. Returns whether it did not exist.
     pub fn create(&mut self, path: &str) -> bool {
         let is_new = !self.exists(path);
@@ -231,5 +239,15 @@ mod tests {
             let text: String = (0..random.below(30)).map(|_| pieces[random.below(15) as usize]).collect();
             let _ = Registry::from_text(&text);
         });
+    }
+
+    #[test]
+    fn finds_the_keys_right_inside_of_another_one() {
+        let mut registry = Registry::default();
+        for path in ["hklm\\a\\c\\d", "hklm\\a\\b", "hklm\\ab"] {
+            registry.create(path);
+        }
+        let names = [0, 1, 2].map(|index| registry.child("hklm\\a", index));
+        assert_eq!(names, [Some("b"), Some("c"), None]);
     }
 }

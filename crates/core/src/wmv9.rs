@@ -12,17 +12,17 @@
 
 #![expect(clippy::cast_possible_truncation, reason = "levels are small, and damaged data only makes wrong ones")]
 
-mod bits;
+pub(crate) mod bits;
 mod blocks;
 mod filters;
-mod motion;
+pub(crate) mod motion;
 mod tables;
 
 use std::sync::OnceLock;
 
 use bits::{Bits, Books, Plane};
 use blocks::{Levels, Reader, Split, transform};
-use motion::{Blend, Points, Source, to_level};
+use motion::{Blend, Points, Source, colors, to_level};
 
 /// What the header of the video says, in the four bytes after its `BITMAPINFOHEADER`.
 #[derive(Clone, Copy, Default)]
@@ -775,21 +775,7 @@ impl Decoder {
 
     /// The colors of the frame, from the top row.
     pub fn points(&self) -> Vec<[u8; 3]> {
-        let [light, blue, red] = &self.last;
-        let mut points = Vec::with_capacity(self.width * self.height);
-        for y in 0..self.height {
-            let lights = &light.levels[y * light.width..][..self.width];
-            let place = y / 2 * blue.width;
-            let (blues, reds) = (&blue.levels[place..], &red.levels[place..]);
-            points.extend(lights.iter().enumerate().map(|(x, &level)| {
-                // From the levels of television, 16 to 235, in parts of 65536.
-                let level = (i32::from(level) - 16) * 76309 + 32768;
-                let (blue, red) = (i32::from(blues[x / 2]) - 128, i32::from(reds[x / 2]) - 128);
-                [level + 104597 * red, level - 25675 * blue - 53279 * red, level + 132201 * blue]
-                    .map(|color| to_level(color >> 16))
-            }));
-        }
-        points
+        colors(&self.last, self.width, 0..self.height)
     }
 }
 

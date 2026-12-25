@@ -19,7 +19,7 @@ use super::cd_audio::{
 const SEEK: u32 = 0x0807;
 const STATUS: u32 = 0x0814;
 
-const OPEN_ELEMENT: u32 = 0x200;
+pub const OPEN_ELEMENT: u32 = 0x200;
 const SEEK_TO_START: u32 = 0x100;
 const STATUS_ITEM: u32 = 0x100;
 
@@ -27,11 +27,11 @@ const SEQUENCER: u32 = 523;
 const MILLISECONDS: u32 = 0;
 const LENGTH: u32 = 1;
 const POSITION: u32 = 2;
-const MODE: u32 = 4;
+pub const MODE: u32 = 4;
 const READY: u32 = 7;
 const TIME_FORMAT: u32 = 6;
-const MODE_STOP: u32 = 525;
-const MODE_PLAY: u32 = 526;
+pub const MODE_STOP: u32 = 525;
+pub const MODE_PLAY: u32 = 526;
 pub const CANNOT_LOAD: u32 = 266;
 
 /// Whether an open is for the sequencer: by the number or the name of its kind, or by a `.mid` file alone.

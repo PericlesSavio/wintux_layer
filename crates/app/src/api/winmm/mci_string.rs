@@ -57,6 +57,9 @@ fn run(words: &[&str], window: u32) -> Result<String, u32> {
     if verb == "open" {
         return open(device, after("type"), after("alias"));
     }
+    if verb == "status" && device == "cdaudio" && name().is_none() {
+        return status_of_closed(&words[2..], flags, window);
+    }
     let is_ours = name().as_deref() == Some(device) || verb == "close" && device == "all";
     if !is_ours {
         return Err(INVALID_DEVICE_NAME);
@@ -110,6 +113,23 @@ fn open(element: &str, kind: Option<&str>, alias: Option<&str>) -> Result<String
     Ok(DEVICE.to_string())
 }
 
+/// Windows opens the drive by itself for a command that names it, and closes it after. Atria II asks how the music goes
+/// before it opens the drive, and never plays it without an answer.
+fn status_of_closed(item: &[&str], flags: u32, window: u32) -> Result<String, u32> {
+    /// `MCIERR_NOTIFY_ON_AUTO_OPEN`: nothing would be open to tell.
+    const NOTIFY_OF_CLOSED: u32 = 300;
+    if flags & NOTIFY != 0 {
+        return Err(NOTIFY_OF_CLOSED);
+    }
+    let was_open = state::get().music().is_open;
+    if !was_open {
+        cd_audio::open_drive();
+    }
+    let answer = status(item, flags, window);
+    state::get().music().is_open = was_open;
+    answer
+}
+
 fn status(item: &[&str], flags: u32, window: u32) -> Result<String, u32> {
     const LENGTH: u32 = 1;
     const POSITION: u32 = 2;
@@ -138,6 +158,7 @@ fn status(item: &[&str], flags: u32, window: u32) -> Result<String, u32> {
         READY => if answer == 0 { "false" } else { "true" }.to_owned(),
         // Track, minutes, seconds and sectors, from the lowest byte.
         POSITION => format!("{first:02}:{second:02}:{third:02}:{fourth:02}"),
+        LENGTH if state::get().music().has_milliseconds => answer.to_string(),
         LENGTH => format!("{first:02}:{second:02}:{third:02}"),
         _ => answer.to_string(),
     })
@@ -167,6 +188,13 @@ fn send(message: u32, flags: u32, numbers: [u32; 4]) -> Result<[u32; 4], u32> {
     // It was just made.
     let _ = heaps::free(heap, block);
     result
+}
+
+/// The number of the drive, by the name that the game gave to it, or zero.
+pub extern "stdcall" fn mci_get_device_id(name_at: Address) -> u32 {
+    let text = name_at.read_text(260).ok().flatten().unwrap_or_default();
+    let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
+    if name().as_deref() == Some(text.as_str()) { crate::music::DEVICE } else { 0 }
 }
 
 #[cfg(test)]

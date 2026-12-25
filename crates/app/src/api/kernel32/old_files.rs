@@ -10,6 +10,7 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("_lcreat", 8, create_old as extern "stdcall" fn(_, _) -> _),
         export("OpenFile", 12, open_file as extern "stdcall" fn(_, _, _) -> _),
         export("_hread", 12, read as extern "stdcall" fn(_, _, _) -> _),
         export("_lclose", 4, close as extern "stdcall" fn(_) -> _),
@@ -115,4 +116,11 @@ extern "stdcall" fn seek(file: u32, distance: i32, origin: u32) -> u32 {
 
 extern "stdcall" fn close(file: u32) -> u32 {
     if close_handle(file) == 0 { HFILE_ERROR } else { 0 }
+}
+
+/// Makes a file, or empties the one that is there. Its attributes have no use here.
+extern "stdcall" fn create_old(path: Address, _attributes: u32) -> u32 {
+    const CREATE_ALWAYS: u32 = 2;
+    const OF_READWRITE: u32 = 0x2;
+    value_or(HFILE_ERROR, open(path, access_of(OF_READWRITE), CREATE_ALWAYS))
 }

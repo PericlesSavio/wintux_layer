@@ -310,6 +310,28 @@ fn registry_is_kept_beside_the_game() {
 }
 
 #[test]
+fn what_is_hidden_with_a_key_is_shown_with_it() {
+    run(&[], &compile_exe("secrets", &empty_folder("devices_secrets")));
+}
+
+#[test]
+fn old_surfaces_become_newer_and_a_scene_of_direct3d_7_is_drawn() {
+    let folder = empty_folder("devices_old_surfaces");
+    let picture = folder.join("screen.png");
+    run(&["--capture", "15", picture.to_str().unwrap()], &compile_exe("old_surfaces", &folder));
+}
+
+#[test]
+fn old_library_of_c_has_what_the_later_one_has() {
+    run(&[], &compile_exe("old_library", &empty_folder("devices_old_library")));
+}
+
+#[test]
+fn small_functions_and_variables_of_each_thread_work() {
+    run(&[], &compile_exe("small_ways", &empty_folder("devices_small_ways")));
+}
+
+#[test]
 fn lobby_of_direct_play_says_that_it_did_not_start_the_game() {
     let program = compile_exe("lobby", &empty_folder("devices_lobby"));
     let report = run(&["--report"], &program);
@@ -687,6 +709,59 @@ fn compressed_music_is_played_by_direct_show() {
     let (first, second) = sound.split_at(end);
     assert!((8000..8500).contains(&loudest(first, 0)) && (4000..4300).contains(&loudest(first, 1)));
     assert!((800..850).contains(&loudest(second, 0)) && loudest(second, 1) == 0, "{}", loudest(second, 0));
+}
+
+#[test]
+fn a_film_plays_its_sound_and_the_screen_has_32_bits() {
+    let folder = empty_folder("devices_film");
+    let program = compile_exe("plays_film", &folder);
+    let header = |kind: &[u8; 8]| [kind.as_slice(), &[0; 48]].concat();
+    let numbers = |numbers: &[u32]| numbers.iter().flat_map(|number| number.to_le_bytes()).collect::<Vec<u8>>();
+    let picture = numbers(&[40, 8, 4, 1 | 24 << 16, u32::from_le_bytes(*b"VP31"), 0, 0, 0, 0, 0]);
+    let wave = numbers(&[1 | 2 << 16, 44_100, 176_400, 4 | 16 << 16]);
+    let headers = pieces(
+        b"hdrl",
+        &[
+            piece(b"avih", &[0; 56]),
+            pieces(b"strl", &[piece(b"strh", &header(b"vidsVP31")), piece(b"strf", &picture)]),
+            pieces(b"strl", &[piece(b"strh", &header(b"auds\0\0\0\0")), piece(b"strf", &wave)]),
+        ],
+    );
+    // A tenth of a second, with 1000 at the left side and -500 at the right one.
+    let sound = [1000i16, -500].map(i16::to_le_bytes).concat().repeat(4410);
+    let movie = pieces(b"movi", &[piece(b"00dc", &[1, 2]), piece(b"01wb", &sound)]);
+    std::fs::write(folder.join("film.avi"), piece(b"RIFF", &[b"AVI ".to_vec(), headers, movie].concat())).unwrap();
+    let file = folder.join("sound.wav");
+    let report = run(&["--report", "--capture", "15", file.to_str().expect("plain name")], &program);
+    assert!(report.contains("  DirectShow, the picture of film.avi\n"), "{report}");
+    let file = std::fs::read(file).expect("the sound was saved");
+    let sides = file[44..].as_chunks::<4>().0.iter().map(|b| [[b[0], b[1]], [b[2], b[3]]].map(i16::from_le_bytes));
+    let sound: Vec<[i16; 2]> = sides.collect();
+    assert_eq!(find(&sound, [1000, -500], 100).map(|(_, count)| count), Some(4410));
+}
+
+#[test]
+fn a_film_plays_by_the_name_of_its_player_and_its_place_reaches_the_end() {
+    let folder = empty_folder("devices_mci_film");
+    let program = compile_exe("mci_film", &folder);
+    let numbers = |numbers: &[u32]| numbers.iter().flat_map(|number| number.to_le_bytes()).collect::<Vec<u8>>();
+    // Thirty frames in each second.
+    let header = |kind: &[u8; 8], rate: u32| [kind.as_slice(), &[0; 12], &numbers(&[1, rate]), &[0; 28]].concat();
+    let picture = numbers(&[40, 16, 16, 1 | 24 << 16, u32::from_le_bytes(*b"IV32"), 0, 0, 0, 0, 0]);
+    let wave = numbers(&[1 | 2 << 16, 44_100, 176_400, 4 | 16 << 16]);
+    let headers = pieces(
+        b"hdrl",
+        &[
+            piece(b"avih", &[0; 56]),
+            pieces(b"strl", &[piece(b"strh", &header(b"vidsIV32", 30)), piece(b"strf", &picture)]),
+            pieces(b"strl", &[piece(b"strh", &header(b"auds\0\0\0\0", 44_100)), piece(b"strf", &wave)]),
+        ],
+    );
+    // Shorter than the picture.
+    let sound = piece(b"01wb", &[0; 4 * 2000]);
+    let movie = pieces(b"movi", &[piece(b"00dc", &[]), piece(b"00dc", &[]), piece(b"00dc", &[]), sound]);
+    std::fs::write(folder.join("film.jad"), piece(b"RIFF", &[b"AVI ".to_vec(), headers, movie].concat())).unwrap();
+    run(&[], &program);
 }
 
 #[test]

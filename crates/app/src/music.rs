@@ -9,6 +9,7 @@ use wintux_core::sound::CHANNELS;
 
 use crate::clock;
 use crate::file::Image;
+use crate::graph;
 use crate::messages::Message;
 use crate::state;
 
@@ -35,6 +36,8 @@ pub struct Player {
     pub is_open: bool,
     /// Times are tracks, minutes, seconds and sectors.
     pub has_track_times: bool,
+    /// The game asks for lengths in milliseconds.
+    pub has_milliseconds: bool,
     disc: Option<Arc<Image>>,
     at: Option<Place>,
     until: Place,
@@ -130,7 +133,11 @@ pub fn next(frames: usize) -> Vec<[f32; CHANNELS]> {
         sequencer.add(&mut music);
     }
     drop(sequencer);
-    state::get().graphs().mix(frames, &mut music);
+    // The windows are told with the graphs free.
+    let told = state::get().graphs().mix(frames, &mut music);
+    for window in told {
+        tell_from(window, SUCCESSFUL, graph::DEVICE);
+    }
     music
 }
 

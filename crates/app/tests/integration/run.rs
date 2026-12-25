@@ -68,7 +68,7 @@ fn missing_function_is_named_only_when_called() {
     let output = wintux([&program]);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.code() == Some(1) && error.contains("the program called winmm.dll: midiOutGetNumDevs"),
+        output.status.code() == Some(1) && error.contains("the program called winmm.dll: midiInGetNumDevs"),
         "{error}"
     );
 }

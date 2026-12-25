@@ -20,6 +20,8 @@ pub const STACK_LIMIT: u32 = 0x08;
 const ITSELF: u32 = 0x18;
 pub const PROCESS_ID: u32 = 0x20;
 pub const THREAD_ID: u32 = 0x24;
+/// The list of the variables that the files of the program have for each thread.
+pub const THREAD_DATA: u32 = 0x2C;
 pub const LAST_ERROR: u32 = 0x34;
 /// Values of `TlsSetValue`.
 const SLOTS: u32 = 0xE10;

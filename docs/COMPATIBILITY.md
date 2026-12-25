@@ -1,6 +1,6 @@
 # Compatibility
 
-Windows games tested with WinTux Layer. Last updated: 2026-12-23.
+Windows games tested with WinTux Layer. Last updated: 2026-12-24.
 
 | Game | Year | Version | Status | Test | Date | Graphics | Sound | Input | Saves |
 |---|---|---|---|---|---|---|---|---|---|
@@ -24,6 +24,18 @@ Windows games tested with WinTux Layer. Last updated: 2026-12-23.
 | Nox | 2000 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes |
 | Arcturus: The Curse and Loss of Divinity | 2000 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw and Direct3D (DirectX 6), 640x480, 16 bits | DirectSound | Keyboard and mouse | Not tested |
 | MetalHeart: Replicants Rampage | 2005 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | Direct3D 8, 1024x768, 32 bits, Windows Media Video 9 videos | DirectSound | DirectInput keyboard and mouse | Yes |
+| Restricted Area (ReBuild 1.13) | 2004 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 1024x768, 32 bits, VP3 videos | DirectSound (FMOD) | Keyboard and mouse | Yes |
+| Outlive | 1999 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480 | DirectSound | DirectInput keyboard and mouse | Yes |
+| NightStone | 2002 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes |
+| Broken Sword | 1996 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 640x480, 8 bits, Smacker videos | DirectSound | Mouse | Yes |
+| Akuma: Demon Spawn | 1999 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes |
+| Rising Lands | 1997 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 800x600, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes |
+| Warrior Dragon | 2000 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 320x200, 8 bits | DirectSound | DirectInput keyboard | Yes |
+| The Broken Land | 2000 | 0.4.0 | Playable, minor bugs | Quick | 2026-12-24 | DirectDraw 2, 640x480, AVI videos | DirectSound, CD music | Keyboard and mouse | Not tested |
+| Magic & Mayhem | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes |
+| Atria II: The Resurrection | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480, Indeo 3 videos | DirectSound, CD music | Keyboard | Not tested |
+| Enemy Infestation | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 800x600, Smacker videos | DirectSound | Keyboard and mouse | Yes |
+| Eryner | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480, Indeo 3 video | DirectSound, CD music | Keyboard and mouse | Yes |
 
 **Saves**: *Yes*, saving and loading were tested; *None*, the game does not save. **Test**: *Quick*, a short session, so
 later parts of the game may still have defects; *Complete*, played to its end.
@@ -69,6 +81,32 @@ later parts of the game may still have defects; *Complete*, played to its end.
   prepares it, is not needed. It asks for its disc when a game starts. Its films are not shown.
 - **MetalHeart**: only its start was tested: its films, the first dialogs, saving and loading. Its battles were not. Esc
   skips the dialogs and opens the menu.
+- **Restricted Area**: only its start was tested, with the edition "ReBuild" 1.13, which needs no disc: its films, saving
+  and loading. Its battles were not. The original edition does not run: it is protected by StarForce. Esc skips the
+  films. Open it only once at a time: two from the same folder ask for the DVD.
+- **Outlive**: only its start was tested. The copy tested needs no disc, but the game looks in the registry for its
+  folders and its key, which its installer writes: see [Installed games](#installed-games). Esc skips its films.
+- **NightStone**: only its start was tested, with its disc as an `.iso`. The films before its menu are
+  not shown; the one after the character is made is.
+- **Broken Sword**: only its start was tested, with its first disc as an `.iso`. The change to the second disc was not.
+- **Akuma: Demon Spawn**: only its start was tested. It runs without its disc, but with no music, which is in the
+  audio tracks of the disc, as a `.cue` with its `.bin`. Its films are not shown.
+- **Rising Lands**: only its start was tested. It runs without its disc, but with no films and no music, which is in the
+  audio tracks of the disc, as a `.cue` with its `.bin`. The game knows its disc by the name, which starts with `RISING`.
+  Esc skips its films.
+- **Warrior Dragon**: only its start was tested. It needs no disc. The arrows, Ctrl and Shift play it, and Ctrl passes
+  its first screens.
+- **The Broken Land**: only its start was tested, with its disc as a `.cue` with its `.bin`, which has the music. The sounds
+  do not tell from which side they come, and the arrow of Windows is shown in place of its own cursor. Esc skips its film.
+- **Magic & Mayhem**: only its start was tested. It asks for its disc, tested as a `.cue` with its `.bin`, which has the
+  music. The two films of its opening are not shown.
+- **Atria II**: only its start was tested, with `atria2.exe` and its disc as a `.cue` with its tracks in `.wav`, which
+  have the music. C confirms, and skips its films.
+- **Enemy Infestation**: only its start was tested. It asks for its disc, tested as an `.iso`. The game has commands for
+  music of the disc, which an `.iso` does not have: they were not tested. Esc skips its films.
+- **Eryner**: only its start was tested. Its music needs its disc as a `.cue` with its `.bin`. Esc skips the video of
+  its opening, and Enter goes on with the story. Its menu, with the saves, opens with F10 only after that story, and needs
+  the mouse.
 
 ## To do
 
@@ -85,8 +123,9 @@ What was left for later, with no date.
 
 Still to be tested:
 
-- **Saving**: Arcturus, BHunter, Eternal Daughter, Legend of the Ancient Dragon and Noitu Love.
-- **Battles**: Arcturus, MetalHeart and Valhalla Chronicles.
+- **Saving**: Arcturus, BHunter, Eternal Daughter, Legend of the Ancient Dragon, Noitu Love, The Broken Land and Atria II.
+- **The second disc**: Broken Sword.
+- **Battles**: Arcturus, MetalHeart, Restricted Area and Valhalla Chronicles.
 
 ## Concessions
 
@@ -98,6 +137,7 @@ is not there. Each one is known by the game itself, and does nothing in the othe
 | Age of Empires | A disc named `AOE`, to play alone | A folder used as its disc gets this name; an image has its own | Nothing |
 | Revenant (GOG) | Its videos, which its settings look for where the disc installed them | They are read from `Disk2`, where this version has them, only when the other folder is missing | Nothing |
 | Legend of the Ancient Dragon | The drive of its films, which its installer writes in the registry | A `wintux.reg` beside it, written by hand: see [Installed games](#installed-games) | Nothing |
+| Outlive | Its folders and its key, which its installer writes in the registry | A `wintux.reg` beside it, written by hand: see [Installed games](#installed-games) | Nothing |
 | BHunter, Age of Empires, The Rise of Rome | The path of the disc, which their installers write in the registry | The fix [Disc path in the registry](#disc-path-in-the-registry) gives it. It may be turned off, and serves any game | Nothing |
 | Arcturus | The choices of video and sound that its other program, `Arcturus.exe`, writes in the registry. Without them it does not start | It is given ours: full screen, 640x480, 16 bits, smooth textures, and the only device that there is. What that program writes comes first | Nothing |
 | Syndicate 2049 | Windows Media Player, for a logo in its opening. It asks how the film goes without seeing whether the player exists, and would stop | It is told that the film is over, and its message about the missing player is not shown | The logo of 5 seconds, `cc.wmv` |
@@ -107,12 +147,19 @@ These are not for one game only, but some games go on just because of them, with
 | Game | What is missing | What the game gets | What is lost |
 |---|---|---|---|
 | Valhalla Chronicles | The start of other programs | A refusal, as when the program is not found | Its opening film, played by `binkplay.exe` |
+| Akuma: Demon Spawn | The start of other programs | A refusal, as when the program is not found | Its films, `img/*.avi`, played by `MCIPlay.exe` |
+| The Broken Land | Sounds with a place in space (DirectSound 3D) | Objects that keep the place, and do not change the sound | From which side the sounds come |
+| The Broken Land | Cursors from files (`LoadCursorFromFile`) | The arrow of Windows | Its own cursor |
 | The Reap | Dialog boxes with lists | Only the texts and the buttons of the box | Choosing the video mode, which stays in `DATA/XFACTOR.CFG` |
 | Revenant | DirectPlay | Objects that exist, with no players | Playing in a network |
 | BHunter | DirectPlay | The answer that the network was not prepared | Playing in a network |
-| Nox | The network (`wsock32.dll`) | The answer that it is down | Playing in a network |
+| Outlive | DirectPlay, which it uses even with one player | The answer that there is no session | Playing in a network |
+| Nox, Outlive, Restricted Area | The network (`wsock32.dll`) | The answer that it is down | Playing in a network |
 | Arcturus | Its films, in Indeo 5, that it plays with DirectShow without seeing whether the player exists | A player that says that every film is over before its first frame | Its films, `movie/*.avi` |
+| NightStone | Videos in MPEG-1 | The answer that there is no player for them | Its opening films, in files `.vid` |
 | Ancient Evil | Videos in Indeo 5 | The answer that there is no codec for them | Its films, `CINEMA/*.AVI` and two in `GAMEDAT` |
+| Magic & Mayhem | Videos in Indeo 4 | The answer that there is no player for them | The two films of its opening, `FMV/Intro0.avi` and `FMV/Intro1.avi` |
+| Atria II | The mixer of the sound card, for the volume of the disc | A mixer with no volumes to change | Nothing: the volume is the one of WinTux Layer |
 | MetalHeart | Windows XP. This is Windows 98 for all the others | Any program made with Visual C++ 2003 or later is told that it is Windows XP | Nothing |
 | MetalHeart | Zeros after the end of a block of memory, where it reads by mistake | 32 bytes of zeros after every block, in every game | Nothing |
 
@@ -138,3 +185,7 @@ REGEDIT4
 [HKEY_LOCAL_MACHINE\Software\Ancient Dragon]
 "Install"="C:\\"
 ```
+
+Outlive also needs a `wintux.reg`, with the folders `pathApp`, `pathCd`, `pathCdMusic` and `pathCdVideo` in
+`HKEY_LOCAL_MACHINE\SOFTWARE\Continuum Entertainment\Outlive`, and its key in `data`. The key is encrypted, and is made
+for the folder in `pathApp` and for the serial number of the disk, so the one of another computer does not serve.

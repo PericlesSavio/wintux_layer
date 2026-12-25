@@ -24,6 +24,8 @@ pub struct Sound {
     /// How many users each `IDirectSound` has.
     pub devices: BTreeMap<u32, u32>,
     pub buffers: BTreeMap<u32, Buffer>,
+    /// Each `IDirectSoundNotify`: its users and its buffer, which it keeps.
+    pub notifiers: BTreeMap<u32, (u32, u32)>,
     /// The one that stands for the speakers, if the game asked for it.
     pub primary: Option<Primary>,
     pub volume: Volume,
@@ -31,16 +33,53 @@ pub struct Sound {
     pub wave_outs: BTreeMap<u32, WaveOut>,
     /// What the game chose for the whole device of waves, which DirectSound uses too, by its number.
     pub wave_volume: WaveVolume,
+    /// The one of `sndPlaySound`.
+    pub announced: Option<Announced>,
     /// All that was heard, when it is to be saved.
     heard: Vec<u8>,
 }
 
+/// A sound that is played by itself, with its own data.
+pub struct Announced {
+    pub voice: Voice,
+    pub data: Vec<u8>,
+}
+
 pub struct Buffer {
     pub users: u32,
+    /// What the game asked of it (`DSBCAPS`).
+    pub flags: u32,
     /// Where the game writes the sound. Copies made by `DuplicateSoundBuffer` share it.
     pub memory: u32,
     pub size: u32,
     pub voice: Voice,
+    pub notices: Vec<Notice>,
+}
+
+/// An event that is set when a sound reaches a place, in bytes, or, without a place, when it stops.
+pub struct Notice {
+    pub place: Option<u32>,
+    pub event: Arc<Signal>,
+}
+
+impl Buffer {
+    fn mix(&mut self, sums: &mut [[f32; CHANNELS]]) {
+        let reached = |notice: &&Notice| notice.place.is_some_and(|place| self.voice.will_reach(place, sums.len()));
+        self.notices.iter().filter(reached).for_each(|notice| notice.event.set());
+        let was_playing = self.voice.is_playing;
+        let memory = Address(self.memory);
+        self.voice.mix(sums, |offset, into| {
+            // The memory is ours and has the size of the voice, so this cannot fail.
+            let _ = memory.after(offset).and_then(|from| from.read(into));
+        });
+        if was_playing && !self.voice.is_playing {
+            self.tell_stop();
+        }
+    }
+
+    pub fn tell_stop(&self) {
+        self.notices.iter().filter(|notice| notice.place.is_none()).for_each(|notice| notice.event.set());
+    }
 }
 
 /// A device of `waveOut`: the blocks that the game wrote, played one after the other.
@@ -123,12 +162,18 @@ impl Sound {
                 *all += one;
             }
         }
-        for buffer in self.buffers.values_mut() {
-            let memory = Address(buffer.memory);
-            buffer.voice.mix(&mut sums, |offset, into| {
-                // The memory is ours and has the size of the voice, so this cannot fail.
-                let _ = memory.after(offset).and_then(|from| from.read(into));
+        if let Some(Announced { voice, data }) = &mut self.announced {
+            voice.mix(&mut waves, |offset, into| {
+                let from = data.get(offset as usize..).unwrap_or_default();
+                let size = into.len().min(from.len());
+                into[..size].copy_from_slice(&from[..size]);
             });
+            if !voice.is_playing {
+                self.announced = None;
+            }
+        }
+        for buffer in self.buffers.values_mut() {
+            buffer.mix(&mut sums);
         }
         let all = sound::gain(self.primary.as_ref().map_or(0, |primary| primary.volume));
         for (sum, wave) in sums.as_flattened_mut().iter_mut().zip(waves.as_flattened()) {

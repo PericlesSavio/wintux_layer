@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.0 - 2026-12-24
+
+- Restricted Area (ReBuild 1.13) is playable, with its films, and Outlive too. Both are played alone: there is no network.
+- NightStone is playable, without its opening films, which are in MPEG-1.
+- Broken Sword, Warrior Dragon, The Broken Land and Enemy Infestation are playable.
+- Akuma: Demon Spawn is playable, without its films, which another program plays. Its music needs its disc.
+- Rising Lands, Atria II and Eryner are playable, with their films. Their music needs their discs, as a `.cue`.
+- Magic & Mayhem is playable, without the two films of its opening, which are in Indeo 4.
+- DirectDraw 7, DirectDraw made by COM, and `DirectInputCreateEx`.
+- DirectSound tells the game when a sound passes a place or stops (`IDirectSoundNotify`).
+- MD5 and RC4 of CryptoAPI, by which some games keep their key in the registry.
+- DirectPlay answers that there is no session, instead of stopping, to games that use it with one player.
+- Direct3D 7 draws, by the same way as the one of DirectX 6.
+- Surfaces of the first DirectDraw can be used as the ones of DirectX 2, 5 and 6, and keep data for the game.
+- Objects of DirectSound with a place in space are accepted. The place does not change the sound yet.
+- Programs have their variables of each thread from the start (`__declspec(thread)`).
+- Films in Microsoft Video 1 of 16 bits are shown, and their frames come in 16 bits when the game does not say.
+- Films in Indeo 3 are shown, by Video for Windows, by the commands of MCI and by DirectShow.
+- `sndPlaySound`, sounds and images read from the memory of the game, bitmaps from files, and the names of keys.
+- A DLL that loads another one while it starts no longer makes others start twice.
+- The libraries of C of the time can go into a folder: they keep the one of each drive as `=C:`, which was refused.
+- DirectDraw has screens of 32 bits, and gives the buffers of a screen for Direct3D to games that ask for them so.
+- DirectShow plays films with plain sound, and shows their picture when it is in VP3.
+- Empty frames of a video, which repeat the one before, count, so that the picture stays with the sound.
+- `crtdll.dll` has the functions of `msvcrt.dll`, the dates in the time of the user and files by number.
+- Memory without a file, with or without a name, can be shared (`CreateFileMapping`).
+- Films in Cinepak are played by the commands of MCI and by DirectShow, with sound in ADPCM too. MCI also opens them by
+  the name of their player, `AVIVideo`, says how far they are and tells the game when they end.
+- Games can ask for the length of the music of the disc in milliseconds. Before, some started it again without end.
+- Ending a timer waits for its function, if it is running: The Broken Land could stop by using a sound already freed.
+- Asking for the state of the drive of music before opening it is answered, as in Windows: Atria II never played its
+  music without that. Games that open the mixer of the sound card without asking whether there is one find one, with
+  no volumes to change.
+
 ## 0.3.0 - 2026-12-23
 
 - Starships Unlimited v3 is playable.

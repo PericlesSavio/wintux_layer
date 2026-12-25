@@ -49,6 +49,7 @@ use wintux_core::pointer::Holder;
 use wintux_core::view;
 
 use crate::clock;
+use crate::graph;
 use crate::report;
 use crate::state;
 use open::Choice;
@@ -98,6 +99,10 @@ pub fn run() -> io::Result<std::convert::Infallible> {
             window.move_pointer(position)?;
         }
         let mut picture = state::get().display().picture();
+        if let Some(picture) = picture.as_mut() {
+            let mode = state::get().display().mode;
+            graph::show_film(picture, mode, &mut state::get().graphs(), &state::get().windows());
+        }
         if let (Some(picture), Some((cursor, position))) = (picture.as_mut(), drawn) {
             cursor.draw(picture, position);
         }

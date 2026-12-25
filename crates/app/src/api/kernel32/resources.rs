@@ -10,6 +10,7 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("FindResourceExA", 16, find_resource_ex as extern "stdcall" fn(_, _, _, _) -> _),
         export("FindResourceA", 12, find_resource_a as extern "stdcall" fn(_, _, _) -> _),
         export("FreeResource", 4, free_resource as extern "stdcall" fn(_) -> _),
         export("LoadResource", 8, load_resource as extern "stdcall" fn(_, _) -> _),
@@ -68,4 +69,9 @@ extern "stdcall" fn free_resource(_loaded: u32) -> i32 {
 
 extern "stdcall" fn size_of_resource(module: u32, found: Address) -> u32 {
     value_or(0, resource_data(module, found).map(|(_, size)| size))
+}
+
+/// The kind comes before the name. The language is not chosen: the resource is the one that `FindResourceA` gives.
+extern "stdcall" fn find_resource_ex(module: u32, kind: Address, name: Address, _language: u32) -> u32 {
+    find_resource_a(module, name, kind)
 }

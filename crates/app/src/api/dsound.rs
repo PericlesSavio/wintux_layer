@@ -5,12 +5,13 @@
 use wintux_core::sound::{RATES, SILENCE, Voice, WAVE_FORMAT_SIZE, WaveFormat, is_valid_rate};
 
 use crate::api::com::{Failure, code, count, free, new_object, query_interface, unsupported};
+use crate::api::sound_3d;
 use crate::api::wide::widen;
 use crate::api::{Export, Interface, export};
 use crate::call::call_game;
 use crate::guest::Address;
-use crate::sound::{self, Buffer, Primary, Sound};
-use crate::state;
+use crate::sound::{self, Buffer, Notice, Primary, Sound};
+use crate::state::{self, Object};
 
 const fn of_direct_sound(code: u32) -> Failure {
     Failure(0x8878_0000 | code)
@@ -74,6 +75,7 @@ const DEVICE: Interface = Interface {
             export("Release", 4, device_release as extern "stdcall" fn(_) -> _),
             export("Initialize", 8, initialize as extern "stdcall" fn(_, _) -> _),
             export("CreateSoundBuffer", 16, create_sound_buffer as extern "stdcall" fn(_, _, _, _) -> _),
+            export("Compact", 4, compact as extern "stdcall" fn(_) -> _),
             export("GetCaps", 8, get_caps as extern "stdcall" fn(_, _) -> _),
             export("DuplicateSoundBuffer", 12, duplicate_sound_buffer as extern "stdcall" fn(_, _, _) -> _),
             export("SetCooperativeLevel", 12, set_cooperative_level as extern "stdcall" fn(_, _, _) -> _),
@@ -115,6 +117,10 @@ const BUFFER: Interface = Interface {
             export("QueryInterface", 12, query_buffer_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, buffer_add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, buffer_release as extern "stdcall" fn(_) -> _),
+            export("GetCaps", 8, get_buffer_caps as extern "stdcall" fn(_, _) -> _),
+            export("GetVolume", 8, get_volume as extern "stdcall" fn(_, _) -> _),
+            export("GetPan", 8, get_pan as extern "stdcall" fn(_, _) -> _),
+            export("Restore", 4, restore as extern "stdcall" fn(_) -> _),
             export("GetCurrentPosition", 12, get_current_position as extern "stdcall" fn(_, _, _) -> _),
             export("GetFrequency", 8, get_frequency as extern "stdcall" fn(_, _) -> _),
             export("GetFormat", 16, get_format as extern "stdcall" fn(_, _, _, _) -> _),
@@ -128,6 +134,19 @@ const BUFFER: Interface = Interface {
             export("SetFrequency", 8, set_frequency as extern "stdcall" fn(_, _) -> _),
             export("Stop", 4, stop as extern "stdcall" fn(_) -> _),
             export("Unlock", 20, unlock as extern "stdcall" fn(_, _, _, _, _) -> _),
+        ]
+    },
+};
+
+const NOTIFIER: Interface = Interface {
+    name: "IDirectSoundNotify",
+    order: &["QueryInterface", "AddRef", "Release", "SetNotificationPositions"],
+    methods: || {
+        vec![
+            export("QueryInterface", 12, query_interface as extern "stdcall" fn(_, _, _) -> _),
+            export("AddRef", 4, notifier_add_ref as extern "stdcall" fn(_) -> _),
+            export("Release", 4, notifier_release as extern "stdcall" fn(_) -> _),
+            export("SetNotificationPositions", 12, set_notices as extern "stdcall" fn(_, _, _) -> _),
         ]
     },
 };
@@ -223,7 +242,7 @@ extern "stdcall" fn create_sound_buffer(_device: u32, description: Address, to: 
             let object = new_object(&BUFFER)?;
             let memory = state::get().heaps().take(size)?;
             Address(memory).write(&vec![format.silence(); size as usize])?;
-            let buffer = Buffer { users: 1, memory, size, voice: Voice::new(format, size) };
+            let buffer = Buffer { users: 1, flags, memory, size, voice: Voice::new(format, size), notices: Vec::new() };
             state::get().sound().buffers.insert(object, buffer);
             object
         };
@@ -249,7 +268,14 @@ extern "stdcall" fn duplicate_sound_buffer(_device: u32, original: u32, to: Addr
         let mut voice = original.voice.clone();
         voice.is_playing = false;
         voice.go_to(0);
-        let copy = Buffer { users: 1, memory: original.memory, size: original.size, voice };
+        let copy = Buffer {
+            users: 1,
+            flags: original.flags,
+            memory: original.memory,
+            size: original.size,
+            voice,
+            notices: Vec::new(),
+        };
         sound.buffers.insert(object, copy);
         Ok(to.write_u32(object)?)
     }))
@@ -277,12 +303,77 @@ extern "stdcall" fn buffer_add_ref(buffer: u32) -> u32 {
 extern "stdcall" fn query_buffer_interface(buffer: u32, id: Address, to: Address) -> u32 {
     /// `IID_IDirectSoundBuffer8`, as it is in memory.
     const BUFFER_8: [u8; 16] = *b"\x49\xa4\x25\x68\x24\x75\x82\x4d\x92\x0f\x50\xe3\x6a\xb3\xab\x1e";
+    /// `IID_IDirectSoundNotify`.
+    const NOTIFIER_ID: [u8; 16] = *b"\x83\x07\x21\xb0\xcd\x89\xd0\x11\xaf\x08\x00\xa0\xc9\x25\xcd\x16";
     let mut bytes = [0; 16];
-    if id.read(&mut bytes).is_ok() && bytes == BUFFER_8 && to.write_u32(buffer).is_ok() {
+    let is_read = id.read(&mut bytes).is_ok();
+    if is_read && bytes == NOTIFIER_ID {
+        return code(new_notifier(buffer, to));
+    }
+    if is_read && [sound_3d::LISTENER_ID, sound_3d::PLACE_ID].contains(&bytes) {
+        return code(sound_3d::new(bytes, to));
+    }
+    if is_read && bytes == BUFFER_8 && to.write_u32(buffer).is_ok() {
         buffer_add_ref(buffer);
         return 0;
     }
     query_interface(buffer, id, to)
+}
+
+/// It is apart from its buffer only for us: for the game, the buffer lives while it does.
+fn new_notifier(buffer: u32, to: Address) -> Result<(), Failure> {
+    to.write_u32(0)?;
+    if !state::get().sound().buffers.contains_key(&buffer) {
+        return Err(Failure::NO_INTERFACE);
+    }
+    let object = new_object(&NOTIFIER)?;
+    state::get().sound().notifiers.insert(object, (1, buffer));
+    buffer_add_ref(buffer);
+    Ok(to.write_u32(object)?)
+}
+
+extern "stdcall" fn notifier_add_ref(notifier: u32) -> u32 {
+    count(state::get().sound().notifiers.get_mut(&notifier).map(|(users, _)| users), true)
+}
+
+extern "stdcall" fn notifier_release(notifier: u32) -> u32 {
+    let mut sound = state::get().sound();
+    let left = count(sound.notifiers.get_mut(&notifier).map(|(users, _)| users), false);
+    let removed = if left == 0 { sound.notifiers.remove(&notifier) } else { None };
+    drop(sound);
+    if let Some((_, buffer)) = removed {
+        free(notifier);
+        buffer_release(buffer);
+    }
+    left
+}
+
+/// Each `DSBPOSITIONNOTIFY` has a place and an event. They take the place of the ones of before.
+extern "stdcall" fn set_notices(notifier: u32, count: u32, from: Address) -> u32 {
+    /// `DSBPN_OFFSETSTOP`.
+    const STOP: u32 = u32::MAX;
+    /// `DSBNOTIFICATIONS_MAX`.
+    const MOST: u32 = 100_000;
+    const SIZE: u32 = 8;
+    if count > MOST {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    let read = |index| {
+        let [place, event] = from.after(index * SIZE)?.read_numbers()?;
+        let object = state::get().objects().get(event);
+        let Some(Object::Event(event)) = object else { return Err(Failure::INVALID_PARAMETERS) };
+        Ok(Notice { place: (place != STOP).then_some(place), event })
+    };
+    code((0..count).map(read).collect::<Result<Vec<_>, _>>().and_then(|notices| {
+        let mut sound = state::get().sound();
+        let (_, buffer) = *sound.notifiers.get(&notifier).ok_or(Failure::INVALID_PARAMETERS)?;
+        let buffer = sound.buffers.get_mut(&buffer).ok_or(Failure::INVALID_PARAMETERS)?;
+        if notices.iter().any(|notice| notice.place.is_some_and(|place| place >= buffer.size)) {
+            return Err(Failure::INVALID_PARAMETERS);
+        }
+        buffer.notices = notices;
+        Ok(())
+    }))
 }
 
 extern "stdcall" fn buffer_release(buffer: u32) -> u32 {
@@ -312,6 +403,25 @@ fn with_buffer(buffer: u32, method: &str, action: impl FnOnce(&mut Buffer) -> Re
         None if is_primary => Err(unsupported(&format!("IDirectSoundBuffer: {method}, on the primary buffer"))),
         None => Err(Failure::INVALID_PARAMETERS),
     })
+}
+
+/// `DSBCAPS`: what the game asked, the size, and that it takes no time to send it to a card, as it is in the memory of
+/// the program.
+extern "stdcall" fn get_buffer_caps(buffer: u32, to: Address) -> u32 {
+    const SIZE: u32 = 20;
+    /// `DSBCAPS_LOCSOFTWARE`.
+    const IN_MEMORY: u32 = 0x08;
+    with_buffer(buffer, "GetCaps", |buffer| {
+        if to.read_u32()? < SIZE {
+            return Err(Failure::INVALID_PARAMETERS);
+        }
+        Ok(to.after(4)?.write_numbers(&[buffer.flags | IN_MEMORY, buffer.size, 0, 0])?)
+    })
+}
+
+/// The memory of a sound is never lost.
+extern "stdcall" fn restore(_buffer: u32) -> u32 {
+    0
 }
 
 /// How far ahead of the sound the game should write.
@@ -410,9 +520,16 @@ extern "stdcall" fn stop(buffer: u32) -> u32 {
         return 0;
     }
     with_buffer(buffer, "Stop", |buffer| {
-        buffer.voice.is_playing = false;
+        if std::mem::take(&mut buffer.voice.is_playing) {
+            buffer.tell_stop();
+        }
         Ok(())
     })
+}
+
+/// The memory of the sounds is never in pieces.
+extern "stdcall" fn compact(_device: u32) -> u32 {
+    0
 }
 
 extern "stdcall" fn set_current_position(buffer: u32, position: u32) -> u32 {
@@ -449,6 +566,18 @@ extern "stdcall" fn set_volume(buffer: u32, volume: i32) -> u32 {
         buffer.voice.volume = volume;
         Ok(())
     })
+}
+
+extern "stdcall" fn get_volume(buffer: u32, to: Address) -> u32 {
+    let sound = state::get().sound();
+    let volume = sound.primary.as_ref().filter(|primary| primary.object == buffer).map(|primary| primary.volume);
+    let volume = volume.or_else(|| sound.buffers.get(&buffer).map(|buffer| buffer.voice.volume));
+    drop(sound);
+    code(volume.ok_or(Failure::INVALID_PARAMETERS).and_then(|volume| Ok(to.write_u32(volume.cast_unsigned())?)))
+}
+
+extern "stdcall" fn get_pan(buffer: u32, to: Address) -> u32 {
+    with_buffer(buffer, "GetPan", |buffer| Ok(to.write_u32(buffer.voice.pan.cast_unsigned())?))
 }
 
 extern "stdcall" fn set_pan(buffer: u32, pan: i32) -> u32 {

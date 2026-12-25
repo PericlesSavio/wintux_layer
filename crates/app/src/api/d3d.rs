@@ -119,7 +119,9 @@ extern "stdcall" fn texture_query_interface(texture: u32, id: Address, to: Addre
 
 /// The picture of another texture becomes the one of this texture.
 extern "stdcall" fn load(texture: u32, source: u32) -> u32 {
-    let surfaces = surface_of(texture).zip(surface_of(source));
+    let is_texture = |object: &u32| textures().contains_key(object);
+    let surfaces = [texture, source].iter().all(is_texture).then(|| surface_of(texture).zip(surface_of(source)));
+    let surfaces = surfaces.flatten();
     code(surfaces.ok_or(Failure::INVALID_PARAMETERS).and_then(|(target, source)| ddraw::load(target, source)))
 }
 
@@ -179,15 +181,19 @@ extern "stdcall" fn direct3d_query_interface(direct3d: u32, id: Address, to: Add
 }
 
 /// `IID_IDirect3DRGBDevice`, the device of Direct3D that draws in software, as it is in memory.
-const SOFTWARE_DEVICE: [u8; 16] = *b"\x60\x5c\x66\xa4\x73\x26\xcf\x11\xa3\x1a\x00\xaa\x00\xb9\x33\x56";
+pub const SOFTWARE_DEVICE: [u8; 16] = *b"\x60\x5c\x66\xa4\x73\x26\xcf\x11\xa3\x1a\x00\xaa\x00\xb9\x33\x56";
 const SOFTWARE_NAME: &[u8] = b"RGB Emulation\0";
 
 /// `D3DDEVICEDESC` of DirectX 6.
 const DEVICE_DESC_SIZE: usize = 252;
 
+/// Vertices with floating numbers, buffers, vertices and textures in the memory of the program, and drawing vertices
+/// already transformed.
+pub const ABILITIES: u32 = 0x1 | 0x10 | 0x40 | 0x100 | 0x400;
+
 /// What a device does: nothing for the card, and for the software, what the one of DirectX 6 did: drawing
 /// triangles and lines with colors, textures, depth and blending, in 16 and 32 bits.
-fn device_description(is_software: bool) -> [u8; DEVICE_DESC_SIZE] {
+pub fn device_description(is_software: bool) -> [u8; DEVICE_DESC_SIZE] {
     let mut description = [0; DEVICE_DESC_SIZE];
     let mut set = |at: usize, number: u32| description[at..at + 4].copy_from_slice(&number.to_le_bytes());
     set(0, 252);
@@ -196,12 +202,9 @@ fn device_description(is_software: bool) -> [u8; DEVICE_DESC_SIZE] {
     }
     const ALL_FLAGS: u32 = 0x7FF;
     const COLOR_RGB: u32 = 2;
-    // Vertices with floating numbers, buffers, vertices and textures in the memory of the program, and drawing
-    // vertices already transformed.
-    const CAPABILITIES: u32 = 0x1 | 0x10 | 0x40 | 0x100 | 0x400;
     set(4, ALL_FLAGS);
     set(8, COLOR_RGB);
-    set(12, CAPABILITIES);
+    set(12, ABILITIES);
     // Lines and triangles: the same.
     for at in [44, 100] {
         set(at, 56);
@@ -267,7 +270,7 @@ extern "stdcall" fn find_device(_direct3d: u32, search: Address, to: Address) ->
 }
 
 /// Tells the game about the only format for depth, as `DDPIXELFORMAT`: 16 bits.
-extern "stdcall" fn enumerate_depth_formats(_direct3d: u32, _kind: Address, callback: u32, context: u32) -> u32 {
+pub extern "stdcall" fn enumerate_depth_formats(_direct3d: u32, _kind: Address, callback: u32, context: u32) -> u32 {
     const DEPTH: u32 = 0x400;
     tell_formats(&[[32, DEPTH, 0, 16, 0, 0xFFFF, 0, 0]], callback, context)
 }
@@ -569,6 +572,8 @@ pub enum Group {
     Background,
     /// The surface of a device.
     Target,
+    /// Of DirectX 7: the Direct3D that made a device, and which kind of device it is.
+    Origin,
     /// The viewport of a device.
     Viewport,
     /// The corner and the size of a viewport, or of a device of Direct3D 8, which is its own viewport.
@@ -644,9 +649,11 @@ fn device_of_viewport(viewport: u32) -> Option<u32> {
     current.find(|&(_, &current)| current == viewport).map(|(&(device, _, _), _)| device)
 }
 
-/// The surface of a texture.
+/// The surface of a texture. In DirectX 7, the texture is the surface.
 pub fn surface_of(texture: u32) -> Option<u32> {
-    textures().get(&texture)?.first().copied()
+    let textures = textures();
+    let own = (texture != 0).then_some(texture);
+    textures.get(&texture).map_or(own, |surfaces| surfaces.first().copied())
 }
 
 pub fn surfaces_of(texture: u32) -> Vec<u32> {
@@ -682,7 +689,7 @@ extern "stdcall" fn device_release(device: u32) -> u32 {
         if surface != 0 {
             ddraw::surface_release(surface);
         }
-        transforms().retain(|&(owner, _), _| owner != device);
+        forget_transforms(device);
         for texture in textures.into_iter().filter(|&texture| texture != 0) {
             texture_release(texture);
         }
@@ -695,7 +702,7 @@ pub extern "stdcall" fn scene(device: u32) -> u32 {
     if objects().contains_key(&device) { 0 } else { Failure::INVALID_PARAMETERS.0 }
 }
 
-extern "stdcall" fn set_render_state(device: u32, kind: u32, value: u32) -> u32 {
+pub extern "stdcall" fn set_render_state(device: u32, kind: u32, value: u32) -> u32 {
     set_state(device, Group::Render, kind, value)
 }
 
@@ -703,7 +710,7 @@ pub extern "stdcall" fn get_render_state(device: u32, kind: u32, to: Address) ->
     get_state(device, Group::Render, kind, to)
 }
 
-extern "stdcall" fn set_stage_state(device: u32, stage: u32, kind: u32, value: u32) -> u32 {
+pub extern "stdcall" fn set_stage_state(device: u32, stage: u32, kind: u32, value: u32) -> u32 {
     // How the texture goes on after its sides, for both at once.
     const BEYOND: u32 = 12;
     if kind == BEYOND {
@@ -751,6 +758,10 @@ fn transforms() -> MutexGuard<'static, BTreeMap<(u32, u32), Matrix>> {
     TRANSFORMS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub fn forget_transforms(device: u32) {
+    transforms().retain(|&(owner, _), _| owner != device);
+}
+
 /// The kinds of matrices, which are 1 to 3, of a device that exists.
 fn check_transform(device: u32, kind: u32) -> Result<(), Failure> {
     if objects().contains_key(&device) && (1..=3).contains(&kind) { Ok(()) } else { Err(Failure::INVALID_PARAMETERS) }
@@ -765,7 +776,7 @@ fn transform(device: u32, kind: u32) -> Matrix {
     transforms().get(&(device, kind)).copied().unwrap_or(matrix::IDENTITY)
 }
 
-extern "stdcall" fn set_transform(device: u32, kind: u32, from: Address) -> u32 {
+pub extern "stdcall" fn set_transform(device: u32, kind: u32, from: Address) -> u32 {
     code(check_transform(device, kind).and_then(|()| {
         let matrix = read_matrix(from)?;
         transforms().insert((device, kind), matrix);
@@ -773,12 +784,12 @@ extern "stdcall" fn set_transform(device: u32, kind: u32, from: Address) -> u32 
     }))
 }
 
-extern "stdcall" fn get_transform(device: u32, kind: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_transform(device: u32, kind: u32, to: Address) -> u32 {
     code(check_transform(device, kind).and_then(|()| Ok(to.write_numbers(&transform(device, kind).map(f32::to_bits))?)))
 }
 
 /// The matrix that the game gives, and then the one that the device had.
-extern "stdcall" fn multiply_transform(device: u32, kind: u32, from: Address) -> u32 {
+pub extern "stdcall" fn multiply_transform(device: u32, kind: u32, from: Address) -> u32 {
     code(check_transform(device, kind).and_then(|()| {
         let product = matrix::multiply(&read_matrix(from)?, &transform(device, kind));
         transforms().insert((device, kind), product);
@@ -795,7 +806,7 @@ extern "stdcall" fn get_light_state(device: u32, kind: u32, to: Address) -> u32 
 }
 
 /// Accepted and not kept, for an object that exists: nothing is lit.
-extern "stdcall" fn accept(object: u32, _description: Address) -> u32 {
+pub extern "stdcall" fn accept(object: u32, _description: Address) -> u32 {
     if objects().contains_key(&object) { 0 } else { Failure::INVALID_PARAMETERS.0 }
 }
 
@@ -826,7 +837,7 @@ extern "stdcall" fn get_background(viewport: u32, to: Address, is_set: Address) 
 
 /// The formats that a surface of DirectDraw can have, as `DDPIXELFORMAT`: 16 bits with 5 for red, 6 for green and 5
 /// for blue, with 5 for each one and one for opaque or not, or with 4 for each one and 4 for how opaque it is.
-extern "stdcall" fn enumerate_texture_formats(_device: u32, callback: u32, context: u32) -> u32 {
+pub extern "stdcall" fn enumerate_texture_formats(_device: u32, callback: u32, context: u32) -> u32 {
     const RGB: u32 = 0x40;
     const ALPHA_PIXELS: u32 = 1;
     let plain = [32, RGB, 0, 16, 0xF800, 0x07E0, 0x001F, 0];

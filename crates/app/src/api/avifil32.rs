@@ -17,6 +17,10 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("AVIFileInfoA", 12, file_info as extern "stdcall" fn(_, _, _) -> _),
+        export("AVIStreamAddRef", 4, stream_add_ref as extern "stdcall" fn(_) -> _),
+        export("AVIStreamTimeToSample", 8, time_to_sample as extern "stdcall" fn(_, _) -> _),
+        export("AVIStreamSampleToTime", 8, sample_to_time as extern "stdcall" fn(_, _) -> _),
         export("AVIFileExit", 0, file_exit as extern "stdcall" fn()),
         export("AVIFileInit", 0, file_init as extern "stdcall" fn()),
         export("AVIFileGetStream", 16, file_stream as extern "stdcall" fn(_, _, _, _) -> _),
@@ -51,6 +55,7 @@ type File = Arc<(Vec<u8>, Vec<Stream>)>;
 struct Open {
     file: File,
     number: usize,
+    users: u32,
 }
 
 impl Open {
@@ -116,7 +121,7 @@ fn open_stream(file: File, kind: u32, number: u32, to: Address) -> Result<(), u3
     let mut streams = streams();
     streams.0 += 1;
     let handle = streams.0;
-    streams.1.insert(handle, Open { file, number });
+    streams.1.insert(handle, Open { file, number, users: 1 });
     to.write_u32(handle).map_err(|_| BAD_PARAMETER)
 }
 
@@ -296,8 +301,14 @@ extern "stdcall" fn stream_open(to: Address, path: Address, kind: u32, number: u
 
 /// What is left of the uses of the stream.
 extern "stdcall" fn stream_release(stream: u32) -> u32 {
-    streams().1.remove(&stream);
-    0
+    let mut streams = streams();
+    let Some(open) = streams.1.get_mut(&stream) else { return 0 };
+    open.users -= 1;
+    let users = open.users;
+    if users == 0 {
+        streams.1.remove(&stream);
+    }
+    users
 }
 
 extern "stdcall" fn stream_length(stream: u32) -> i32 {
@@ -385,4 +396,58 @@ extern "stdcall" fn stream_read(
         }
         Ok(())
     }))
+}
+
+/// `AVIFILEINFOA`: the sizes of the pictures, their rhythm and how many streams there are. The text with the kind of
+/// the file is left empty.
+extern "stdcall" fn file_info(file: u32, to: Address, size: u32) -> u32 {
+    const INFO_SIZE: usize = 108;
+    /// Any part of it can be read, and there are pieces of every kind.
+    const CAN_READ: u32 = 0x1;
+    let info = files().1.get(&file).map(|file| {
+        let streams = &file.1;
+        let video = streams.iter().find(|stream| stream.kind() == avi::VIDEO);
+        let format = |at| video.and_then(|stream| u32_at(&stream.format, at).ok()).unwrap_or(0);
+        let header = |at| video.and_then(|stream| u32_at(&stream.header, at).ok()).unwrap_or(0);
+        let count = u32::try_from(streams.len()).unwrap_or(0);
+        let height = format(8).cast_signed().unsigned_abs();
+        let length = video.map_or(0, Stream::length);
+        let numbers = [0, 0, CAN_READ, count, header(36), format(4), height, header(20), header(24), length, 0];
+        let mut bytes: Vec<u8> = numbers.iter().flat_map(|number: &u32| number.to_le_bytes()).collect();
+        bytes.resize(INFO_SIZE, 0);
+        bytes
+    });
+    code(info.ok_or(BAD_PARAMETER).and_then(|bytes| {
+        let size = usize::try_from(size).unwrap_or(0).min(INFO_SIZE);
+        to.write(&bytes[..size]).map_err(|_| BAD_PARAMETER)
+    }))
+}
+
+extern "stdcall" fn stream_add_ref(stream: u32) -> u32 {
+    streams().1.get_mut(&stream).map_or(0, |open| {
+        open.users += 1;
+        open.users
+    })
+}
+
+/// The scale and the rate of a stream: the rate divided by the scale is how many samples there are in a second.
+fn rhythm(open: &Open) -> Result<(u64, u64), u32> {
+    let header = |at| u32_at(&open.stream().header, at).map(u64::from).unwrap_or(0);
+    let (scale, rate) = (header(20), header(24));
+    if scale == 0 || rate == 0 { Err(BAD_PARAMETER) } else { Ok((scale, rate)) }
+}
+
+/// The sample that is heard or seen at a moment, in milliseconds.
+extern "stdcall" fn time_to_sample(stream: u32, time: u32) -> i32 {
+    let sample = with_stream(stream, |open| {
+        rhythm(open).map(|(scale, rate)| (u64::from(time) * rate + scale * 500) / (scale * 1000))
+    });
+    sample.ok().and_then(|sample| i32::try_from(sample).ok()).unwrap_or(-1)
+}
+
+extern "stdcall" fn sample_to_time(stream: u32, sample: u32) -> i32 {
+    let time = with_stream(stream, |open| {
+        rhythm(open).map(|(scale, rate)| (u64::from(sample) * scale * 1000 + rate / 2) / rate)
+    });
+    time.ok().and_then(|time| i32::try_from(time).ok()).unwrap_or(-1)
 }

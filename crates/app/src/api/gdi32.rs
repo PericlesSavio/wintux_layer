@@ -1,5 +1,3 @@
-//! Drawing without DirectDraw: on its surfaces, which are the only screen, and on bitmaps in memory.
-
 mod blit;
 mod dib;
 mod families;
@@ -9,7 +7,7 @@ mod screen;
 mod shapes;
 mod text;
 
-pub use dib::bitmap_from_resource;
+pub use dib::bitmap_from_picture;
 pub use screen::{change_screen, close_screen};
 pub use text::{draw_box, draw_text, tabbed_size};
 
@@ -30,6 +28,9 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     let mut all = vec![
+        export("AnimatePalette", 16, animate_palette as extern "stdcall" fn(_, _, _, _) -> _),
+        export("SetSystemPaletteUse", 8, set_system_palette_use as extern "stdcall" fn(_, _) -> _),
+        export("ResizePalette", 8, resize_palette as extern "stdcall" fn(_, _) -> _),
         export("CreatePalette", 4, create_palette as extern "stdcall" fn(_) -> _),
         export("CreatePen", 12, create_pen as extern "stdcall" fn(_, _, _) -> _),
         export("CreateRectRgn", 16, create_rect_rgn as extern "stdcall" fn(_, _, _, _) -> _),
@@ -65,7 +66,6 @@ pub fn exports() -> Vec<Export> {
     all
 }
 
-/// Moves the point (0, 0) of the drawings of a context. The old place is written in `old`, when it is given.
 extern "stdcall" fn set_viewport_org(context: u32, x: i32, y: i32, old: Address) -> i32 {
     let before = with_context(context, |context| std::mem::replace(&mut context.viewport, (x, y)));
     success(before.and_then(|(old_x, old_y)| {
@@ -81,7 +81,6 @@ pub fn bitmap(handle: u32) -> Option<Bitmap> {
     state::get().gdi().bitmaps.get(&handle).cloned()
 }
 
-/// We draw at once, so the number of drawings that Windows keeps before it draws them is only remembered. Zero asks
 /// for the usual one, 20.
 extern "stdcall" fn gdi_flush() -> i32 {
     1
@@ -240,16 +239,13 @@ pub struct Context {
     position: (i32, i32),
     /// Nothing is drawn outside of it.
     clip: Option<[i32; 4]>,
-    /// For a window, where it is on the screen: its corner is where its drawing starts, and nothing is drawn outside
     /// of it.
     window: Option<[i32; 4]>,
     /// The window itself, or zero: a context that a program keeps goes with its window.
     owner: u32,
     /// How texts are placed from their point (`SetTextAlign`).
     text_align: u32,
-    /// Where the point (0, 0) of the drawings goes, from the corner of the window or of the surface.
     viewport: (i32, i32),
-    /// The point of the drawings that goes there, instead of (0, 0).
     logical: (i32, i32),
 }
 
@@ -345,7 +341,6 @@ impl Target<'_> {
     }
 }
 
-/// Where a context draws, with its palette, and the part of it where drawing goes.
 struct Canvas<'a> {
     target: Target<'a>,
     format: Format,
@@ -555,7 +550,6 @@ extern "stdcall" fn select_object(context: u32, object: u32) -> u32 {
     std::mem::replace(field, object)
 }
 
-/// Without a region, drawing goes anywhere. Returns the kind of region.
 extern "stdcall" fn select_clip_rgn(context: u32, region: u32) -> u32 {
     const NULL_REGION: u32 = 1;
     const SIMPLE_REGION: u32 = 2;
@@ -768,4 +762,21 @@ extern "stdcall" fn get_system_palette_entries(_context: u32, first: u32, count:
     let end = first.saturating_add(count).min(COUNT);
     let Some(chosen) = entries.get(first as usize..end as usize) else { return 0 };
     if to.write(chosen.as_flattened()).is_ok() { end - first } else { 0 }
+}
+
+/// The same change as `SetPaletteEntries`: what was drawn already keeps its colors.
+extern "stdcall" fn animate_palette(palette: u32, first: u32, count: u32, from: Address) -> i32 {
+    (set_palette_entries(palette, first, count, from) != 0).into()
+}
+
+/// The screen has room for every color, so nothing changes. Returns what was chosen before.
+extern "stdcall" fn set_system_palette_use(context: u32, _wanted: u32) -> u32 {
+    get_system_palette_use(context)
+}
+
+extern "stdcall" fn resize_palette(palette: u32, size: u32) -> i32 {
+    const LARGEST: u32 = 1024;
+    let mut gdi = state::get().gdi();
+    let found = gdi.palettes.get_mut(&palette).filter(|_| (1..=LARGEST).contains(&size));
+    found.map(|colors| colors.resize(size as usize, [0; 4])).is_some().into()
 }

@@ -10,7 +10,11 @@ use crate::state::FIND_DATA_SIZE;
 pub fn exports() -> Vec<Export> {
     vec![
         export("CreateDirectoryW", 8, create_directory as extern "stdcall" fn(_, _) -> _),
-        export("CreateFileMappingW", 24, mapping::create_file_mapping as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export(
+            "CreateFileMappingW",
+            24,
+            mapping::create_file_mapping_wide as extern "stdcall" fn(_, _, _, _, _, _) -> _,
+        ),
         export("CreateFileW", 28, create_file as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
         export("CreateProcessW", 40, create_process as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _) -> _),
         export("DeleteFileW", 4, delete_file as extern "stdcall" fn(_) -> _),

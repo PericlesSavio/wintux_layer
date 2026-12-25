@@ -18,6 +18,7 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("CallNextHookEx", 16, call_next_hook as extern "stdcall" fn(_, _, _, _) -> _),
         export("EnumChildWindows", 12, enum_child_windows as extern "stdcall" fn(_, _, _) -> _),
+        export("EnumWindows", 8, enum_windows as extern "stdcall" fn(_, _) -> _),
         export("EnumThreadWindows", 12, enum_thread_windows as extern "stdcall" fn(_, _, _) -> _),
         export("GetCapture", 0, get_capture as extern "stdcall" fn() -> _),
         export("GetClassNameA", 12, get_class_name as extern "stdcall" fn(_, _, _) -> _),
@@ -134,6 +135,12 @@ extern "stdcall" fn enum_child_windows(parent: u32, function: u32, user: u32) ->
 
 extern "stdcall" fn enum_thread_windows(owner: u32, function: u32, user: u32) -> i32 {
     let found = state::get().windows().of_thread(owner);
+    tell_each(found, function, user)
+}
+
+/// The windows of the screen: only the program has them.
+extern "stdcall" fn enum_windows(function: u32, user: u32) -> i32 {
+    let found = state::get().windows().of_screen();
     tell_each(found, function, user)
 }
 

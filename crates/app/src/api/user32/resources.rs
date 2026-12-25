@@ -14,6 +14,7 @@ use wintux_core::input::Key;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("CreateAcceleratorTableA", 8, create_accelerator_table as extern "stdcall" fn(_, _) -> _),
         export("DestroyAcceleratorTable", 4, destroy_accelerator_table as extern "stdcall" fn(_) -> _),
         export("LoadAcceleratorsA", 8, load_accelerators as extern "stdcall" fn(_, _) -> _),
         export("LoadStringA", 16, load_string as extern "stdcall" fn(_, _, _, _) -> _),
@@ -60,7 +61,30 @@ pub(super) fn find_named(module: u32, kind: u32, name: Address) -> Result<(Addre
     find_resource(module, &Name::Number(kind), &name).and_then(|found| resource_data(module, found))
 }
 
-/// The table is part of the program, which keeps it.
+/// A table as the ones of the resources, from a list of `ACCEL`, of 6 bytes. It stays until the program ends.
+extern "stdcall" fn create_accelerator_table(from: Address, count: i32) -> u32 {
+    const MOST: u32 = 32_767;
+    const LAST: u8 = 0x80;
+    let create = || {
+        let count = u32::try_from(count).ok().filter(|count| (1..=MOST).contains(count));
+        let count = count.ok_or(Error::INVALID_PARAMETER)?;
+        let mut data = vec![0; (count * 6) as usize];
+        from.read(&mut data)?;
+        let entries = data.as_chunks::<6>().0.iter().zip(1..);
+        let table: Vec<u8> = entries
+            .flat_map(|(&[flags, _, key, key_high, command, command_high], number)| {
+                let last = if number == count { LAST } else { 0 };
+                [flags & !LAST | last, 0, key, key_high, command, command_high, 0, 0]
+            })
+            .collect();
+        let place = state::get().heaps().take(count * 8).map_err(|_| Error::NOT_ENOUGH_MEMORY)?;
+        Address(place).write(&table)?;
+        Ok(place)
+    };
+    value_or(0, create())
+}
+
+/// The table is of the program, or is kept until it ends.
 extern "stdcall" fn destroy_accelerator_table(table: u32) -> i32 {
     (table != 0).into()
 }

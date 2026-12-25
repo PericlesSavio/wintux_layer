@@ -23,7 +23,9 @@ impl Error {
     pub const NO_MORE_FILES: Self = Self(18);
     pub const GEN_FAILURE: Self = Self(31);
     pub const BAD_LENGTH: Self = Self(24);
+    pub const NOT_SUPPORTED: Self = Self(50);
     pub const FILE_EXISTS: Self = Self(80);
+    pub const NO_ASSOCIATION: Self = Self(1155);
     pub const INVALID_PARAMETER: Self = Self(87);
     pub const DISK_FULL: Self = Self(112);
     pub const BUFFER_OVERFLOW: Self = Self(111);

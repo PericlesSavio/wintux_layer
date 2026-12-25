@@ -43,6 +43,10 @@ use crate::window;
 
 pub fn exports() -> Vec<Export> {
     let mut all = vec![
+        export("GetClassLongA", 8, get_class_long as extern "stdcall" fn(_, _) -> _),
+        export("GetKeyNameTextA", 12, get_key_name as extern "stdcall" fn(_, _, _) -> _),
+        export("GetLastActivePopup", 4, last_active_popup as extern "stdcall" fn(_) -> _),
+        export("LoadCursorFromFileA", 4, load_cursor_from_file as extern "stdcall" fn(_) -> _),
         export("BringWindowToTop", 4, bring_window_to_top as extern "stdcall" fn(_) -> _),
         export("GetDoubleClickTime", 0, get_double_click_time as extern "stdcall" fn() -> _),
         export("BeginPaint", 8, begin_paint as extern "stdcall" fn(_, _) -> _),
@@ -1141,12 +1145,11 @@ extern "stdcall" fn load_shared(_module: u32, name: u32) -> u32 {
     name
 }
 
-/// Only the cursors and the icons, as above.
-extern "stdcall" fn load_image(module: u32, name: u32, kind: u32, _width: i32, _height: i32, _flags: u32) -> u32 {
+/// The cursors and the icons, as above, and bitmaps.
+extern "stdcall" fn load_image(module: u32, name: u32, kind: u32, _width: i32, _height: i32, flags: u32) -> u32 {
     const BITMAP: u32 = 0;
     if kind == BITMAP {
-        state::get().report.add_not_found("user32.dll: LoadImageA of a bitmap".to_owned());
-        return value_or(0, Err(Error::RESOURCE_NAME_NOT_FOUND));
+        return leftovers::load_bitmap_image(module, Address(name), flags);
     }
     load_shared(module, name)
 }
@@ -1328,4 +1331,50 @@ extern "stdcall" fn wait_message() -> i32 {
         }
         crate::thread::waiting(|| changed.wait(limit));
     }
+}
+
+/// What the class of a window has: its procedure is the one that the window has now.
+extern "stdcall" fn get_class_long(window: u32, index: i32) -> u32 {
+    const CURSOR: i32 = -12;
+    const BACKGROUND: i32 = -10;
+    const PROCEDURE: i32 = -24;
+    const MODULE: i32 = -16;
+    const STYLE: i32 = -26;
+    const DOUBLE_CLICKS: u32 = 0x8;
+    let mut windows = state::get().windows();
+    let Some(window) = windows.get(window) else { return value_or(0, Err(Error::INVALID_WINDOW_HANDLE)) };
+    match index {
+        CURSOR => window.cursor,
+        BACKGROUND => window.background,
+        PROCEDURE => window.procedure,
+        MODULE => window.module,
+        STYLE => u32::from(window.has_double_clicks) * DOUBLE_CLICKS,
+        _ => {
+            drop(windows);
+            state::get().report.add_not_found(format!("user32.dll: GetClassLongA {index}"));
+            0
+        }
+    }
+}
+
+/// The name of a key, from the number that comes with its message. Returns its length.
+extern "stdcall" fn get_key_name(message: u32, to: Address, size: u32) -> u32 {
+    const IS_EXTENDED: u32 = 1 << 24;
+    let scan = message.to_le_bytes()[2];
+    let Some(name) = input::key_name(scan, message & IS_EXTENDED != 0) else { return 0 };
+    let Some(room) = (size as usize).checked_sub(1) else { return 0 };
+    let name = &name.as_bytes()[..name.len().min(room)];
+    if to.write(&[name, &[0]].concat()).is_ok() { u32::try_from(name.len()).unwrap_or(0) } else { 0 }
+}
+
+/// The windows of the game do not open others that stay over them.
+extern "stdcall" fn last_active_popup(window: u32) -> u32 {
+    window
+}
+
+/// The arrow is shown in the place of the cursors of files, which are not read.
+extern "stdcall" fn load_cursor_from_file(_path: Address) -> u32 {
+    const ARROW: u32 = 32_512;
+    state::get().report.add_not_found("user32.dll: LoadCursorFromFileA: the arrow is shown".to_owned());
+    ARROW
 }

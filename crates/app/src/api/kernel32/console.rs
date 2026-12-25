@@ -4,6 +4,7 @@
 use super::characters::get_oem_cp;
 use crate::api::error::{Error, TRUE, success};
 use crate::api::{Export, export};
+use crate::guest::Address;
 
 pub fn exports() -> Vec<Export> {
     vec![
@@ -13,11 +14,11 @@ pub fn exports() -> Vec<Export> {
         export("GetConsoleMode", 8, no_console_2 as extern "stdcall" fn(_, _) -> _),
         export("GetConsoleOutputCP", 0, get_oem_cp as extern "stdcall" fn() -> _),
         export("GetNumberOfConsoleInputEvents", 8, no_console_2 as extern "stdcall" fn(_, _) -> _),
-        export("PeekConsoleInputA", 16, no_console_4 as extern "stdcall" fn(_, _, _, _) -> _),
+        export("PeekConsoleInputA", 16, no_console_input as extern "stdcall" fn(_, _, _, _) -> _),
         export("PeekNamedPipe", 24, no_pipe_to_read as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("ReadConsoleA", 20, no_console_5 as extern "stdcall" fn(_, _, _, _, _) -> _),
-        export("ReadConsoleInputA", 16, no_console_4 as extern "stdcall" fn(_, _, _, _) -> _),
-        export("ReadConsoleInputW", 16, no_console_4 as extern "stdcall" fn(_, _, _, _) -> _),
+        export("ReadConsoleInputA", 16, no_console_input as extern "stdcall" fn(_, _, _, _) -> _),
+        export("ReadConsoleInputW", 16, no_console_input as extern "stdcall" fn(_, _, _, _) -> _),
         export("ReadConsoleW", 20, no_console_5 as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("SetConsoleMode", 8, no_console_2 as extern "stdcall" fn(_, _) -> _),
         export("WriteConsoleA", 20, no_console_5 as extern "stdcall" fn(_, _, _, _, _) -> _),
@@ -32,6 +33,14 @@ extern "stdcall" fn beep(_frequency: u32, _milliseconds: u32) -> i32 {
 
 extern "stdcall" fn no_console_2(_: u32, _: u32) -> i32 {
     success(Err(Error::INVALID_HANDLE))
+}
+
+/// There is no console, so nothing was typed in it. Broken Sword looks only at how many events there are, and not at
+/// the failure.
+extern "stdcall" fn no_console_input(console: u32, events: u32, room: u32, count: Address) -> i32 {
+    // An address that is not good changes nothing: the function fails anyway.
+    let _ = count.write_u32(0);
+    no_console_4(console, events, room, count.0)
 }
 
 extern "stdcall" fn no_console_4(_: u32, _: u32, _: u32, _: u32) -> i32 {

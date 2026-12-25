@@ -10,7 +10,9 @@ mod com;
 mod comctl32;
 mod comdlg32;
 mod crtdll;
+mod crypt;
 mod d3d;
+mod d3d7;
 mod d3d8;
 mod d3d_draw;
 mod ddraw;
@@ -20,7 +22,7 @@ mod dsound;
 mod error;
 pub mod gdi32;
 mod imm32;
-mod kernel32;
+pub mod kernel32;
 mod msacm32;
 mod msvcr120;
 mod msvcrt;
@@ -30,6 +32,7 @@ mod oleaut32;
 mod quartz;
 mod rpcrt4;
 mod shell32;
+mod sound_3d;
 pub mod user32;
 pub mod version;
 mod wide;
@@ -228,7 +231,10 @@ pub fn find(dll: &str, function: &Function) -> Option<&'static Export> {
 /// The functions that games ask for by their number instead of their name.
 fn name_of_ordinal(dll: &str, number: u16) -> Option<&'static str> {
     match (dll, number) {
+        ("comctl32.dll", 5) => Some("DrawStatusTextA"),
+        ("comctl32.dll", 6) => Some("CreateStatusWindowA"),
         ("comctl32.dll", 17) => Some("InitCommonControls"),
+        ("dplayx.dll", 1) => Some("DirectPlayCreate"),
         ("dplayx.dll", 2) => Some("DirectPlayEnumerateA"),
         ("dplayx.dll", 4) => Some("DirectPlayLobbyCreateA"),
         ("oleaut32.dll", _) => oleaut32::name_of_ordinal(number),

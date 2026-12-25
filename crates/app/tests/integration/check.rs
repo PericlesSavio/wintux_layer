@@ -43,7 +43,7 @@ kernel32.dll (1)
   ExitProcess
 
 winmm.dll (1)
-  midiOutGetNumDevs  (missing)
+  midiInGetNumDevs  (missing)
 ";
     assert_eq!(check(&program), expected);
 }

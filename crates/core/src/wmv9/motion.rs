@@ -152,6 +152,27 @@ fn weigh(weights: [i32; 4], cell: impl Fn(usize) -> i32) -> i32 {
     weights[0] * cell(0) + weights[1] * cell(1) + weights[2] * cell(2) + weights[3] * cell(3)
 }
 
+/// The colors of these rows of a frame, from its light and its two colors, which have half the points in each direction.
+pub fn colors(planes: &[Points; 3], width: usize, rows: impl ExactSizeIterator<Item = usize>) -> Vec<[u8; 3]> {
+    let [light, blue, red] = planes;
+    let mut points = Vec::with_capacity(width * rows.len());
+    for y in rows {
+        let lights = &light.levels[y * light.width..][..width];
+        let place = y / 2 * blue.width;
+        let (blues, reds) = (&blue.levels[place..], &red.levels[place..]);
+        points.extend(lights.iter().enumerate().map(|(x, &level)| color([level, blues[x / 2], reds[x / 2]])));
+    }
+    points
+}
+
+/// A color, from its light and how much blue and red it has.
+pub fn color([light, blue, red]: [u8; 3]) -> [u8; 3] {
+    // From the levels of television, 16 to 235, in parts of 65536.
+    let light = (i32::from(light) - 16) * 76309 + 32768;
+    let (blue, red) = (i32::from(blue) - 128, i32::from(red) - 128);
+    [light + 104597 * red, light - 25675 * blue - 53279 * red, light + 132201 * blue].map(|color| to_level(color >> 16))
+}
+
 pub fn to_level(value: i32) -> u8 {
     value.clamp(0, 255) as u8
 }

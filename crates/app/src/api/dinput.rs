@@ -1,4 +1,4 @@
-//! DirectInput, version 3 to 5 and 8: the keyboard and the mouse, which games read directly instead of by messages.
+//! DirectInput, version 3 to 8: the keyboard and the mouse, which games read directly instead of by messages.
 //!
 //! The order of the functions, the structures and the constants are the ones of `dinput.h`.
 
@@ -25,7 +25,10 @@ impl Failure {
 }
 
 pub fn exports() -> Vec<Export> {
-    vec![export("DirectInputCreateA", 16, direct_input_create as extern "stdcall" fn(_, _, _, _) -> _)]
+    vec![
+        export("DirectInputCreateA", 16, direct_input_create as extern "stdcall" fn(_, _, _, _) -> _),
+        export("DirectInputCreateEx", 20, direct_input_create_ex as extern "stdcall" fn(_, _, _, _, _) -> _),
+    ]
 }
 
 pub fn exports_of_8() -> Vec<Export> {
@@ -70,6 +73,9 @@ const INPUT: Interface = Interface {
         "GetDeviceStatus",
         "RunControlPanel",
         "Initialize",
+        // Of versions 5 and 7.
+        "FindDevice",
+        "CreateDeviceEx",
     ],
     methods: || {
         vec![
@@ -77,6 +83,7 @@ const INPUT: Interface = Interface {
             export("AddRef", 4, input_add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, input_release as extern "stdcall" fn(_) -> _),
             export("CreateDevice", 16, create_device as extern "stdcall" fn(_, _, _, _) -> _),
+            export("CreateDeviceEx", 20, create_device_ex as extern "stdcall" fn(_, _, _, _, _) -> _),
             export("EnumDevices", 20, enum_devices as extern "stdcall" fn(_, _, _, _, _) -> _),
         ]
     },
@@ -127,6 +134,7 @@ const DEVICE: Interface = Interface {
             export("AddRef", 4, device_add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, device_release as extern "stdcall" fn(_) -> _),
             export("GetCapabilities", 8, get_capabilities as extern "stdcall" fn(_, _) -> _),
+            export("GetProperty", 12, get_property as extern "stdcall" fn(_, _, _) -> _),
             export("SetProperty", 12, set_property as extern "stdcall" fn(_, _, _) -> _),
             export("Acquire", 4, acquire as extern "stdcall" fn(_) -> _),
             export("Unacquire", 4, unacquire as extern "stdcall" fn(_) -> _),
@@ -177,6 +185,22 @@ extern "stdcall" fn direct_input_create(_module: u32, _version: u32, to: Address
         objects().inputs.insert(object, 1);
         Ok(to.write_u32(object)?)
     }))
+}
+
+/// `IID_IDirectInputA`, `IID_IDirectInput2A` and `IID_IDirectInput7A`, as they are in memory: one object is all of them.
+const INPUT_IDS: [[u8; 16]; 3] = [
+    *b"\x60\x13\x52\x89\x8a\xaa\xcf\x11\xbf\xc7\x44\x45\x53\x54\x00\x00",
+    *b"\x62\xe6\x44\x59\x8a\xaa\xcf\x11\xbf\xc7\x44\x45\x53\x54\x00\x00",
+    *b"\x84\xb6\x4c\x9a\x6d\x23\xd3\x11\x8e\x9d\x00\xc0\x4f\x68\x44\xae",
+];
+
+extern "stdcall" fn direct_input_create_ex(module: u32, version: u32, id: Address, to: Address, outer: u32) -> u32 {
+    let mut bytes = [0; 16];
+    let read = id.read(&mut bytes).and_then(|()| to.write_u32(0)).map_err(Failure::from);
+    match read.and_then(|()| if INPUT_IDS.contains(&bytes) { Ok(()) } else { Err(refuse_interface(&bytes)) }) {
+        Ok(()) => direct_input_create(module, version, to, outer),
+        Err(failure) => failure.0,
+    }
 }
 
 /// `IID_IDirectInput8A`, as it is in memory. The one for texts of 16 bits differs only in its first byte, which is one
@@ -237,6 +261,11 @@ extern "stdcall" fn create_device(_input: u32, id: Address, to: Address, _outer:
             .insert(object, Device { kind, users: 1, size: None, buffer_size: 0, seen: 0, is_acquired: false });
         Ok(to.write_u32(object)?)
     }))
+}
+
+/// Every version of a device is the same object, so which one the game asks for makes no difference.
+extern "stdcall" fn create_device_ex(input: u32, id: Address, _interface: Address, to: Address, outer: u32) -> u32 {
+    create_device(input, id, to, outer)
 }
 
 /// `DIDEVICEINSTANCEA` of DirectX 5: its size, the two numbers of the device, its kind, two names and two more numbers.
@@ -373,6 +402,27 @@ extern "stdcall" fn set_property(device: u32, property: u32, value: Address) -> 
             (AXIS_MODE, Kind::Mouse) if value == RELATIVE => Ok(()),
             _ => Err(unsupported(&format!("input property {property}, with {value}"))),
         })
+    }))
+}
+
+/// `GetProperty`, with the same names and header. The part of the device is told by its place in what the game reads.
+extern "stdcall" fn get_property(device: u32, property: u32, to: Address) -> u32 {
+    const BUFFER_SIZE: u32 = 1;
+    const AXIS_MODE: u32 = 2;
+    const GRANULARITY: u32 = 3;
+    const RELATIVE: u32 = 1;
+    const BY_PLACE: u32 = 1;
+    const WHEEL: u32 = 8;
+    /// How much each step of the wheel counts.
+    const STEP: u32 = 120;
+    code(to.read_numbers::<4>().map_err(Failure::from).and_then(|[.., part, how]| {
+        let value = with_device(device, |device| match (property, device.kind) {
+            (BUFFER_SIZE, _) => Ok(device.buffer_size),
+            (AXIS_MODE, Kind::Mouse) => Ok(RELATIVE),
+            (GRANULARITY, Kind::Mouse) => Ok(if (part, how) == (WHEEL, BY_PLACE) { STEP } else { 1 }),
+            _ => Err(unsupported(&format!("input property {property}, asked"))),
+        })?;
+        Ok(to.after(16)?.write_u32(value)?)
     }))
 }
 

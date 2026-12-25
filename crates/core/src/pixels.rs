@@ -42,6 +42,30 @@ impl Picture {
         Self { width, height, colors }
     }
 
+    /// Puts another picture over a place of this one: left, top, width and height. It is stretched to the place, and
+    /// what is outside of this one is cut.
+    pub fn stretch(&mut self, other: &Self, [left, top, width, height]: [i32; 4]) {
+        if width <= 0 || height <= 0 || other.colors.is_empty() {
+            return;
+        }
+        // From each point of the place to the one of the other picture.
+        let from = |point: u32, start: i32, size: i32, whole: u32| {
+            let inside = i64::from(point) - i64::from(start);
+            let place = (0..i64::from(size)).contains(&inside).then(|| inside * i64::from(whole) / i64::from(size))?;
+            usize::try_from(place).ok()
+        };
+        let columns: Vec<Option<usize>> = (0..self.width).map(|x| from(x, left, width, other.width)).collect();
+        for (y, row) in (0..).zip(self.colors.chunks_exact_mut(self.width.max(1) as usize)) {
+            let Some(other_y) = from(y, top, height, other.height) else { continue };
+            let other = &other.colors[other_y * other.width as usize..][..other.width as usize];
+            for (color, x) in row.iter_mut().zip(&columns) {
+                if let Some(x) = *x {
+                    *color = other[x];
+                }
+            }
+        }
+    }
+
     /// Puts another picture over this one, with its corner at `x` and `y`. What is outside of this one is cut.
     pub fn put(&mut self, other: &Self, x: u32, y: u32) {
         let width = other.width.min(self.width.saturating_sub(x)) as usize;
@@ -194,5 +218,19 @@ mod tests {
         let mut row = [0; 4];
         Format::Rgb565.fill(&mut row, 0xAABB_1234);
         assert_eq!(row, [0x34, 0x12, 0x34, 0x12]);
+    }
+
+    #[test]
+    fn a_picture_is_stretched_and_cut() {
+        let other = Picture { width: 2, height: 1, colors: vec![1, 2] };
+        let stretched = |place| {
+            let mut picture = Picture { width: 4, height: 2, colors: vec![0; 8] };
+            picture.stretch(&other, place);
+            picture.colors
+        };
+        assert_eq!(stretched([0, 0, 4, 1]), [1, 1, 2, 2, 0, 0, 0, 0]);
+        assert_eq!(stretched([-1, 1, 2, 9]), [0, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(stretched([3, 0, 2, 2]), [0, 0, 0, 1, 0, 0, 0, 1]);
+        assert_eq!(stretched([0, 0, 0, 2]), [0; 8]);
     }
 }

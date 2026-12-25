@@ -182,7 +182,8 @@ impl Environment {
 
     /// Without a value, removes the variable.
     fn set(&mut self, name: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
-        if name.is_empty() || name.contains(&b'=') {
+        // The folder of each drive is kept as `=C:`, by the libraries of C.
+        if name.is_empty() || name[1..].contains(&b'=') {
             return Err(Error::INVALID_PARAMETER);
         }
         match (self.position(name), value.map(|value| [name, b"=", value].concat())) {
@@ -200,6 +201,10 @@ impl Environment {
         block.push(0);
         block
     }
+}
+
+pub fn environment_variable(name: &[u8]) -> Option<Vec<u8>> {
+    environment().get(name).map(<[u8]>::to_vec)
 }
 
 /// The longest name or value of a variable.

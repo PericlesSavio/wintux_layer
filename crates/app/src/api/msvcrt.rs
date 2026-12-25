@@ -2,22 +2,25 @@
 //! ones is in `msvcr120.rs`. It uses the "C" locale, where only the letters of English have two cases.
 
 use std::cmp::Ordering as Order;
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use wintux_core::format::{self, Values};
-use wintux_core::{calendar, scan};
+use wintux_core::{calendar, scan, text};
 
 use crate::api::crtdll::{qsort, read_text, strstr, tolower, toupper};
+use crate::api::kernel32::system;
+use crate::api::kernel32::time::SECONDS_FROM_1601_TO_1970;
 use crate::api::msvcr120::{
-    self, calloc, dll_on_exit, exit, fclose, fopen, fread, free, fseek, ftell, fwrite, initterm, malloc, memchr,
+    self, calloc, dll_on_exit, errno, exit, fclose, fopen, fread, free, fseek, ftell, fwrite, initterm, malloc, memchr,
     memmove, memset, realloc,
 };
 use crate::api::{Export, export_c, export_data};
 use crate::clock;
 use crate::guest::Address;
 use crate::thread::with_whole_precision;
-use crate::{report, state};
+use crate::{linux, report, state};
 
 pub fn exports() -> Vec<Export> {
     let mut all = vec![
@@ -29,7 +32,13 @@ pub fn exports() -> Vec<Export> {
         export_data("_adjust_fdiv", data().no_defect),
         export_c("_ftol", ftol as extern "C" fn()),
         export_c("_initterm", initterm as extern "C" fn(_, _)),
+        export_data("__mb_cur_max", data().bytes_of_a_character),
+        export_c("_errno", errno as extern "C" fn() -> _),
+        export_c("_isctype", is_of_kind as extern "C" fn(_, _) -> _),
+        export_data("_pctype", data().kinds),
+        export_c("_vsnprintf", print_some as extern "C" fn(_, _, _, _) -> _),
         export_data("_iob", data().streams),
+        export_c("_isnan", is_nan as extern "C" fn(_) -> _),
         export_c("_itoa", itoa as extern "C" fn(_, _, _) -> _),
         export_c("_onexit", on_exit as extern "C" fn(_) -> _),
         export_c("_setjmp3", setjmp as extern "C" fn(_, _)),
@@ -42,6 +51,7 @@ pub fn exports() -> Vec<Export> {
         export_c("clock", time as extern "C" fn() -> _),
         export_c("exit", exit as extern "C" fn(_)),
         export_c("fclose", fclose as extern "C" fn(_) -> _),
+        export_c("ferror", ferror as extern "C" fn(_) -> _),
         export_c("fflush", fflush as extern "C" fn(_) -> _),
         export_c("fgetc", fgetc as extern "C" fn(_) -> _),
         export_c("fopen", fopen as extern "C" fn(_, _) -> _),
@@ -51,7 +61,9 @@ pub fn exports() -> Vec<Export> {
         export_c("fseek", fseek as extern "C" fn(_, _, _) -> _),
         export_c("ftell", ftell as extern "C" fn(_) -> _),
         export_c("fwrite", fwrite as extern "C" fn(_, _, _, _) -> _),
+        export_c("getenv", getenv as extern "C" fn(_) -> _),
         export_c("gmtime", gmtime as extern "C" fn(_) -> _),
+        export_c("localtime", localtime as extern "C" fn(_) -> _),
         export_c("longjmp", longjmp as extern "C" fn(_, _)),
         export_c("malloc", malloc as extern "C" fn(_) -> _),
         export_c("memchr", memchr as extern "C" fn(_, _, _) -> _),
@@ -59,6 +71,8 @@ pub fn exports() -> Vec<Export> {
         export_c("memcpy", memmove as extern "C" fn(_, _, _) -> _),
         export_c("memmove", memmove as extern "C" fn(_, _, _) -> _),
         export_c("memset", memset as extern "C" fn(_, _, _) -> _),
+        export_c("mktime", mktime as extern "C" fn(_) -> _),
+        export_c("printf", printf as extern "C" fn(_) -> _),
         export_c("qsort", qsort as extern "C" fn(_, _, _, _)),
         export_c("rand", rand as extern "C" fn() -> _),
         export_c("realloc", realloc as extern "C" fn(_, _) -> _),
@@ -75,6 +89,7 @@ pub fn exports() -> Vec<Export> {
         export_c("strrchr", strrchr as extern "C" fn(_, _) -> _),
         export_c("strstr", strstr as extern "C" fn(_, _) -> _),
         export_c("strtod", strtod as extern "C" fn(_, _) -> _),
+        export_c("wcstombs", wide_to_bytes as extern "C" fn(_, _, _) -> _),
         export_c("tolower", tolower as extern "C" fn(_) -> _),
         export_c("toupper", toupper as extern "C" fn(_) -> _),
     ];
@@ -86,6 +101,7 @@ fn numbers() -> Vec<Export> {
     vec![
         export_c("abs", abs as extern "C" fn(_) -> _),
         export_c("acos", acos as extern "C" fn(_) -> _),
+        export_c("asin", asin as extern "C" fn(_) -> _),
         export_c("atan", atan as extern "C" fn(_) -> _),
         export_c("atof", atof as extern "C" fn(_) -> _),
         export_c("atoi", atoi as extern "C" fn(_) -> _),
@@ -95,6 +111,7 @@ fn numbers() -> Vec<Export> {
         export_c("exp", exp as extern "C" fn(_) -> _),
         export_c("fabs", fabs as extern "C" fn(_) -> _),
         export_c("floor", floor as extern "C" fn(_) -> _),
+        export_c("fmod", rest_of_division as extern "C" fn(_, _) -> _),
         export_c("frexp", frexp as extern "C" fn(_, _) -> _),
         export_c("labs", abs as extern "C" fn(_) -> _),
         export_c("ldexp", ldexp as extern "C" fn(_, _) -> _),
@@ -114,6 +131,30 @@ struct Data {
     no_defect: u32,
     /// The three `FILE` of 32 bytes for the input, the output and the errors.
     streams: u32,
+    /// How many bytes the largest character has: one.
+    bytes_of_a_character: u32,
+    /// The address of the list with the kinds of each character.
+    kinds: u32,
+}
+
+/// The kinds that a character is of, in the "C" locale: `_UPPER`, `_LOWER`, `_DIGIT`, `_SPACE`, `_PUNCT`, `_CONTROL`,
+/// `_BLANK` and `_HEX`.
+fn kinds_of(byte: u8) -> u16 {
+    let kinds = [
+        byte.is_ascii_uppercase(),
+        byte.is_ascii_lowercase(),
+        byte.is_ascii_digit(),
+        matches!(byte, 9..=13 | b' '),
+        byte.is_ascii_punctuation(),
+        byte.is_ascii_control(),
+        byte == b' ',
+        byte.is_ascii_hexdigit(),
+    ];
+    (0..).zip(kinds).map(|(bit, is_it)| u16::from(is_it) << bit).sum()
+}
+
+extern "C" fn is_of_kind(character: i32, kinds: u32) -> u32 {
+    u8::try_from(character).map_or(0, |byte| u32::from(kinds_of(byte)) & kinds)
 }
 
 fn data() -> &'static Data {
@@ -121,8 +162,18 @@ fn data() -> &'static Data {
     const STREAMS_SIZE: u32 = 96;
     DATA.get_or_init(|| {
         // With `--check` no program runs, and only the names matter.
-        let block = if state::try_get().is_some() { calloc(1, 4 + STREAMS_SIZE).0 } else { 0 };
-        Data { no_defect: block, streams: block + 4 }
+        const LIST: u32 = 4 + STREAMS_SIZE + 8;
+        const SIZE: u32 = LIST + 257 * 2;
+        let block = if state::try_get().is_some() { calloc(1, SIZE).0 } else { 0 };
+        if block != 0 {
+            // The list starts with the end of a file, which is minus one and of no kind.
+            let list: Vec<u8> = (0..=u8::MAX).flat_map(|byte| kinds_of(byte).to_le_bytes()).collect();
+            // It was just taken.
+            let _ = Address(block + LIST + 2).write(&list);
+            let _ = Address(block + LIST - 8).write_numbers(&[1, block + LIST + 2]);
+        }
+        let numbers = block + LIST - 8;
+        Data { no_defect: block, streams: block + 4, bytes_of_a_character: numbers, kinds: numbers + 4 }
     })
 }
 
@@ -141,12 +192,21 @@ macro_rules! of_one_value {
     )*};
 }
 of_one_value!(
-    acos => acos, atan => atan, ceil => ceil, cos => cos, exp => exp, fabs => abs, floor => floor, log => ln,
+    acos => acos, asin => asin, atan => atan, ceil => ceil, cos => cos, exp => exp, fabs => abs, floor => floor, log => ln,
     log10 => log10, sin => sin, sqrt => sqrt
 );
 
+extern "C" fn is_nan(value: u64) -> i32 {
+    f64::from_bits(value).is_nan().into()
+}
+
 extern "C" fn pow(base: u64, exponent: u64) -> f64 {
     calculate(|| f64::from_bits(base).powf(f64::from_bits(exponent)))
+}
+
+/// With the sign of the first one.
+extern "C" fn rest_of_division(value: u64, by: u64) -> f64 {
+    calculate(|| f64::from_bits(value) % f64::from_bits(by))
 }
 
 extern "C" fn ldexp(value: u64, exponent: i32) -> f64 {
@@ -225,7 +285,7 @@ extern "C" fn rand() -> u32 {
 /// Keeps where the program is, for `longjmp` to come back: `ebp`, `ebx`, `edi`, `esi`, `esp`, `eip`, the list of
 /// handlers and the level of the last one.
 #[unsafe(naked)]
-extern "C" fn setjmp(_place: Address, _count: u32) {
+pub(super) extern "C" fn setjmp(_place: Address, _count: u32) {
     core::arch::naked_asm!(
         "mov edx, [esp + 4]",
         "mov [edx], ebp",
@@ -293,12 +353,53 @@ extern "C" fn time() -> u32 {
 }
 
 /// `struct tm`, in a place of the library, for seconds since 1970.
-extern "C" fn gmtime(from: Address) -> Address {
+fn write_parts(seconds: i64) -> Address {
     static PLACE: OnceLock<u32> = OnceLock::new();
     const SIZE: u32 = 36;
-    let Ok(seconds) = from.read_u32() else { return NULL };
     let place = Address(*PLACE.get_or_init(|| malloc(SIZE).0));
     if place.write_numbers(&calendar::parts(seconds)).is_ok() { place } else { NULL }
+}
+
+extern "C" fn gmtime(from: Address) -> Address {
+    from.read_u32().map_or(NULL, |seconds| write_parts(seconds.into()))
+}
+
+/// How far the clock of the user is from the universal time.
+fn seconds_east(seconds: u32) -> i32 {
+    linux::local_date(seconds.into()).map_or(0, |date| date.seconds_east)
+}
+
+/// The same as `gmtime`, in the time of the user.
+extern "C" fn localtime(from: Address) -> Address {
+    from.read_u32().map_or(NULL, |seconds| write_parts(i64::from(seconds) + i64::from(seconds_east(seconds))))
+}
+
+/// The seconds since 1970 of a `struct tm` in the time of the user, or minus one. Its days of the week and of the year
+/// are written.
+extern "C" fn mktime(place: Address) -> i32 {
+    let convert = || {
+        let [second, minute, hour, day, month, year] = place.read_numbers::<6>().ok()?;
+        let [year, month] = [year.checked_add(1900)?, month.checked_add(1)?];
+        let fields = [year, month, 0, day, hour, minute, second].map(u16::try_from);
+        let [Ok(a), Ok(b), Ok(c), Ok(d), Ok(e), Ok(f), Ok(g)] = fields else { return None };
+        let since_1601 = calendar::seconds_since_1601([a, b, c, d, e, f, g])?;
+        let local = u32::try_from(since_1601.checked_sub(SECONDS_FROM_1601_TO_1970)?).ok()?;
+        place.write_numbers(&calendar::parts(local.into())).ok()?;
+        i32::try_from(local.checked_add_signed(-seconds_east(local))?).ok()
+    };
+    convert().unwrap_or(-1)
+}
+
+/// The value of a variable, in a place that stays the same for each one. Null when it does not exist.
+extern "C" fn getenv(name: Address) -> Address {
+    static PLACES: Mutex<BTreeMap<Vec<u8>, u32>> = Mutex::new(BTreeMap::new());
+    let Some(name) = read_text(name) else { return NULL };
+    let Some(value) = system::environment_variable(&name) else { return NULL };
+    let mut places = PLACES.lock().unwrap_or_else(PoisonError::into_inner);
+    let old = places.get(&name).copied().unwrap_or(0);
+    let place = realloc(Address(old), u32::try_from(value.len() + 1).unwrap_or(0));
+    places.insert(name, place.0);
+    if place == NULL { NULL } else { write_text(place, value) }
 }
 
 // Texts.
@@ -516,6 +617,58 @@ extern "C" fn print_to_file(file: Address, model: Address, values: Address) -> i
     length(&text)
 }
 
+/// The values come after the model. Rust cannot declare such a function, as above.
+#[unsafe(naked)]
+extern "C" fn printf(_model: Address) -> i32 {
+    core::arch::naked_asm!(
+        "lea eax, [esp + 8]",
+        "push eax",
+        "push [esp + 8]",
+        "call {function}",
+        "add esp, 8",
+        "ret",
+        function = sym print_to_console,
+    )
+}
+
+/// What a game writes in the console, which it does not have, is told in the report.
+extern "C" fn print_to_console(model: Address, values: Address) -> i32 {
+    let text = fill("printf", model, values);
+    state::get().report.add_message(&String::from_utf8_lossy(&text));
+    length(&text)
+}
+
+/// Writes at most this many characters, and the zero only when there is room. Minus one when the text is cut.
+extern "C" fn print_some(to: Address, size: u32, model: Address, values: Address) -> i32 {
+    let mut text = fill("_vsnprintf", model, values);
+    let length = length(&text);
+    let room = size as usize;
+    let is_cut = text.len() > room;
+    if text.len() < room {
+        text.push(0);
+    }
+    text.truncate(room);
+    let _ = to.write(&text);
+    if is_cut { -1 } else { length }
+}
+
+/// Characters of 16 bits as the ones of 8, up to a size. Without a place, only tells how many.
+extern "C" fn wide_to_bytes(to: Address, from: Address, size: u32) -> i32 {
+    const FAILED: i32 = -1;
+    let Ok(text) = from.read_wide_text() else { return FAILED };
+    let Some(mut bytes) = text::encode(&text) else { return FAILED };
+    if to == NULL {
+        return length(&bytes);
+    }
+    bytes.truncate(size as usize);
+    let written = length(&bytes);
+    if bytes.len() < size as usize {
+        bytes.push(0);
+    }
+    let _ = to.write(&bytes);
+    written
+}
+
 /// Reads values from a text by a model, each to the address that comes in the stack. Returns how many.
 extern "C" fn scan_text(text: Address, model: Address, values: Address) -> i32 {
     let (Some(text), Some(model)) = (read_text(text), read_text(model)) else { return -1 };
@@ -530,6 +683,11 @@ extern "C" fn scan_text(text: Address, model: Address, values: Address) -> i32 {
         let _ = Address(place).write(value);
     }
     if found.is_empty() && text.is_empty() { -1 } else { i32::try_from(found.len()).unwrap_or(0) }
+}
+
+/// A reading or a writing that goes wrong tells it at once.
+extern "C" fn ferror(_file: Address) -> i32 {
+    0
 }
 
 /// Nothing waits to be written.

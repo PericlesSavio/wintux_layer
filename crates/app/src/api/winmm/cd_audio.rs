@@ -12,7 +12,7 @@ use crate::guest::Address;
 use crate::music::{self, DEVICE, Place};
 use crate::sequencer;
 
-use super::midi;
+use super::{film, midi};
 use crate::state;
 
 const OPEN: u32 = 0x0803;
@@ -33,6 +33,7 @@ pub(super) const OPEN_TYPE_ID: u32 = 0x1000;
 pub(super) const OPEN_TYPE: u32 = 0x2000;
 pub(super) const SET_TIME_FORMAT: u32 = 0x400;
 
+const MILLISECONDS: u32 = 0;
 /// The format of times that has the track, then minutes, seconds and sectors in it.
 const TRACK_TIMES: u32 = 10;
 const CD_AUDIO: u32 = 516;
@@ -72,6 +73,9 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
     if device == sequencer::DEVICE {
         return midi::command(message, flags, parameters);
     }
+    if device == film::DEVICE {
+        return film::command(message, flags, parameters);
+    }
     let mut player = state::get().music();
     if !(player.is_open && (device == DEVICE || device == ALL_DEVICES && message == CLOSE)) {
         return Err(INVALID_DEVICE_ID);
@@ -84,11 +88,12 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
         STOP | PAUSE => player.stop(),
         SET if flags & !(NOTIFY | WAIT) == SET_TIME_FORMAT => {
             let [_, format] = parameters.read_numbers().map_err(|_| OUT_OF_RANGE)?;
-            if format != TRACK_TIMES {
+            if !matches!(format, MILLISECONDS | TRACK_TIMES) {
                 not_found(&format!("the format of times {format} of the music of the disc"));
                 return Err(BAD_TIME_FORMAT);
             }
-            player.has_track_times = true;
+            player.has_track_times = format == TRACK_TIMES;
+            player.has_milliseconds = format == MILLISECONDS;
         }
         PLAY if flags & WAIT == 0 => {
             if !player.has_track_times {
@@ -119,12 +124,19 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
             const MODE: u32 = 4;
             const HAS_DISC: u32 = 5;
             const READY: u32 = 7;
+            const CURRENT_TRACK: u32 = 8;
             const STOPPED: u32 = 525;
             const PLAYING: u32 = 526;
             let [_, _, item, track] = parameters.read_numbers().map_err(|_| OUT_OF_RANGE)?;
             let answer = match item {
-                // In minutes, seconds and sectors, from the lowest byte.
-                LENGTH if flags & OF_TRACK != 0 => length(track)?,
+                LENGTH => {
+                    let sectors = if flags & OF_TRACK != 0 { length(track)? } else { whole_length()? };
+                    if player.has_milliseconds { in_milliseconds(sectors) } else { in_minutes(sectors) }
+                }
+                POSITION if player.has_milliseconds => {
+                    not_found("the place in the disc, in milliseconds");
+                    return Err(BAD_TIME_FORMAT);
+                }
                 // Before anything was played, the start of the music.
                 POSITION if flags & OF_TRACK == 0 => {
                     let disc = music_disc()?;
@@ -140,6 +152,11 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
                 MODE if player.is_playing() => PLAYING,
                 MODE => STOPPED,
                 HAS_DISC => state::get().folder.disc().is_some().into(),
+                CURRENT_TRACK => {
+                    let disc = music_disc()?;
+                    let at = player.place(&disc).unwrap_or_default();
+                    disc.music.get(at.track).map_or(0, |track| track.number.into())
+                }
                 READY => TRUE.cast_unsigned(),
                 _ => {
                     not_found(&format!(
@@ -164,6 +181,9 @@ fn open(flags: u32, parameters: Address) -> Result<(), u32> {
     if midi::is_for_sequencer(flags, kind, element) {
         return midi::open(flags, parameters, element);
     }
+    if film::is_for_film(flags, kind, element) {
+        return film::open(flags, parameters, element);
+    }
     // The number counts only with the name, which it replaces.
     let name = match flags & (OPEN_TYPE | OPEN_TYPE_ID) {
         OPEN_TYPE => Address(kind).read_text(64).ok().flatten().map(|name| decode(&name)),
@@ -181,7 +201,9 @@ fn open(flags: u32, parameters: Address) -> Result<(), u32> {
 }
 
 pub(super) fn open_drive() {
-    state::get().music().is_open = true;
+    let mut player = state::get().music();
+    player.is_open = true;
+    player.has_milliseconds = false;
 }
 
 /// A time in a track, which must be one of music.
@@ -206,10 +228,22 @@ fn music_disc() -> Result<Arc<Image>, u32> {
     }
 }
 
-/// The length of a track, in minutes, seconds and sectors, from the lowest byte.
+/// The length of the disc, in sectors.
+fn whole_length() -> Result<u64, u32> {
+    match state::get().folder.disc().as_deref() {
+        Some(Disc::Image(image)) => {
+            let music = image.music.iter().map(|track| track.end.saturating_sub(track.start) / u64::from(WHOLE));
+            let has_data = image.music.iter().all(|track| track.number != 1);
+            Ok(music.sum::<u64>() + if has_data { image.sectors } else { 0 })
+        }
+        _ => Err(OUT_OF_RANGE),
+    }
+}
+
+/// The length of a track, in sectors.
 /// The one of the data, the first, has a length too: Icarus asks for all of them, and stops at an error.
-fn length(number: u32) -> Result<u32, u32> {
-    let sectors = match state::get().folder.disc().as_deref() {
+fn length(number: u32) -> Result<u64, u32> {
+    match state::get().folder.disc().as_deref() {
         Some(Disc::Image(image)) if number == 1 && image.music.iter().all(|track| track.number != 1) => {
             Some(image.sectors)
         }
@@ -220,11 +254,19 @@ fn length(number: u32) -> Result<u32, u32> {
             .map(|track| track.end.saturating_sub(track.start) / u64::from(WHOLE)),
         _ => None,
     }
-    .ok_or(OUT_OF_RANGE)?;
+    .ok_or(OUT_OF_RANGE)
+}
+
+fn in_milliseconds(sectors: u64) -> u32 {
+    u32::try_from(sectors * 1000 / SECTORS_IN_A_SECOND).unwrap_or(u32::MAX)
+}
+
+/// Minutes, seconds and sectors, from the lowest byte.
+fn in_minutes(sectors: u64) -> u32 {
     let seconds = sectors / SECTORS_IN_A_SECOND;
     let [minutes, seconds, sectors] = [seconds / 60, seconds % 60, sectors % SECTORS_IN_A_SECOND]
         .map(|part| u32::try_from(part).unwrap_or(0xFF).min(0xFF));
-    Ok(minutes | seconds << 8 | sectors << 16)
+    minutes | seconds << 8 | sectors << 16
 }
 
 /// The end of the last track.
@@ -249,4 +291,17 @@ pub extern "stdcall" fn mci_get_error_string(error: u32, to: Address, size: u32)
     let mut text = text[..text.len().min(room)].to_vec();
     text.push(0);
     if to.write(&text).is_ok() { TRUE } else { FALSE }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_are_given_in_both_formats() {
+        // Two minutes, three seconds and 15 sectors.
+        let sectors = (2 * 60 + 3) * SECTORS_IN_A_SECOND + 15;
+        assert_eq!(in_milliseconds(sectors), 123_200);
+        assert_eq!(in_minutes(sectors), 0x000F_0302);
+    }
 }

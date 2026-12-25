@@ -157,6 +157,24 @@ impl Voice {
         if !self.is_playing || step == 0 { 0 } else { usize::try_from(left.div_ceil(step)).unwrap_or(usize::MAX) }
     }
 
+    /// If the next `count` frames of ours reach a place, in bytes. The one where it already is counts only when the
+    /// sound comes back to it.
+    #[must_use]
+    pub fn will_reach(&self, bytes: u32, count: usize) -> bool {
+        let place = u64::from(bytes / self.format.frame_size()) << 32;
+        let end = u64::from(self.frames) << 32;
+        if !self.is_playing || place >= end {
+            return false;
+        }
+        let step = (u64::from(self.frequency) << 32) / u64::from(RATE);
+        let distance = match place.checked_sub(self.position) {
+            Some(ahead) if ahead > 0 => ahead,
+            _ if self.is_looping => place + end - self.position,
+            _ => return false,
+        };
+        distance <= step * count as u64
+    }
+
     /// Past the end is the start.
     pub fn go_to(&mut self, bytes: u32) {
         self.position = u64::from(bytes / self.format.frame_size() % self.frames.max(1)) << 32;
@@ -369,6 +387,27 @@ mod tests {
 
     fn playing(format: WaveFormat, size: usize, is_looping: bool) -> Voice {
         Voice { is_playing: true, is_looping, ..Voice::new(format, u32::try_from(size).unwrap()) }
+    }
+
+    #[test]
+    fn places_are_reached_once_in_each_turn() {
+        for (is_looping, start, place, count, is_reached) in [
+            (false, 0, 4, 3, false),
+            (false, 0, 4, 4, true),
+            (false, 4, 4, 9, false),
+            (false, 6, 4, 9, false),
+            (true, 4, 4, 9, false),
+            (true, 4, 4, 10, true),
+            (true, 6, 0, 4, true),
+            (true, 6, 0, 3, false),
+            (true, 0, 10, 99, false),
+        ] {
+            let mut voice = playing(format(1, 8, RATE), 10, is_looping);
+            voice.go_to(start);
+            assert_eq!(voice.will_reach(place, count), is_reached, "{is_looping} {start} {place} {count}");
+            voice.is_playing = false;
+            assert!(!voice.will_reach(place, count));
+        }
     }
 
     #[test]

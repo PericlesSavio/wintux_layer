@@ -11,10 +11,14 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("getpeername", 12, fail_with_3 as extern "stdcall" fn(_, _, _) -> _),
+        export("WSACancelBlockingCall", 0, cancel_call as extern "stdcall" fn() -> _),
+        export("WSAAsyncSelect", 16, fail_with_4 as extern "stdcall" fn(_, _, _, _) -> _),
         export("WSACleanup", 0, clean_up as extern "stdcall" fn() -> _),
         export("WSAGetLastError", 0, get_last_error as extern "stdcall" fn() -> _),
         export("WSASetLastError", 4, set_last_error as extern "stdcall" fn(_)),
         export("WSAStartup", 8, start_up as extern "stdcall" fn(_, _) -> _),
+        export("__WSAFDIsSet", 8, is_in_set as extern "stdcall" fn(_, _) -> _),
         export("accept", 12, fail_with_3 as extern "stdcall" fn(_, _, _) -> _),
         export("bind", 12, fail_with_3 as extern "stdcall" fn(_, _, _) -> _),
         export("closesocket", 4, fail_with_1 as extern "stdcall" fn(_) -> _),
@@ -49,6 +53,7 @@ pub const fn name_of_ordinal(number: u16) -> Option<&'static str> {
         2 => "bind",
         3 => "closesocket",
         4 => "connect",
+        5 => "getpeername",
         6 => "getsockname",
         7 => "getsockopt",
         8 => "htonl",
@@ -69,12 +74,23 @@ pub const fn name_of_ordinal(number: u16) -> Option<&'static str> {
         23 => "socket",
         52 => "gethostbyname",
         57 => "gethostname",
+        101 => "WSAAsyncSelect",
         111 => "WSAGetLastError",
         112 => "WSASetLastError",
+        113 => "WSACancelBlockingCall",
         115 => "WSAStartup",
         116 => "WSACleanup",
+        151 => "__WSAFDIsSet",
         _ => return None,
     })
+}
+
+/// Whether a socket is in a `fd_set`, which has how many there are and then each one.
+extern "stdcall" fn is_in_set(socket: u32, set: Address) -> i32 {
+    const MOST: u32 = 64;
+    let read = |index: u32| set.after(4 + index * 4).and_then(Address::read_u32);
+    let count = set.read_u32().unwrap_or(0).min(MOST);
+    (0..count).any(|index| read(index) == Ok(socket)).into()
 }
 
 const WSAEFAULT: u32 = 10014;
@@ -188,4 +204,9 @@ extern "stdcall" fn get_host_name(to: Address, size: u32) -> u32 {
     } else {
         fail(WSAEFAULT)
     }
+}
+
+/// `WSAEINVAL`: no call is waiting.
+extern "stdcall" fn cancel_call() -> u32 {
+    fail(10022)
 }

@@ -194,17 +194,26 @@ pub fn run_first(start: Start) -> Result<std::convert::Infallible, String> {
     }
 }
 
+/// What it takes is given back only when the program ends.
+fn set_thread_data() {
+    if let Some(list) = modules::give_thread_data() {
+        teb::set(teb::THREAD_DATA, list);
+    }
+}
+
 /// The first function in the stack of a new thread. Libraries learn of it once it runs, as in Windows.
 extern "stdcall" fn begin(start: &Start) {
     if let Some(thread) = current() {
         stop_while_suspended(&thread);
     }
+    set_thread_data();
     modules::notify(Reason::ThreadStarts);
     exit(call_game(start.function, [start.argument]))
 }
 
 /// The same for the first thread of the program.
 extern "stdcall" fn begin_first(start: &Start) {
+    set_thread_data();
     modules::start_all();
     exit(call_game(start.function, [start.argument]))
 }

@@ -13,6 +13,8 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("VirtualLock", 8, virtual_lock as extern "stdcall" fn(_, _) -> _),
+        export("VirtualUnlock", 8, virtual_lock as extern "stdcall" fn(_, _) -> _),
         export("IsBadCodePtr", 4, is_bad_code_ptr as extern "stdcall" fn(_) -> _),
         export("IsBadReadPtr", 8, is_bad_read_ptr as extern "stdcall" fn(_, _) -> _),
         export("IsBadWritePtr", 8, is_bad_write_ptr as extern "stdcall" fn(_, _) -> _),
@@ -161,4 +163,9 @@ fn protection(access: [bool; 3]) -> u32 {
         [true, false, true] => 0x20,
         [false, ..] => 0x10,
     }
+}
+
+/// The memory of the game is not taken to the disk in a way that it could notice.
+extern "stdcall" fn virtual_lock(_place: u32, _size: u32) -> i32 {
+    1
 }

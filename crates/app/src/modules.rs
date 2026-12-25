@@ -52,6 +52,8 @@ struct Module {
     built_for: u32,
     /// Where its resources are, relative to the base. Zero when there are none.
     resources: u32,
+    /// Where the variables of each thread are described, relative to the base. Zero when there are none.
+    thread_data: u32,
 }
 
 enum Contents {
@@ -121,10 +123,46 @@ fn start(base: u32, came_with_program: bool) -> bool {
     let entry = {
         let mut modules = state::get().modules();
         let Some(module) = modules.find_mut(base) else { return false };
+        // A DLL that asks for another one while it starts makes the ones that wait start before their turn.
+        if module.is_started {
+            return true;
+        }
         module.is_started = true;
         module.entry
     };
     entry == 0 || call_game(entry, [base, Reason::ProcessStarts as u32, came_with_program.into()]) != 0
+}
+
+/// Gives the thread that starts its own copy of the variables that the program and its DLLs have for each one. The list
+/// of the copies, by the number that each file was given, goes in the structure of the thread. A DLL that is loaded
+/// later does not have them, as in the Windows of the time.
+pub fn give_thread_data() -> Option<u32> {
+    let descriptions: Vec<Address> = {
+        let modules = state::get().modules();
+        let with_data = modules.list.iter().filter(|module| module.thread_data != 0);
+        with_data.map(|module| Address(module.base.wrapping_add(module.thread_data))).collect()
+    };
+    if descriptions.is_empty() {
+        return None;
+    }
+    let mut copies = Vec::new();
+    for (number, description) in (0..).zip(descriptions) {
+        // Where the first values are, where their number goes, functions to call, and how many zeros come after.
+        let [start, end, number_at, functions, zeros, _] = description.read_numbers().ok()?;
+        let mut data = vec![0; end.saturating_sub(start) as usize];
+        Address(start).read(&mut data).ok()?;
+        data.resize(data.len() + zeros as usize, 0);
+        let copy = state::get().heaps().take(u32::try_from(data.len()).ok()?.max(4)).ok()?;
+        Address(copy).write(&data).ok()?;
+        Address(number_at).write_u32(number).ok()?;
+        if Address(functions).read_u32().is_ok_and(|first| first != 0) {
+            state::get().report.add_not_found("the functions that start the variables of a thread".to_owned());
+        }
+        copies.push(copy);
+    }
+    let list = state::get().heaps().take(u32::try_from(copies.len() * 4).ok()?).ok()?;
+    Address(list).write_numbers(&copies).ok()?;
+    Some(list)
 }
 
 /// Tells every DLL that a thread starts or ends, or that the process ends.
@@ -342,6 +380,7 @@ impl Modules {
             is_started: true,
             built_for: base,
             resources: 0,
+            thread_data: 0,
         });
         Ok(base)
     }
@@ -363,6 +402,7 @@ impl Modules {
             is_started: false,
             built_for: program.base,
             resources: program.resources,
+            thread_data: program.thread_data,
         });
         let result = self.fill(program, base);
         if result.is_err() {

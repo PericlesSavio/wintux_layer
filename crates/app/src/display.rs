@@ -19,6 +19,8 @@ pub struct Display {
     /// The window that covers the screen.
     pub window: u32,
     /// How many times each `IDirectDraw` is in use.
+    /// Every object of DirectDraw was released, but not the screen: another one can be made.
+    pub is_screen_left: bool,
     pub draws: BTreeMap<u32, u32>,
     pub surfaces: BTreeMap<u32, Surface>,
     pub palettes: BTreeMap<u32, GamePalette>,
@@ -79,6 +81,8 @@ pub struct Surface {
     pub is_primary: bool,
     /// A new number each time that the picture may have changed.
     pub version: u64,
+    /// What the game keeps with the surface, by a number that it chose. Only it knows what it means.
+    pub notes: BTreeMap<[u8; 16], Vec<u8>>,
 }
 
 /// A number that no surface had before.
@@ -218,6 +222,7 @@ mod tests {
             depth: None,
             is_primary: false,
             version: 0,
+            notes: BTreeMap::new(),
         }
     }
 

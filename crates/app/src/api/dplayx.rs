@@ -11,6 +11,7 @@ use crate::guest::Address;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("DirectPlayCreate", 12, create as extern "stdcall" fn(_, _, _) -> _),
         export("DirectPlayEnumerateA", 8, enumerate as extern "stdcall" fn(_, _) -> _),
         export("DirectPlayLobbyCreateA", 20, lobby_create as extern "stdcall" fn(_, _, _, _, _) -> _),
     ]
@@ -173,6 +174,16 @@ const PLAY: Interface = Interface {
             export("EnumConnections", 20, enumerate_connections as extern "stdcall" fn(_, _, _, _, _) -> _),
             export("Close", 4, close as extern "stdcall" fn(_) -> _),
             export("GetPlayerAddress", 16, get_player_address as extern "stdcall" fn(_, _, _, _) -> _),
+            export("CreatePlayer", 28, without_session_7 as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
+            export("DestroyPlayer", 8, without_session_2 as extern "stdcall" fn(_, _) -> _),
+            export("EnumPlayers", 20, without_session_5 as extern "stdcall" fn(_, _, _, _, _) -> _),
+            export("EnumSessions", 24, without_session_6 as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+            export("GetSessionDesc", 12, without_session_3 as extern "stdcall" fn(_, _, _) -> _),
+            export("Open", 12, without_session_3 as extern "stdcall" fn(_, _, _) -> _),
+            export("Receive", 24, without_session_6 as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+            export("Send", 24, without_session_6 as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+            export("SetSessionDesc", 12, without_session_3 as extern "stdcall" fn(_, _, _) -> _),
+            export("SendEx", 40, without_session_10 as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _) -> _),
         ]
     },
 };
@@ -182,7 +193,47 @@ const UNINITIALIZED: u32 = 0x8877_0140;
 
 /// There are no players. BHunter asks for the address of one before it shows its menu, and goes on without it.
 extern "stdcall" fn get_player_address(play: u32, _player: u32, _to: Address, _size: Address) -> u32 {
+    without_session(play)
+}
+
+fn without_session(play: u32) -> u32 {
     if objects().contains_key(&play) { UNINITIALIZED } else { Failure::INVALID_PARAMETERS.0 }
+}
+
+/// Outlive sends its orders by DirectPlay even when one plays alone, and goes on when they are not sent.
+extern "stdcall" fn without_session_2(play: u32, _: u32) -> u32 {
+    without_session(play)
+}
+
+extern "stdcall" fn without_session_3(play: u32, _: u32, _: u32) -> u32 {
+    without_session(play)
+}
+
+extern "stdcall" fn without_session_5(play: u32, _: u32, _: u32, _: u32, _: u32) -> u32 {
+    without_session(play)
+}
+
+extern "stdcall" fn without_session_6(play: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> u32 {
+    without_session(play)
+}
+
+extern "stdcall" fn without_session_7(play: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> u32 {
+    without_session(play)
+}
+
+extern "stdcall" fn without_session_10(
+    play: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+) -> u32 {
+    without_session(play)
 }
 
 /// No session was opened, so there is none to leave.
@@ -238,4 +289,9 @@ extern "stdcall" fn release(lobby: u32) -> u32 {
 /// How the game was started by a lobby: it was not.
 extern "stdcall" fn not_lobbied(_lobby: u32, _application: u32, _to: Address, _size: Address) -> u32 {
     NOT_LOBBIED
+}
+
+/// No way to play over a network: the same answer as for the lobby.
+extern "stdcall" fn create(_provider: u32, to: Address, outer: u32) -> u32 {
+    lobby_create(0, to, outer, 0, 0)
 }

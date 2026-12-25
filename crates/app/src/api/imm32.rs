@@ -7,6 +7,7 @@ use crate::api::{Export, export};
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("ImmSetConversionStatus", 12, with_3 as extern "stdcall" fn(_, _, _) -> _),
         export("ImmAssociateContext", 8, associate_context as extern "stdcall" fn(_, _) -> _),
         export("ImmCreateContext", 0, create_context as extern "stdcall" fn() -> _),
         export("ImmDestroyContext", 4, with_1 as extern "stdcall" fn(_) -> _),

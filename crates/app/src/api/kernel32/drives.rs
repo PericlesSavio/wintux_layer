@@ -12,6 +12,7 @@ use crate::state;
 pub fn exports() -> Vec<Export> {
     vec![
         export("GetDiskFreeSpaceA", 20, get_disk_free_space as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("DeviceIoControl", 32, device_io_control as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
         export("GetDriveTypeA", 4, get_drive_type as extern "stdcall" fn(_) -> _),
         export("GetLogicalDriveStringsA", 8, get_logical_drive_strings as extern "stdcall" fn(_, _) -> _),
         export("GetLogicalDrives", 0, get_logical_drives as extern "stdcall" fn() -> _),
@@ -144,4 +145,19 @@ extern "stdcall" fn get_volume_information(
         }
         Ok(())
     }))
+}
+
+/// The language of each device, which is not spoken: programs ask the drive of discs by other ways too.
+extern "stdcall" fn device_io_control(
+    _device: u32,
+    code: u32,
+    _from: Address,
+    _from_size: u32,
+    _to: Address,
+    _to_size: u32,
+    _count: Address,
+    _overlapped: u32,
+) -> i32 {
+    state::get().report.add_not_found(format!("kernel32.dll: DeviceIoControl {code:#x}"));
+    success(Err(Error::NOT_SUPPORTED))
 }

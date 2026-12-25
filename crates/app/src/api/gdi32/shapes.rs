@@ -12,10 +12,12 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("CreateHatchBrush", 8, create_hatch_brush as extern "stdcall" fn(_, _) -> _),
         export("CreatePatternBrush", 4, create_pattern_brush as extern "stdcall" fn(_) -> _),
+        export("CreateBrushIndirect", 4, create_brush_indirect as extern "stdcall" fn(_) -> _),
         export("CreateSolidBrush", 4, create_solid_brush as extern "stdcall" fn(_) -> _),
         export("GetClipBox", 8, get_clip_box as extern "stdcall" fn(_, _) -> _),
         export("GetPixel", 12, get_pixel as extern "stdcall" fn(_, _, _) -> _),
         export("IntersectClipRect", 20, intersect_clip_rect as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("SetPixelV", 16, set_pixel_only as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetPixel", 16, set_pixel as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetWindowOrgEx", 16, set_window_org as extern "stdcall" fn(_, _, _, _) -> _),
     ]
@@ -23,6 +25,20 @@ pub fn exports() -> Vec<Export> {
 
 extern "stdcall" fn create_solid_brush(color: ColorRef) -> u32 {
     state::get().gdi().add(Object::Brush(Some(color)))
+}
+
+/// `LOGBRUSH`: its style, its color and its lines or picture.
+extern "stdcall" fn create_brush_indirect(from: Address) -> u32 {
+    const SOLID: u32 = 0;
+    const NULL: u32 = 1;
+    const HATCHED: u32 = 2;
+    match from.read_numbers() {
+        Ok([SOLID, color, _]) => create_solid_brush(color),
+        Ok([NULL, ..]) => state::get().gdi().add(Object::Brush(None)),
+        Ok([HATCHED, color, lines]) => create_hatch_brush(lines, color),
+        Ok([_, _, picture]) => create_pattern_brush(picture),
+        Err(_) => value_or(0, Err(Error::NOACCESS)),
+    }
 }
 
 /// Its lines are not drawn: it paints all with their color.
@@ -70,6 +86,12 @@ extern "stdcall" fn get_pixel(context: u32, x: i32, y: i32) -> ColorRef {
 
 extern "stdcall" fn set_pixel(context: u32, x: i32, y: i32, color: ColorRef) -> ColorRef {
     at_point(context, (x, y), Some(color))
+}
+
+/// The same, telling only whether it was done.
+extern "stdcall" fn set_pixel_only(context: u32, x: i32, y: i32, color: ColorRef) -> i32 {
+    const OUTSIDE: ColorRef = u32::MAX;
+    (set_pixel(context, x, y, color) != OUTSIDE).into()
 }
 
 /// Chooses which point of the drawings goes to the corner. The old one is written in `old`, when it is given.

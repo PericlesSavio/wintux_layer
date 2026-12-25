@@ -8,6 +8,7 @@ use wintux_core::{resources, text};
 use super::resources::find_named;
 use super::{edit, exists};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
+use crate::api::kernel32::files;
 use crate::api::{Export, export, gdi32};
 use crate::guest::Address;
 use crate::state;
@@ -91,11 +92,26 @@ extern "stdcall" fn show_caret(window: u32) -> i32 {
 }
 
 extern "stdcall" fn load_bitmap(module: u32, name: Address) -> u32 {
+    load_bitmap_image(module, name, 0)
+}
+
+/// The same, or from a file `.bmp`, with the flags of `LoadImageA`. Its size is always the one of the picture.
+pub fn load_bitmap_image(module: u32, name: Address, flags: u32) -> u32 {
+    const FROM_FILE: u32 = 0x10;
+    const KEEPS_FORMAT: u32 = 0x2000;
+    /// Before the picture, a file has 14 bytes about itself.
+    const FILE_HEADER: usize = 14;
     let load = || {
+        let keeps_format = flags & KEEPS_FORMAT != 0;
+        if flags & FROM_FILE != 0 {
+            let data = files::locate_existing(&files::read_path(name)?)?.read()?;
+            let picture = data.strip_prefix(b"BM").and_then(|data| data.get(FILE_HEADER - 2..));
+            return gdi32::bitmap_from_picture(picture.ok_or(Error::INVALID_PARAMETER)?, keeps_format);
+        }
         let (place, size) = find_named(module, resources::BITMAP, name)?;
         let mut data = vec![0; size as usize];
         place.read(&mut data)?;
-        gdi32::bitmap_from_resource(&data)
+        gdi32::bitmap_from_picture(&data, keeps_format)
     };
     value_or(0, load())
 }

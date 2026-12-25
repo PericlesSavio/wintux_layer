@@ -185,6 +185,10 @@ impl State {
         lock(&self.graphs)
     }
 
+    pub fn try_graphs(&self) -> Option<MutexGuard<'_, Graphs>> {
+        report::attempt(|| self.graphs.try_lock().ok())
+    }
+
     pub fn music(&self) -> MutexGuard<'_, Player> {
         lock(&self.music)
     }
@@ -243,6 +247,7 @@ pub enum Object {
     Key(Arc<str>),
     Thread(Arc<Thread>),
     Mapping(Arc<crate::file::Mapping>),
+    SharedMemory(Arc<crate::api::kernel32::mapping::SharedMemory>),
 }
 
 /// The files that a search found and the game has not received yet.

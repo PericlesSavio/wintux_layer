@@ -17,6 +17,7 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("GetPrivateProfileSectionA", 16, get_private_profile_section as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetPrivateProfileIntA", 16, get_private_profile_int as extern "stdcall" fn(_, _, _, _) -> _),
         export(
             "GetPrivateProfileStringA",
@@ -161,4 +162,13 @@ extern "stdcall" fn write_private_profile_string(
         Ok(())
     };
     success(write())
+}
+
+/// The lines of a section, `name=value`, each with its end.
+extern "stdcall" fn get_private_profile_section(section: Address, to: Address, size: u32, file: Address) -> u32 {
+    let text = path_of(file).map(|path| text_of(&path)).unwrap_or_default();
+    let Some(section) = read(section) else { return 0 };
+    let line = |name: &&[u8]| [name, &b"="[..], ini::value(&text, &section, name).unwrap_or_default()].concat();
+    let lines: Vec<Vec<u8>> = ini::names(&text, &section).iter().map(line).collect();
+    give_list(to, size, &lines.iter().map(Vec::as_slice).collect::<Vec<_>>())
 }

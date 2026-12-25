@@ -9,6 +9,7 @@ use wintux_core::input::Input;
 use wintux_core::png;
 
 use crate::clock;
+use crate::graph;
 use crate::report;
 use crate::state;
 
@@ -45,6 +46,13 @@ pub fn save(capture: &Capture) -> Result<(), String> {
         report::attempt(|| state::get().try_sound()).and_then(|sound| sound.file()).ok_or("the game played no sound")?
     } else {
         let mut picture = state::get().try_display().and_then(|display| display.picture());
+        if let Some(picture) = picture.as_mut()
+            && let Some(mut graphs) = state::get().try_graphs()
+            && let Some(windows) = state::get().try_windows()
+            && let Some(mode) = state::get().try_display().map(|display| display.mode)
+        {
+            graph::show_film(picture, mode, &mut graphs, &windows);
+        }
         // With the cursor of the game, as the window shows it.
         let drawn = state::get().try_windows().and_then(|windows| windows.drawn_cursor());
         if let (Some(picture), Some((cursor, position))) = (picture.as_mut(), drawn) {

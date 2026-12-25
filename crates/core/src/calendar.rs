@@ -1,14 +1,19 @@
 //! Dates of the clock of Unix, for the C library, and dates as text.
 
 /// The fields of `struct tm` for seconds since 1970: seconds, minutes, hours, day from 1, month from zero, years since
-/// 1900, day of the week from Sunday, day of the year from zero, and no summer time.
+/// 1900, day of the week from Sunday, day of the year from zero, and no summer time. The start may be some hours before
+/// 1970, as it is to the west of Greenwich.
 #[must_use]
-pub fn parts(seconds: u32) -> [u32; 9] {
+pub fn parts(seconds: i64) -> [u32; 9] {
     const DAY: u32 = 86400;
-    const THURSDAY: u32 = 4;
+    /// The first day of 1969.
+    const WEDNESDAY: u32 = 3;
     let is_leap = |year: u32| year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let (days, time) = (seconds / DAY, seconds % DAY);
-    let (mut year, mut day) = (1970, days);
+    let since_1969 = u64::try_from(seconds + 365 * i64::from(DAY)).unwrap_or(0);
+    let days = u32::try_from(since_1969 / u64::from(DAY)).unwrap_or(0);
+    // It is less than a day.
+    let time = u32::try_from(since_1969 % u64::from(DAY)).unwrap_or(0);
+    let (mut year, mut day) = (1969, days);
     while day >= 365 + u32::from(is_leap(year)) {
         day -= 365 + u32::from(is_leap(year));
         year += 1;
@@ -22,7 +27,7 @@ pub fn parts(seconds: u32) -> [u32; 9] {
         day -= size;
         month += 1;
     }
-    [time % 60, time / 60 % 60, time / 3600, day + 1, month, year - 1900, (days + THURSDAY) % 7, of_year, 0]
+    [time % 60, time / 60 % 60, time / 3600, day + 1, month, year - 1900, (days + WEDNESDAY) % 7, of_year, 0]
 }
 
 /// The seconds from 1601 to a date, or nothing when there is no such date. The day of the week is not looked at.
@@ -128,9 +133,10 @@ mod tests {
     #[test]
     fn dates_are_the_ones_of_the_calendar() {
         assert_eq!(parts(0), [0, 0, 0, 1, 0, 70, 4, 0, 0]);
+        assert_eq!(parts(-3 * 3600), [0, 0, 21, 31, 11, 69, 3, 364, 0]);
         // The leap day of 2000 and the last second of that year; then the largest value.
         assert_eq!(parts(951_782_400), [0, 0, 0, 29, 1, 100, 2, 59, 0]);
         assert_eq!(parts(978_307_199), [59, 59, 23, 31, 11, 100, 0, 365, 0]);
-        assert_eq!(parts(u32::MAX), [15, 28, 6, 7, 1, 206, 0, 37, 0]);
+        assert_eq!(parts(u32::MAX.into()), [15, 28, 6, 7, 1, 206, 0, 37, 0]);
     }
 }

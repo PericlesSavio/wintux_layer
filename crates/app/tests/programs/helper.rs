@@ -4,7 +4,7 @@
 
 #[link(name = "winmm", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
-    fn midiOutGetNumDevs() -> u32;
+    fn midiInGetNumDevs() -> u32;
 }
 
 #[panic_handler]
@@ -20,5 +20,5 @@ extern "stdcall" fn start(_module: u32, _reason: u32, _reserved: u32) -> i32 {
 #[unsafe(no_mangle)]
 extern "C" fn helper_time() -> u32 {
     // SAFETY: takes no arguments and touches no memory of ours.
-    unsafe { midiOutGetNumDevs() }
+    unsafe { midiInGetNumDevs() }
 }

@@ -69,6 +69,21 @@ impl Codes {
             .map(|(symbol, (&code, &length))| (code << (32 - u32::from(length)), length, symbol))
             .collect();
         all.sort_unstable();
+        Self::prepare(all)
+    }
+
+    /// From each symbol and its length, in the order of the codes, which are all used.
+    pub fn in_order(symbols: impl Iterator<Item = (u8, u8)>) -> Self {
+        let mut next = 0u32;
+        let codes = symbols.map(|(symbol, length)| {
+            let code = next;
+            next = next.wrapping_add(1 << (32 - u32::from(length)));
+            (code, length, symbol)
+        });
+        Self::prepare(codes.collect())
+    }
+
+    fn prepare(all: Vec<(u32, u8, u8)>) -> Self {
         let mut codes = Self { short: Vec::new(), all };
         codes.short = (0..1 << SHORT)
             .map(|start: u32| {

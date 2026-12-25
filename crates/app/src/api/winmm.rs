@@ -1,10 +1,13 @@
 //! The precise clock and its timers, the music of the disc, and the joysticks, of which there is none.
 
 mod cd_audio;
+mod film;
 mod mci_string;
 mod midi;
 mod midi_stream;
+mod mixer;
 mod mmio;
+mod play_sound;
 mod wave_out;
 
 use std::time::Duration;
@@ -17,6 +20,10 @@ use crate::timers::{self, Timer};
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("midiOutGetNumDevs", 0, midi_stream::midi_out_count as extern "stdcall" fn() -> _),
+        export("midiOutGetDevCapsA", 12, midi_stream::midi_out_details as extern "stdcall" fn(_, _, _) -> _),
+        export("mciGetDeviceIDA", 4, mci_string::mci_get_device_id as extern "stdcall" fn(_) -> _),
+        export("sndPlaySoundA", 8, play_sound::snd_play_sound as extern "stdcall" fn(_, _) -> _),
         export("auxGetDevCapsA", 12, no_device_details as extern "stdcall" fn(_, _, _) -> _),
         export("auxGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
         export("auxGetVolume", 8, no_device_volume as extern "stdcall" fn(_, _) -> _),
@@ -47,12 +54,12 @@ pub fn exports() -> Vec<Export> {
         export("midiStreamRestart", 4, midi_stream::midi_stream_restart as extern "stdcall" fn(_) -> _),
         export("midiStreamStop", 4, midi_stream::midi_stream_stop as extern "stdcall" fn(_) -> _),
         export("mixerGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
-        export("mixerOpen", 20, no_mixer as extern "stdcall" fn(_, _, _, _, _) -> _),
-        export("mixerClose", 4, no_mixer_to_close as extern "stdcall" fn(_) -> _),
-        export("mixerGetLineInfoA", 12, no_mixer_details as extern "stdcall" fn(_, _, _) -> _),
-        export("mixerGetLineControlsA", 12, no_mixer_details as extern "stdcall" fn(_, _, _) -> _),
-        export("mixerGetControlDetailsA", 12, no_mixer_details as extern "stdcall" fn(_, _, _) -> _),
-        export("mixerSetControlDetails", 12, no_mixer_details as extern "stdcall" fn(_, _, _) -> _),
+        export("mixerOpen", 20, mixer::mixer_open as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("mixerClose", 4, mixer::mixer_close as extern "stdcall" fn(_) -> _),
+        export("mixerGetLineInfoA", 12, mixer::mixer_get_line_info as extern "stdcall" fn(_, _, _) -> _),
+        export("mixerGetLineControlsA", 12, mixer::no_control as extern "stdcall" fn(_, _, _) -> _),
+        export("mixerGetControlDetailsA", 12, mixer::no_control as extern "stdcall" fn(_, _, _) -> _),
+        export("mixerSetControlDetails", 12, mixer::no_control as extern "stdcall" fn(_, _, _) -> _),
         export("mciGetErrorStringA", 12, cd_audio::mci_get_error_string as extern "stdcall" fn(_, _, _) -> _),
         export("mciSendCommandA", 16, cd_audio::mci_send_command as extern "stdcall" fn(_, _, _, _) -> _),
         export("mciSendStringA", 16, mci_string::mci_send_string as extern "stdcall" fn(_, _, _, _) -> _),
@@ -80,6 +87,9 @@ pub fn exports() -> Vec<Export> {
         export("waveInStart", 4, no_input as extern "stdcall" fn(_) -> _),
         export("waveInUnprepareHeader", 12, no_input_block as extern "stdcall" fn(_, _, _) -> _),
         export("waveOutGetDevCapsA", 12, wave_out::wave_out_get_dev_caps as extern "stdcall" fn(_, _, _) -> _),
+        export("waveInGetDevCapsA", 12, no_input_to_describe as extern "stdcall" fn(_, _, _) -> _),
+        export("waveInGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
+        export("waveOutGetPosition", 12, wave_out::wave_out_get_position as extern "stdcall" fn(_, _, _) -> _),
         export("waveOutGetID", 8, wave_out::wave_out_get_id as extern "stdcall" fn(_, _) -> _),
         export("waveOutGetVolume", 8, wave_out::wave_out_get_volume as extern "stdcall" fn(_, _) -> _),
         export("waveOutSetVolume", 8, wave_out::wave_out_set_volume as extern "stdcall" fn(_, _) -> _),
@@ -104,6 +114,11 @@ extern "stdcall" fn no_device_volume(_device: u32, _volume: u32) -> u32 {
 }
 
 /// `MMSYSERR_BADDEVICEID`: there is no microphone.
+extern "stdcall" fn no_input_to_describe(_device: u32, _to: u32, _size: u32) -> u32 {
+    2
+}
+
+/// The same, to open it.
 extern "stdcall" fn no_input_to_open(_: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> u32 {
     2
 }
@@ -119,21 +134,6 @@ extern "stdcall" fn no_input_block(_device: u32, _header: u32, _size: u32) -> u3
 
 extern "stdcall" fn no_device_details(_device: u32, _to: u32, _size: u32) -> u32 {
     2
-}
-
-/// `MMSYSERR_BADDEVICEID`: there is no mixer, as `mixerGetNumDevs` says.
-extern "stdcall" fn no_mixer(_to: u32, _device: u32, _callback: u32, _user: u32, _flags: u32) -> u32 {
-    2
-}
-
-/// The functions of a mixer, which take its handle or its number: neither exists.
-extern "stdcall" fn no_mixer_details(_mixer: u32, _details: u32, _flags: u32) -> u32 {
-    2
-}
-
-/// `MMSYSERR_INVALHANDLE`: no mixer was opened.
-extern "stdcall" fn no_mixer_to_close(_mixer: u32) -> u32 {
-    5
 }
 
 /// The clock is always precise to the millisecond, so asking for it changes nothing.
@@ -202,5 +202,5 @@ extern "stdcall" fn time_set_event(delay: u32, _precision: u32, function: u32, u
 extern "stdcall" fn time_kill_event(number: u32) -> u32 {
     const DONE: u32 = 0;
     const INVALID: u32 = 11;
-    if state::get().timers().remove(number) { DONE } else { INVALID }
+    if timers::end(number) { DONE } else { INVALID }
 }

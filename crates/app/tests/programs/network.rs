@@ -27,6 +27,8 @@ unsafe extern "stdcall" {
     fn gethostbyname(name: *const i8) -> u32;
     #[link_ordinal(57)]
     fn gethostname(to: *mut u8, size: u32) -> u32;
+    #[link_ordinal(101)]
+    fn WSAAsyncSelect(socket: u32, window: u32, message: u32, events: i32) -> u32;
     #[link_ordinal(111)]
     fn WSAGetLastError() -> u32;
     #[link_ordinal(115)]
@@ -38,6 +40,7 @@ unsafe extern "stdcall" {
     fn CompareFileTime(first: *const [u32; 2], second: *const [u32; 2]) -> i32;
     fn IsDBCSLeadByte(byte: u32) -> i32;
     fn OpenMutexA(access: u32, is_inherited: i32, name: *const i8) -> u32;
+    fn SetProcessWorkingSetSize(process: u32, least: u32, most: u32) -> i32;
     fn SetVolumeLabelA(root: *const i8, label: *const i8) -> i32;
     fn SystemTimeToFileTime(from: *const [u16; 8], to: *mut [u32; 2]) -> i32;
 }
@@ -70,6 +73,8 @@ extern "C" fn start() -> ! {
         check("prepare", WSAStartup(0x101, &mut [0; 400]) == 0);
         check("no socket", socket(2, 2, 17) == FAILED && WSAGetLastError() == 10050);
         check("nothing to bind", bind(FAILED, 0, 0) == FAILED && WSAGetLastError() == 10038);
+        check("nothing to tell", WSAAsyncSelect(FAILED, 0, 1024, 1) == FAILED && WSAGetLastError() == 10038);
+        check("memory in use", SetProcessWorkingSetSize(u32::MAX, u32::MAX, u32::MAX) != 0);
         check("no computer", gethostbyname(c"example.com".as_ptr()) == 0 && WSAGetLastError() == 11001);
         let mut name = [0; 16];
         check("this one", gethostname(name.as_mut_ptr(), 16) == 0 && name[..10] == *b"localhost\0");

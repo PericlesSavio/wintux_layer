@@ -1,11 +1,20 @@
-//! The graphs of DirectShow, each one with the music that it plays.
+//! The graphs of DirectShow, each one with the music or the film that it plays.
 
 #![deny(unsafe_code)]
 
 use std::collections::BTreeMap;
 
+use wintux_core::film::Film;
 use wintux_core::mp3::Decoder;
+use wintux_core::pixels::Picture;
 use wintux_core::sound::{CHANNELS, gain};
+
+use crate::display::Mode;
+use crate::messages::Windows;
+
+/// The number of the device of MCI that plays films, after the ones of the disc and of the sequencer. It is also its object among the graphs of
+/// DirectShow, where the others are places in memory.
+pub const DEVICE: u32 = 3;
 
 #[derive(Default)]
 pub struct Graphs {
@@ -15,13 +24,39 @@ pub struct Graphs {
     last: u32,
 }
 
+pub enum Music {
+    Mp3(Box<Decoder>),
+    Film(Box<Film>),
+}
+
+impl Music {
+    fn next(&mut self, count: usize) -> Vec<[f32; CHANNELS]> {
+        match self {
+            Self::Mp3(music) => music.next(count),
+            Self::Film(film) => film.next(count),
+        }
+    }
+
+    pub fn rewind(&mut self) {
+        match self {
+            Self::Mp3(music) => music.rewind(),
+            Self::Film(film) => film.rewind(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Graph {
     /// What the game chose to play.
-    pub music: Option<Decoder>,
+    pub music: Option<Music>,
+    /// The window of a film: the one that has it, and its corner, width and height.
+    pub owner: u32,
+    pub place: [u32; 4],
     pub is_playing: bool,
     /// The music ended, and the game was not told yet.
     pub has_ended: bool,
+    /// The window that the commands of MCI tell when it ends.
+    pub told: Option<u32>,
     /// In hundredths of decibels, as in DirectSound.
     pub volume: i32,
     /// How much quieter the left side is, or the right one when it is negative.
@@ -48,13 +83,29 @@ impl Graphs {
         self.graphs.retain(|number, _| objects.values().any(|(_, graph)| graph == number));
     }
 
-    /// Adds the next moments of what plays.
-    pub fn mix(&mut self, frames: usize, sums: &mut Vec<[f32; CHANNELS]>) {
+    /// The film that plays, its window and its place in it.
+    fn film(&mut self) -> Option<(&Picture, u32, [u32; 4])> {
+        self.graphs.values_mut().filter(|graph| graph.is_playing).find_map(|graph| match &mut graph.music {
+            Some(Music::Film(film)) => {
+                let [width, height] = film.size;
+                let [left, top, ..] = graph.place;
+                // The window has the size of the film, until the game says another one.
+                let place = if graph.place[2..] == [0, 0] { [left, top, width, height] } else { graph.place };
+                Some((film.picture()?, graph.owner, place))
+            }
+            _ => None,
+        })
+    }
+
+    /// Adds the next moments of what plays. Returns the windows to tell that it ended.
+    pub fn mix(&mut self, frames: usize, sums: &mut Vec<[f32; CHANNELS]>) -> Vec<u32> {
+        let mut told = Vec::new();
         for graph in self.graphs.values_mut().filter(|graph| graph.is_playing) {
             let Some(music) = &mut graph.music else { continue };
             let moments = music.next(frames);
             if moments.len() < frames {
                 (graph.is_playing, graph.has_ended) = (false, true);
+                told.extend(graph.told.take());
             }
             let gains = [gain(graph.volume - graph.balance.max(0)), gain(graph.volume + graph.balance.min(0))];
             sums.resize(frames.max(sums.len()), [0.0; CHANNELS]);
@@ -64,5 +115,18 @@ impl Graphs {
                 }
             }
         }
+        told
     }
+}
+
+/// Shows the film that plays over the picture of the screen, whose size may have changed just for the film.
+pub fn show_film(screen: &mut Picture, mode: Mode, graphs: &mut Graphs, windows: &Windows) {
+    let Some((film, owner, [left, top, width, height])) = graphs.film() else { return };
+    let Mode { width: across, height: down, .. } = mode;
+    if (screen.width, screen.height) != (across, down) {
+        *screen = Picture { width: across, height: down, colors: vec![0; across as usize * down as usize] };
+    }
+    let [x, y, ..] = windows.place(owner).unwrap_or_default();
+    let (left, top) = (left.cast_signed().saturating_add(x), top.cast_signed().saturating_add(y));
+    screen.stretch(film, [left, top, width.cast_signed(), height.cast_signed()]);
 }

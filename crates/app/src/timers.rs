@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +22,8 @@ pub struct Timers {
     has_thread: bool,
     /// Set when there is a new timer.
     changed: Arc<Signal>,
+    /// The timer whose function is being called, and what is set when it returns.
+    running: Option<(u32, Arc<Signal>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -39,13 +42,14 @@ impl Default for Timers {
             calls: VecDeque::new(),
             has_thread: false,
             changed: Arc::new(Signal::new(false, false)),
+            running: None,
         }
     }
 }
 
 impl Timers {
     /// `false` when there is no such timer.
-    pub fn remove(&mut self, number: u32) -> bool {
+    fn remove(&mut self, number: u32) -> bool {
         self.active.remove(&number).is_some()
     }
 
@@ -63,6 +67,30 @@ impl Timers {
         };
         Ok((number, timer))
     }
+}
+
+/// Ends a timer. `false` when there is no such timer.
+///
+/// Its function may be running now. With the one processor of the time, whose timers came before all the rest, it would
+/// have returned already, and games count on it: The Broken Land then frees the sound that the function fills. It is
+/// not waited for longer, because it may be waiting for this same thread.
+pub fn end(number: u32) -> bool {
+    const LONGEST: Duration = Duration::from_millis(100);
+    let mut timers = state::get().timers();
+    let was_there = timers.remove(number);
+    let running = timers.running.clone().filter(|&(running, _)| running == number);
+    drop(timers);
+    if let Some((_, returned)) = running
+        && !IS_OF_TIMERS.get()
+    {
+        thread::waiting(|| returned.wait(Some(LONGEST)));
+    }
+    was_there
+}
+
+thread_local! {
+    /// Whether this is the thread of the timers, which cannot wait for itself.
+    static IS_OF_TIMERS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Starts the thread of the timers, if it is not there yet. `false` when it cannot start.
@@ -97,6 +125,7 @@ pub fn call_soon(function: u32, arguments: [u32; 5]) {
 
 /// The thread of all timers.
 extern "stdcall" fn run(_: &Start) {
+    IS_OF_TIMERS.set(true);
     modules::notify(Reason::ThreadStarts);
     loop {
         let call = state::get().timers().calls.pop_front();
@@ -106,11 +135,19 @@ extern "stdcall" fn run(_: &Start) {
         }
         let (due, changed) = {
             let mut timers = state::get().timers();
-            (timers.due(Instant::now()), Arc::clone(&timers.changed))
+            let due = timers.due(Instant::now());
+            if let Ok((number, _)) = due {
+                timers.running = Some((number, Arc::new(Signal::new(false, true))));
+            }
+            (due, Arc::clone(&timers.changed))
         };
         match due {
             Ok((number, timer)) => {
                 call_game(timer.function, [number, 0, timer.user, 0, 0]);
+                let running = state::get().timers().running.take();
+                if let Some((_, returned)) = running {
+                    returned.set();
+                }
             }
             Err(left) => {
                 changed.wait(left);

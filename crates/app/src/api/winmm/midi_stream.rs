@@ -223,3 +223,27 @@ pub extern "stdcall" fn midi_stream_property(stream: u32, data: Address, flags: 
         result.map_or(INVALID_PARAMETER, |()| 0)
     })
 }
+
+/// The one that `midiOutOpen` opens.
+pub extern "stdcall" fn midi_out_count() -> u32 {
+    1
+}
+
+/// `MIDIOUTCAPSA`: a synthesizer with every channel.
+pub extern "stdcall" fn midi_out_details(device: u32, to: Address, size: u32) -> u32 {
+    const MAPPER: u32 = u32::MAX;
+    const BAD_DEVICE: u32 = 2;
+    const SIZE: usize = 52;
+    const NAME: &[u8] = b"WinTux";
+    if device != 0 && device != MAPPER {
+        return BAD_DEVICE;
+    }
+    let mut details = [0; SIZE];
+    // The maker, the product, and the version 4.0.
+    details[..8].copy_from_slice(&[1, 0, 1, 0, 0, 4, 0, 0]);
+    details[8..8 + NAME.len()].copy_from_slice(NAME);
+    // A synthesizer, its voices, its notes at once and its channels.
+    details[40..48].copy_from_slice(&[2, 0, 32, 0, 32, 0, 0xFF, 0xFF]);
+    let size = usize::try_from(size).unwrap_or(SIZE).min(SIZE);
+    if to.write(&details[..size]).is_ok() { 0 } else { INVALID_PARAMETER }
+}

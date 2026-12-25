@@ -13,6 +13,8 @@ use crate::linux::{self, Date};
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("DosDateTimeToFileTime", 12, dos_to_file_time as extern "stdcall" fn(_, _, _) -> _),
+        export("FileTimeToDosDateTime", 12, file_time_to_dos as extern "stdcall" fn(_, _, _) -> _),
         export("CompareFileTime", 8, compare_file_time as extern "stdcall" fn(_, _) -> _),
         export("SystemTimeToFileTime", 8, system_time_to_file_time as extern "stdcall" fn(_, _) -> _),
         export("FileTimeToLocalFileTime", 8, file_time_to_local as extern "stdcall" fn(_, _) -> _),
@@ -45,7 +47,7 @@ fn write_date(to: Address, date: Option<Date>, milliseconds: u32) -> Result<(), 
 
 /// `FILETIME` counts tenths of microseconds since 1601.
 const TICKS_IN_A_SECOND: u64 = 10_000_000;
-const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
+pub const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
 
 fn read_file_time(from: Address) -> Result<u64, BadAddress> {
     let [low, high] = from.read_numbers()?;
@@ -220,4 +222,38 @@ extern "stdcall" fn get_time_zone_information(to: Address) -> u32 {
     let east = linux::local_date(since_1970().as_secs()).map_or(0, |date| date.seconds_east);
     let written = to.clear(SIZE).and_then(|()| to.write_u32((-east / 60).cast_unsigned()));
     if written.is_ok() { UNKNOWN } else { FAILED }
+}
+
+/// The date and the time of the files of MS-DOS, of 16 bits each: `yyyyyyym mmmddddd` from 1980, and
+/// `hhhhhmmm mmmsssss` with the seconds in pairs.
+extern "stdcall" fn dos_to_file_time(date: u32, time: u32, to: Address) -> i32 {
+    let part = |of: u32, from: u32, bits: u32| u16::try_from(of >> from & ((1 << bits) - 1)).unwrap_or(0);
+    let moment = [
+        1980 + part(date, 9, 7),
+        part(date, 5, 4),
+        0,
+        part(date, 0, 5),
+        part(time, 11, 5),
+        part(time, 5, 6),
+        part(time, 0, 5) * 2,
+    ];
+    let seconds = calendar::seconds_since_1601(moment).ok_or(Error::INVALID_PARAMETER);
+    success(seconds.and_then(|seconds| Ok(write_file_time(to, seconds * TICKS_IN_A_SECOND)?)))
+}
+
+/// The other way. The seconds are rounded up to a pair, as in Windows.
+extern "stdcall" fn file_time_to_dos(from: Address, date_to: Address, time_to: Address) -> i32 {
+    let convert = || {
+        let seconds = read_file_time(from)?.div_ceil(2 * TICKS_IN_A_SECOND) * 2;
+        let seconds = seconds.checked_sub(SECONDS_FROM_1601_TO_1970).ok_or(Error::INVALID_PARAMETER)?;
+        let date = linux::universal_date(seconds).ok_or(Error::INVALID_PARAMETER)?;
+        let year = date.year - 1980;
+        if !(0..128).contains(&year) {
+            return Err(Error::INVALID_PARAMETER);
+        }
+        let word = |word: i32| u16::try_from(word).unwrap_or(0).to_le_bytes();
+        date_to.write(&word((year << 9) | (date.month << 5) | date.day))?;
+        Ok(time_to.write(&word((date.hour << 11) | (date.minute << 5) | (date.second / 2)))?)
+    };
+    success(convert())
 }

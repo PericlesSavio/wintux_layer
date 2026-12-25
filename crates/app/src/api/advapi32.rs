@@ -1,4 +1,4 @@
-//! The registry. Each game has its own, kept beside it in `wintux.reg`, which starts empty. These functions return
+//! The registry; the rest of the library is in `crypt`. Each game has its own, kept beside it in `wintux.reg`, which starts empty. These functions return
 //! the error instead of leaving it for `GetLastError`.
 
 use std::io::ErrorKind;
@@ -10,6 +10,7 @@ use wintux_core::known;
 use wintux_core::registry::{self, Registry, Value};
 use wintux_core::text;
 
+use crate::api::crypt;
 use crate::api::error::success;
 use crate::api::kernel32::give_name;
 use crate::api::{Error, Export, export};
@@ -17,7 +18,10 @@ use crate::guest::Address;
 use crate::state::{self, Object};
 
 pub fn exports() -> Vec<Export> {
-    vec![
+    let mut exports = vec![
+        export("RegCreateKeyA", 12, create_old_key as extern "stdcall" fn(_, _, _) -> _),
+        export("RegEnumKeyA", 16, enumerate_key as extern "stdcall" fn(_, _, _, _) -> _),
+        export("RegFlushKey", 4, flush_key as extern "stdcall" fn(_) -> _),
         export("GetUserNameA", 8, get_user_name as extern "stdcall" fn(_, _) -> _),
         export("RegCloseKey", 4, close_key as extern "stdcall" fn(_) -> _),
         export("RegCreateKeyExA", 36, create_key as extern "stdcall" fn(_, _, _, _, _, _, _, _, _) -> _),
@@ -26,7 +30,9 @@ pub fn exports() -> Vec<Export> {
         export("RegOpenKeyExA", 20, open_key as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("RegQueryValueExA", 24, query_value as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("RegSetValueExA", 24, set_value as extern "stdcall" fn(_, _, _, _, _, _) -> _),
-    ]
+    ];
+    exports.extend(crypt::exports());
+    exports
 }
 
 /// The limits of Windows: 255 characters for a name and, for the data, more than any game stores.
@@ -238,6 +244,16 @@ extern "stdcall" fn query_old_value(parent: u32, name: Address, data: Address, s
     }))
 }
 
+/// The name of one of the keys inside of this one, by its number.
+extern "stdcall" fn enumerate_key(key: u32, index: u32, to: Address, size: u32) -> u32 {
+    code(path_of(key).and_then(|path| {
+        let name = state::get().registry().child(&path, index as usize).map(str::to_owned);
+        let mut name = text::encode(&name.ok_or(Error::NO_MORE_ITEMS)?).ok_or(Error::NO_MORE_ITEMS)?;
+        name.push(0);
+        if name.len() > size as usize { Err(Error::MORE_DATA) } else { Ok(to.write(&name)?) }
+    }))
+}
+
 extern "stdcall" fn close_key(key: u32) -> u32 {
     code(path_of(key).map(|_| {
         state::get().objects().remove(key);
@@ -292,4 +308,15 @@ extern "stdcall" fn query_value(
         }
         Ok(data.write(&value.data)?)
     }))
+}
+
+/// As in Windows 3.1.
+extern "stdcall" fn create_old_key(parent: u32, name: Address, to: Address) -> u32 {
+    const NONE: Address = Address(0);
+    create_key(parent, name, 0, NONE, 0, 0, NONE, to, NONE)
+}
+
+/// Every change is written at once.
+extern "stdcall" fn flush_key(_key: u32) -> u32 {
+    0
 }

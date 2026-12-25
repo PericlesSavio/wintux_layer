@@ -20,6 +20,7 @@ pub fn exports() -> Vec<Export> {
         export("GetProcessVersion", 4, get_process_version as extern "stdcall" fn(_) -> _),
         export("CreateProcessA", 40, create_process as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _) -> _),
         export("FatalAppExitA", 8, fatal_app_exit as extern "stdcall" fn(_, _) -> _),
+        export("LoadModule", 8, load_module as extern "stdcall" fn(_, _) -> _),
         export("WinExec", 8, win_exec as extern "stdcall" fn(_, _) -> _),
         export("ExitProcess", 4, exit_process as extern "stdcall" fn(_) -> _),
         export("GetCommandLineA", 0, get_command_line as extern "stdcall" fn() -> _),
@@ -30,6 +31,7 @@ pub fn exports() -> Vec<Export> {
         export("GetWindowsDirectoryA", 8, get_windows_directory as extern "stdcall" fn(_, _) -> _),
         export("GetSystemDirectoryA", 8, get_system_directory as extern "stdcall" fn(_, _) -> _),
         export("GetCurrentProcess", 0, get_current_process as extern "stdcall" fn() -> _),
+        export("SetProcessWorkingSetSize", 12, set_memory_in_use as extern "stdcall" fn(_, _, _) -> _),
         export("SetPriorityClass", 8, set_priority_class as extern "stdcall" fn(_, _) -> _),
         export("TerminateProcess", 8, terminate_process as extern "stdcall" fn(_, _) -> _),
         export("GetCurrentProcessId", 0, get_current_process_id as extern "stdcall" fn() -> _),
@@ -54,6 +56,11 @@ extern "stdcall" fn get_current_process() -> u32 {
 }
 
 /// Linux decides how long each process runs.
+/// How much of the memory of a program stays in the one of the computer: Linux knows better.
+extern "stdcall" fn set_memory_in_use(_process: u32, _least: u32, _most: u32) -> i32 {
+    1
+}
+
 extern "stdcall" fn set_priority_class(process: u32, _class: u32) -> i32 {
     success(if process == THIS_PROCESS { Ok(()) } else { Err(Error::INVALID_HANDLE) })
 }
@@ -286,6 +293,11 @@ pub extern "stdcall" fn create_process(
 extern "stdcall" fn win_exec(command: Address, _shown: u32) -> u32 {
     create_process(Address(0), command, 0, 0, 0, 0, 0, 0, 0, 0);
     Error::FILE_NOT_FOUND.0
+}
+
+/// The same, from the time of the programs of 16 bits.
+extern "stdcall" fn load_module(name: Address, _parameters: Address) -> u32 {
+    win_exec(name, 0)
 }
 
 /// Tells the user why the program cannot go on, and ends it.

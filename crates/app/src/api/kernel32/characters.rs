@@ -323,7 +323,7 @@ pub fn uppercase(byte: u8) -> u8 {
     change_case(byte, str::to_uppercase)
 }
 
-fn lowercase(byte: u8) -> u8 {
+pub fn lowercase(byte: u8) -> u8 {
     change_case(byte, str::to_lowercase)
 }
 
