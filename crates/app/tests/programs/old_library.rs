@@ -34,6 +34,7 @@ unsafe extern "stdcall" {
 #[link(name = "user32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
     fn CharLowerBuffA(text: *mut u8, size: u32) -> u32;
+    fn CharUpperBuffA(text: *mut u8, size: u32) -> u32;
     fn CreateAcceleratorTableA(list: *const [u16; 3], count: i32) -> u32;
     fn DestroyAcceleratorTable(table: u32) -> i32;
     fn EnumWindows(function: extern "stdcall" fn(u32, u32) -> i32, user: u32) -> i32;
@@ -160,6 +161,7 @@ unsafe fn small_functions() {
         );
         let mut letters = *b"ABCD";
         check("lowercase", CharLowerBuffA(letters.as_mut_ptr(), 3) == 3 && letters == *b"abcD");
+        check("uppercase", CharUpperBuffA(letters.as_mut_ptr(), 2) == 2 && letters == *b"ABcD");
         let table = CreateAcceleratorTableA(&[1, 0x70, 100], 1);
         check("shortcuts", table != 0 && DestroyAcceleratorTable(table) != 0);
         check("empty", CreateAcceleratorTableA(null(), 0) == 0);

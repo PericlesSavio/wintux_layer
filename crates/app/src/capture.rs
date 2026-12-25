@@ -31,7 +31,11 @@ pub fn start(capture: &Capture, script: Script) -> std::io::Result<()> {
         let wait_until = |at| std::thread::sleep((start + at).saturating_duration_since(Instant::now()));
         for (at, input) in script.into_iter().take_while(|(at, _)| *at < after) {
             wait_until(at);
-            state::get().windows().receive(input, clock::milliseconds());
+            let mode = state::get().display().mode;
+            let edges = [mode.width, mode.height].map(|size| (0, size.cast_signed() - 1));
+            let mut windows = state::get().windows();
+            windows.edges = Some(edges);
+            windows.receive(input, clock::milliseconds());
         }
         wait_until(after);
         report::end(0)

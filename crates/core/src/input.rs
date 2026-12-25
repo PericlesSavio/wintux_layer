@@ -92,6 +92,12 @@ impl Changes {
         Read { overflowed: new.len() > room, seen, changes }
     }
 
+    /// Whether some reader received every change.
+    #[must_use]
+    pub fn are_all_taken(&self) -> bool {
+        self.taken == self.last
+    }
+
     /// A reader will not ask for these changes again.
     pub fn take_until(&mut self, seen: u32) {
         if seen.wrapping_sub(self.taken).cast_signed() > 0 {

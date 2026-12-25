@@ -1,4 +1,4 @@
-//! `sndPlaySoundA`: one sound at a time, from a file `.wav` or from the memory of the game.
+//! `sndPlaySoundA` and `PlaySoundA`: one sound at a time, from a file `.wav` or from the memory of the game.
 
 use wintux_core::bytes::slice;
 use wintux_core::riff::{self, Wanted};
@@ -14,6 +14,17 @@ const ASYNC: u32 = 0x1;
 const MEMORY: u32 = 0x4;
 const LOOPING: u32 = 0x8;
 const NO_STOP: u32 = 0x10;
+/// `SND_RESOURCE`, without the bit that it shares with `MEMORY`.
+const RESOURCE: u32 = 0x4_0000;
+
+/// The sounds that are resources of the program are not read.
+pub extern "stdcall" fn play_sound(name: Address, _module: u32, flags: u32) -> i32 {
+    if name != Address(0) && flags & RESOURCE != 0 {
+        state::get().report.add_not_found("winmm.dll: PlaySoundA, a sound in the resources".to_owned());
+        return FALSE;
+    }
+    snd_play_sound(name, flags)
+}
 
 /// Without a name, only stops the sound of before. The sounds of the desktop, known by a name, do not exist.
 pub extern "stdcall" fn snd_play_sound(name: Address, flags: u32) -> i32 {

@@ -53,6 +53,9 @@ pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<I
     if let Some(folder) = file.parent() {
         crate::api::advapi32::load(folder);
     }
+    if !crate::api::advapi32::ask_game_key() {
+        std::process::exit(0);
+    }
     if let Some(capture) = &state::get().capture {
         capture::start(capture, options.script).map_err(|error| error.to_string())?;
     }

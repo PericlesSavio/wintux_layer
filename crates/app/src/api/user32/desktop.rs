@@ -11,7 +11,9 @@ use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export};
 use crate::call::call_game;
 use crate::guest::Address;
-use crate::messages::WM_PAINT;
+use crate::messages::{
+    Message, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
 use crate::state;
 
 pub fn exports() -> Vec<Export> {
@@ -238,10 +240,13 @@ fn hooks() -> MutexGuard<'static, Vec<Hook>> {
 
 /// `WH_CBT`: windows that are made, closed, moved... Only the first is told, which the library MFC needs.
 const WINDOWS_HOOK: i32 = 5;
+/// `WH_KEYBOARD` and `WH_MOUSE`: the keys and the mouse, when the program takes their messages.
+const KEYBOARD_HOOK: i32 = 2;
+const MOUSE_HOOK: i32 = 7;
 
 extern "stdcall" fn set_windows_hook(kind: i32, function: u32, _module: u32, thread: u32) -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(0x0300_0000);
-    if kind != WINDOWS_HOOK {
+    if ![WINDOWS_HOOK, KEYBOARD_HOOK, MOUSE_HOOK].contains(&kind) {
         state::get().report.add_not_found(format!("user32.dll: SetWindowsHookExA of the kind {kind}"));
     }
     let handle = NEXT.fetch_add(4, Ordering::Relaxed);
@@ -270,16 +275,43 @@ extern "stdcall" fn call_next_hook(handle: u32, code: i32, first: u32, second: u
     next.map_or(0, |function| call_game(function, [code.cast_unsigned(), first, second]))
 }
 
+/// The function of the last hook of a kind that this thread has.
+fn last_hook(kind: i32) -> Option<u32> {
+    let hooks = hooks();
+    let is_it = |hook: &&Hook| hook.kind == kind && (hook.thread == 0 || hook.thread == thread());
+    hooks.iter().rev().find(is_it).map(|hook| hook.function)
+}
+
+/// Tells the last hook of this thread about a message of the keyboard or of the mouse, before the program receives it.
+/// Returns whether the program may receive it.
+pub fn tell_hook_of_input(message: Message, is_removed: bool) -> Result<bool, Error> {
+    const STAYS: u32 = 3;
+    const INSIDE: u32 = 1;
+    let code = if is_removed { 0 } else { STAYS };
+    match message.number {
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            let Some(function) = last_hook(KEYBOARD_HOOK) else { return Ok(true) };
+            Ok(call_game(function, [code, message.first, message.second]) == 0)
+        }
+        WM_MOUSEMOVE..=WM_MBUTTONUP => {
+            let Some(function) = last_hook(MOUSE_HOOK) else { return Ok(true) };
+            // `MOUSEHOOKSTRUCT`: where the mouse is, the window, its part and a number of the program.
+            let (x, y) = message.pointer;
+            let place = state::get().heaps().take(20)?;
+            Address(place).write_numbers(&[x.cast_unsigned(), y.cast_unsigned(), message.window, INSIDE, 0])?;
+            let answer = call_game(function, [code, message.number, place]);
+            state::get().heaps().give_back(place);
+            Ok(answer == 0)
+        }
+        _ => Ok(true),
+    }
+}
+
 /// Tells the last hook of this thread that a window is being made, before the window itself hears of it. `details` is
 /// its `CREATESTRUCTA`. Returns whether the window may exist.
 pub fn tell_hook_of_new(window: u32, details: u32) -> Result<bool, Error> {
     const CREATING: u32 = 3;
-    let last = {
-        let hooks = hooks();
-        let is_it = |hook: &&Hook| hook.kind == WINDOWS_HOOK && (hook.thread == 0 || hook.thread == thread());
-        hooks.iter().rev().find(is_it).map(|hook| hook.function)
-    };
-    let Some(function) = last else { return Ok(true) };
+    let Some(function) = last_hook(WINDOWS_HOOK) else { return Ok(true) };
     // `CBT_CREATEWND`: the details and the window that it goes after.
     let place = state::get().heaps().take(8)?;
     Address(place).write_numbers(&[details, 0])?;

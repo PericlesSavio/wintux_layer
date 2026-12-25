@@ -136,12 +136,18 @@ fn status(item: &[&str], flags: u32, window: u32) -> Result<String, u32> {
     const NUMBER_OF_TRACKS: u32 = 3;
     const MODE: u32 = 4;
     const READY: u32 = 7;
+    const CURRENT_TRACK: u32 = 8;
+    const KIND_OF_TRACK: u32 = 0x4001;
+    const MUSIC: u32 = 1088;
     const OF_TRACK: u32 = 0x10;
     const STOPPED: u32 = 525;
     let (asked, track) = match item {
         ["mode", ..] => (MODE, None),
         ["ready", ..] => (READY, None),
         ["number", "of", "tracks", ..] => (NUMBER_OF_TRACKS, None),
+        ["current", "track", ..] => (CURRENT_TRACK, None),
+        ["type", "track", number, ..] => (KIND_OF_TRACK, Some(number.parse().map_err(|_| OUT_OF_RANGE)?)),
+        ["position", "track", number, ..] => (POSITION, Some(number.parse().map_err(|_| OUT_OF_RANGE)?)),
         ["position", ..] => (POSITION, None),
         ["length", "track", number, ..] => (LENGTH, Some(number.parse().map_err(|_| OUT_OF_RANGE)?)),
         _ => {
@@ -156,6 +162,7 @@ fn status(item: &[&str], flags: u32, window: u32) -> Result<String, u32> {
         MODE if answer == STOPPED => "stopped".to_owned(),
         MODE => "playing".to_owned(),
         READY => if answer == 0 { "false" } else { "true" }.to_owned(),
+        KIND_OF_TRACK => if answer == MUSIC { "audio" } else { "other" }.to_owned(),
         // Track, minutes, seconds and sectors, from the lowest byte.
         POSITION => format!("{first:02}:{second:02}:{third:02}:{fourth:02}"),
         LENGTH if state::get().music().has_milliseconds => answer.to_string(),

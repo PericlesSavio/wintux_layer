@@ -127,6 +127,9 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
             const CURRENT_TRACK: u32 = 8;
             const STOPPED: u32 = 525;
             const PLAYING: u32 = 526;
+            const KIND_OF_TRACK: u32 = 0x4001;
+            const MUSIC: u32 = 1088;
+            const NOT_MUSIC: u32 = 1089;
             let [_, _, item, track] = parameters.read_numbers().map_err(|_| OUT_OF_RANGE)?;
             let answer = match item {
                 LENGTH => {
@@ -143,6 +146,18 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
                     let at = player.place(&disc).unwrap_or_default();
                     let number = disc.music.get(at.track).map_or(0, |track| track.number);
                     track_time(number, at.byte)
+                }
+                // The start of a track, which must exist.
+                POSITION => {
+                    length(track)?;
+                    track_time(u8::try_from(track).map_err(|_| OUT_OF_RANGE)?, 0)
+                }
+                KIND_OF_TRACK if flags & OF_TRACK != 0 => {
+                    length(track)?;
+                    let disc = state::get().folder.disc();
+                    let is_music = matches!(disc.as_deref(), Some(Disc::Image(image))
+                        if image.music.iter().any(|music| u32::from(music.number) == track));
+                    if is_music { MUSIC } else { NOT_MUSIC }
                 }
                 // The data track is the first one, and the music comes after it.
                 NUMBER_OF_TRACKS => match state::get().folder.disc().as_deref() {

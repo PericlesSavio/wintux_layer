@@ -126,6 +126,7 @@ const DRAW: Interface = Interface {
             export("RestoreDisplayMode", 4, restore_display_mode as extern "stdcall" fn(_) -> _),
             export("Initialize", 8, initialize as extern "stdcall" fn(_, _) -> _),
             export("FlipToGDISurface", 4, flip_to_gdi as extern "stdcall" fn(_) -> _),
+            export("GetGDISurface", 8, get_gdi_surface as extern "stdcall" fn(_, _) -> _),
             export("SetCooperativeLevel", 12, set_cooperative_level as extern "stdcall" fn(_, _, _) -> _),
             export("SetDisplayMode", 16, set_display_mode as extern "stdcall" fn(_, _, _, _) -> _),
             export("GetMonitorFrequency", 8, get_monitor_frequency as extern "stdcall" fn(_, _) -> _),
@@ -524,26 +525,48 @@ extern "stdcall" fn set_display_mode(_draw: u32, width: u32, height: u32, bits: 
 }
 
 extern "stdcall" fn restore_display_mode(_draw: u32) -> u32 {
-    change_mode(Mode::default());
+    // The window keeps its size. "King's Quest: Mask of Eternity" opens the screen again when it hears of another one.
+    if let Some(window) = set_mode(Mode::default()) {
+        user32::tell_screen(window);
+    }
     0
 }
 
 pub fn change_mode(mode: Mode) {
+    if let Some(window) = set_mode(mode) {
+        user32::cover_screen(window);
+    }
+}
+
+/// Returns the window of the game, if the mode is another one now.
+fn set_mode(mode: Mode) -> Option<u32> {
     let window = {
         let mut display = state::get().display();
         if display.mode == mode {
-            return;
+            return None;
         }
         display.mode = mode;
         display.window
     };
     gdi32::change_screen();
-    user32::cover_screen(window);
+    Some(window)
 }
 
 /// The windows of GDI are always drawn on the surface that is on the screen.
 extern "stdcall" fn flip_to_gdi(_draw: u32) -> u32 {
     0
+}
+
+/// The surface where the windows of GDI are drawn: the one that is on the screen, if there is one.
+extern "stdcall" fn get_gdi_surface(_draw: u32, to: Address) -> u32 {
+    let mut display = state::get().display();
+    let primary = display.surfaces.iter_mut().find(|(_, surface)| surface.is_primary);
+    let found = primary.map(|(&handle, surface)| {
+        surface.users += 1;
+        handle
+    });
+    drop(display);
+    code(to.write_u32(found.unwrap_or(0)).map_err(Failure::from).and(found.map(|_| ()).ok_or(Failure::NOT_FOUND)))
 }
 
 extern "stdcall" fn wait_for_vertical_blank(_draw: u32, _flags: u32, _event: u32) -> u32 {

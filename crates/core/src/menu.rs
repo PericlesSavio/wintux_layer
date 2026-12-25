@@ -129,6 +129,11 @@ pub struct Texts {
     /// The game asked for a file, and the user chose one that it cannot see.
     pub only_in_folder: &'static str,
     pub no_disc: &'static str,
+    /// The game needs the key that came with it, and what was written is not like one.
+    pub game_key: &'static str,
+    pub wrong_key: &'static str,
+    /// The game did not take the key.
+    pub refused_key: &'static str,
     /// There is no program that shows that window.
     pub no_dialog: &'static str,
     /// What is shown when the game stops because of an error, and where its report was saved.
@@ -199,6 +204,9 @@ static ENGLISH: Texts = Texts {
     no_disc: "this CD cannot be used",
     choose: "Choose a game",
     not_opened: "this file cannot be opened",
+    game_key: "This game asks for the key that came with it, as its installer did. Write its 24 digits:",
+    wrong_key: "This is not like a key of this game, which has 24 digits, from 0 to 9 and from A to F.",
+    refused_key: "The game did not accept this key.",
     no_dialog: "install kdialog or zenity to choose a game",
     failed: "The game stopped because of an error.",
     report_in: "The report was saved in",
@@ -316,6 +324,9 @@ impl Texts {
             "no_disc" => &mut self.no_disc,
             "choose" => &mut self.choose,
             "not_opened" => &mut self.not_opened,
+            "game_key" => &mut self.game_key,
+            "wrong_key" => &mut self.wrong_key,
+            "refused_key" => &mut self.refused_key,
             "no_dialog" => &mut self.no_dialog,
             "failed" => &mut self.failed,
             "report_in" => &mut self.report_in,
@@ -847,6 +858,9 @@ mod tests {
             "no_disc",
             "choose",
             "not_opened",
+            "game_key",
+            "wrong_key",
+            "refused_key",
             "no_dialog",
             "failed",
             "report_in",

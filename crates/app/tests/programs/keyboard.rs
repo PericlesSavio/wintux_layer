@@ -122,7 +122,9 @@ extern "C" fn start() -> ! {
         check("told once", WaitForSingleObject(events[0], 0) == WAIT_TIMEOUT);
         check("told of the mouse", WaitForSingleObject(events[1], 5000) == 0);
         // Told of the keys, the mouse had only its event. Now it is read as a list: it goes to 20, 30 and is clicked.
-        for change in [[0, 20], [4, 30], [12, 0x80], [12, 0]] {
+        // Before that, it goes very far, to bring the cursor of the game to where the pointer is.
+        let far = (-4096_i32).cast_unsigned();
+        for change in [[0, far], [4, far], [0, 20], [4, 30], [12, 0x80], [12, 0]] {
             let mut count = 0;
             for _ in 0..100 {
                 count = 1;

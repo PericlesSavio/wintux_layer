@@ -291,12 +291,13 @@ pub fn ask_user(title: &str, text: &str, buttons: &[(u16, String, bool)]) -> u16
     answer
 }
 
-/// Whether a box is about the disc, in the languages of the games of the time.
+/// Whether a box is about the disc, in the languages of the games of the time. The key of the game, or "CD-Key", is not.
 fn speaks_of_disc(title: &str, text: &str) -> bool {
     const WORDS: [&str; 6] = ["disc", "disk", "disco", "disque", "cd-rom", "cdrom"];
     let all = format!("{title} {text}");
     let lower = all.to_lowercase();
-    all.contains("CD") || WORDS.iter().any(|word| lower.contains(word))
+    let of_keys = ["cd-key", "cd key", "cdkey"].iter().map(|key| lower.matches(key).count()).sum::<usize>();
+    all.matches("CD").count() > of_keys || WORDS.iter().any(|word| lower.contains(word))
 }
 
 /// The box is not drawn by us, so where it is does not matter: programs ask only to put it in the middle.
@@ -512,4 +513,16 @@ fn write_item(handle: u32, id: u32, text: String) -> i32 {
     let is_written = Address(place).write(&bytes).is_ok() && super::set_window_text(child, Address(place)) != 0;
     state::get().heaps().give_back(place);
     is_written.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_not_discs() {
+        assert!(speaks_of_disc("", "Please insert the CD") && speaks_of_disc("Error", "Insira o disco 2"));
+        assert!(!speaks_of_disc("", "Invalid CD-Key.") && !speaks_of_disc("Wrong CD Key", ""));
+        assert!(speaks_of_disc("CD-Key", "Insert the CD first"));
+    }
 }

@@ -6,16 +6,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use wintux_core::known;
+use wintux_core::known::{self, GameKey};
+use wintux_core::menu::Texts;
 use wintux_core::registry::{self, Registry, Value};
 use wintux_core::text;
 
 use crate::api::crypt;
 use crate::api::error::success;
+use crate::api::kernel32::drives::SERIAL;
 use crate::api::kernel32::give_name;
+use crate::api::version;
 use crate::api::{Error, Export, export};
 use crate::guest::Address;
 use crate::state::{self, Object};
+use crate::window;
 
 pub fn exports() -> Vec<Export> {
     let mut exports = vec![
@@ -86,6 +90,60 @@ fn keep() {
         && !HAS_FAILED.swap(true, Ordering::Relaxed)
     {
         eprintln!("wintux: {}: {error}; the registry is not kept", file.display());
+    }
+}
+
+/// Asks for the key of a game that needs one, if it is not in its registry yet, and keeps it as its installer would.
+/// Returns `false` when the user gives up: the game does not start without it.
+pub fn ask_game_key() -> bool {
+    let product = version::product_name().unwrap_or_default();
+    let Some(key) = known::game_key(&product) else { return true };
+    if !window::is_shown() || state::get().registry().get(key.path, key.name).is_some() {
+        return true;
+    }
+    ask_key(&product, key, None)
+}
+
+/// The box that asks for the key, which starts with what is wrong with the last one. Returns whether there is one now.
+fn ask_key(product: &str, key: GameKey, wrong: Option<&str>) -> bool {
+    let texts = Texts::of(&window::language());
+    let with = |wrong: &str| format!("{wrong}\n\n{}", texts.game_key);
+    let (mut text, mut written) = (wrong.map_or_else(|| texts.game_key.to_owned(), with), String::new());
+    loop {
+        let Some(answer) = window::ask_text(product, &text, &written) else {
+            eprintln!("wintux: the game needs its key; the box that asks for it needs kdialog or zenity");
+            return false;
+        };
+        if let Some(value) = key.hide(&answer, SERIAL) {
+            let mut registry = state::get().registry();
+            registry.create(key.path);
+            registry.set(key.path, key.name, value);
+            drop(registry);
+            keep();
+            return true;
+        }
+        text = with(texts.wrong_key);
+        written = answer;
+    }
+}
+
+/// Forgets the key of the game when it says that it is wrong. Returns whether it did.
+pub fn forget_refused_key(message: &str) -> bool {
+    let Some(key) = version::product_name().and_then(|product| known::game_key(&product)) else { return false };
+    let is_forgotten = message.contains(key.refusal) && state::get().registry().remove(key.path, key.name);
+    if is_forgotten {
+        keep();
+    }
+    is_forgotten
+}
+
+/// Asks for another key, after the game refused one, and starts the game again with it. Returns if the user gives up:
+/// then the game ends by itself.
+pub fn ask_another_key() {
+    let product = version::product_name().unwrap_or_default();
+    let Some(key) = known::game_key(&product) else { return };
+    if ask_key(&product, key, Some(Texts::of(&window::language()).refused_key)) {
+        window::restart_game();
     }
 }
 

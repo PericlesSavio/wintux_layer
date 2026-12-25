@@ -37,6 +37,7 @@ unsafe extern "stdcall" {
     fn CharLowerA(text: *mut u8) -> *mut u8;
     fn GetClassLongA(window: u32, index: i32) -> u32;
     fn GetKeyNameTextA(message: u32, to: *mut u8, size: u32) -> u32;
+    fn IsCharAlphaA(character: u32) -> i32;
     fn IsCharAlphaNumericA(character: u32) -> i32;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
 }
@@ -83,6 +84,7 @@ unsafe extern "stdcall" {
     fn mmioOpenA(path: *const i8, info: *mut [u32; 18], flags: u32) -> u32;
     fn mmioRead(file: u32, to: *mut u8, size: i32) -> i32;
     fn sndPlaySoundA(sound: *const u8, flags: u32) -> i32;
+    fn PlaySoundA(sound: *const u8, module: u32, flags: u32) -> i32;
 }
 
 /// `IMAGE_TLS_DIRECTORY`: the first values, from where to where, the place for their number, the functions, the zeros
@@ -205,6 +207,7 @@ unsafe fn texts() {
         check("one character", CharLowerA(core::ptr::without_provenance_mut(0x51)).addr() == 0x71);
         check("letters", IsCharAlphaNumericA(0x41) != 0 && IsCharAlphaNumericA(0x37) != 0);
         check("not letters", IsCharAlphaNumericA(0x20) == 0);
+        check("only letters", IsCharAlphaA(0xE1) != 0 && IsCharAlphaA(0x37) == 0);
         check("nothing copied", IsClipboardFormatAvailable(1) == 0);
         let mut name = [0u8; 16];
         check("a key", GetKeyNameTextA(30 << 16, name.as_mut_ptr(), 16) == 1 && &name[..2] == b"A\0");
@@ -253,6 +256,7 @@ unsafe fn sounds() {
         const ASYNC_LOOPING_MEMORY: u32 = 0x1 | 0x4 | 0x8;
         const NO_STOP: u32 = 0x10;
         check("a sound", sndPlaySoundA(WAVE.as_ptr(), WAIT_MEMORY) != 0);
+        check("the other way", PlaySoundA(WAVE.as_ptr(), 0, WAIT_MEMORY) != 0);
         check("without an end", sndPlaySoundA(WAVE.as_ptr(), ASYNC_LOOPING_MEMORY) != 0);
         check("is not stopped", sndPlaySoundA(WAVE.as_ptr(), WAIT_MEMORY | NO_STOP) == 0);
         check("silence", sndPlaySoundA(null(), 0) != 0);

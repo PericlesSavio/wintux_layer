@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.1 - 2026-12-25
+
+- Dark Colony is playable, with its videos. Its music needs its disc.
+- King's Quest: Mask of Eternity is playable, without its films, which are in Indeo 5.
+- Total Annihilation is playable, with its two expansions.
+- Games find the version of DirectX in the registry, as in Windows: Total Annihilation does not warn about it any more.
+- The music of the disc, asked with text, tells the kind of a track, where it starts and which one is playing.
+- Programs hear of the keys and of the mouse by hooks (`SetWindowsHookExA`), and may write a file by its memory
+  (`CreateFileMappingA` with `PAGE_READWRITE`), as some games do to save.
+- A window with a frame is never larger than the screen, as in Windows.
+- The warning about a folder copied from the disc does not appear for names such as `TAP_00.KQS`.
+- The cursor of the games that use the mouse by DirectInput stays where the pointer is: Dark Colony, Nox, Outlive,
+  Valhalla Chronicles, Arcturus, Eryner, and Magic & Mayhem among them. It used to keep a distance from it, and part of
+  the screen could be out of reach.
+- The cursor of NightStone goes as far as the mouse, instead of 1.5 to 3 times farther.
+- Legend of the Ancient Dragon shows its films without a `wintux.reg` beside it.
+- Outlive runs without a `wintux.reg` written by hand: its key is asked for the first time that it runs.
+- A message about a "CD-Key" does not offer to change the disc.
+
 ## 0.4.0 - 2026-12-24
 
 - Restricted Area (ReBuild 1.13) is playable, with its films, and Outlive too. Both are played alone: there is no network.

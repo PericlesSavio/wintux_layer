@@ -303,6 +303,12 @@ fn send(window: u32, number: u32, first: u32, second: u32) -> u32 {
 }
 
 extern "stdcall" fn send_message(window: u32, number: u32, first: u32, second: u32) -> u32 {
+    /// `MCIWNDM_GETMODEA`, to the window of a film, which `MCIWndCreateA` does not make.
+    const GET_FILM_MODE: u32 = 0x46A;
+    const STOPPED: u32 = 525;
+    if window == 0 && number == GET_FILM_MODE {
+        return STOPPED;
+    }
     if let Some(answer) = dialogs::send_to_item(window, number, first, second) {
         return answer;
     }
@@ -360,6 +366,9 @@ extern "stdcall" fn get_message(to: Address, window: u32, first: u32, last: u32)
             continue;
         };
         const FAILED: i32 = -1;
+        if !desktop::tell_hook_of_input(message, true).unwrap_or(true) {
+            continue;
+        }
         choose_cursor(message);
         return value_or(
             FAILED,
@@ -372,7 +381,17 @@ extern "stdcall" fn peek_message(to: Address, window: u32, first: u32, last: u32
     const PM_REMOVE: u32 = 1;
     let filter = Filter { window, first, last };
     let must_remove = flags & PM_REMOVE != 0;
-    let message = state::get().windows().next(thread(), filter, must_remove);
+    let message = loop {
+        let message = state::get().windows().next(thread(), filter, must_remove);
+        let Some(found) = message else { break None };
+        if desktop::tell_hook_of_input(found, must_remove).unwrap_or(true) {
+            break message;
+        }
+        // The hook does not let the program receive it.
+        if !must_remove {
+            state::get().windows().next(thread(), filter, true);
+        }
+    };
     if let Some(message) = message.filter(|_| must_remove) {
         choose_cursor(message);
     }
@@ -613,14 +632,31 @@ fn show(handle: u32, is_visible: bool) -> bool {
 }
 
 extern "stdcall" fn move_window(window: u32, x: i32, y: i32, width: i32, height: i32, _repaint: i32) -> i32 {
+    let screen = screen_size();
     let moved = state::get().windows().get(window).map(|found| {
-        (found.x, found.y, found.width, found.height) = (x, y, width, height);
+        (found.x, found.y) = (x, y);
+        (found.width, found.height) = limited(found.style, (width, height), screen);
     });
     if moved.is_none() {
         return success(Err(Error::INVALID_WINDOW_HANDLE));
     }
     tell_place(window);
     TRUE
+}
+
+fn screen_size() -> (i32, i32) {
+    let mode = state::get().display().mode;
+    (mode.width.cast_signed(), mode.height.cast_signed())
+}
+
+/// The size that a window may have. Windows does not let one with a frame be larger than the screen and the frame, and
+/// ours are only the inside of the frame. "King's Quest: Mask of Eternity" asks for room for the frame, and would use
+/// surfaces that it already released if it were told of another size.
+fn limited(style: u32, (width, height): (i32, i32), screen: (i32, i32)) -> (i32, i32) {
+    const FRAMES: u32 = 0x00C4_0000;
+    let (width, height) = (width.max(0), height.max(0));
+    let is_limited = style & WS_CHILD == 0 && style & FRAMES != 0;
+    if is_limited { (width.min(screen.0), height.min(screen.1)) } else { (width, height) }
 }
 
 /// Moves a window, changes its size, and shows or hides it, or only what the flags allow (`SetWindowPos`). The order
@@ -630,13 +666,14 @@ fn change_place(handle: u32, [x, y, width, height]: [i32; 4], flags: u32) -> i32
     const SAME_PLACE: u32 = 0x2;
     const SHOW: u32 = 0x40;
     const HIDE: u32 = 0x80;
+    let screen = screen_size();
     let is_changed = state::get().windows().get(handle).map(|window| {
         let before = (window.x, window.y, window.width, window.height);
         if flags & SAME_PLACE == 0 {
             (window.x, window.y) = (x, y);
         }
         if flags & SAME_SIZE == 0 {
-            (window.width, window.height) = (width.max(0), height.max(0));
+            (window.width, window.height) = limited(window.style, (width, height), screen);
         }
         before != (window.x, window.y, window.width, window.height)
     });
@@ -667,8 +704,15 @@ pub fn cover_screen(handle: u32) {
         (window.x, window.y, window.width, window.height) = (0, 0, width, height);
         window.needs_paint = window.style & WS_VISIBLE != 0;
     }
-    send(handle, WM_DISPLAYCHANGE, mode.format.bytes() * 8, pair(width, height));
+    tell_screen(handle);
     tell_place(handle);
+}
+
+/// Tells a window that the screen changed.
+pub fn tell_screen(handle: u32) {
+    let mode = state::get().display().mode;
+    let size = pair(mode.width.cast_signed(), mode.height.cast_signed());
+    send(handle, WM_DISPLAYCHANGE, mode.format.bytes() * 8, size);
 }
 
 /// Our windows have no border, so the inside is everything.
@@ -1263,6 +1307,7 @@ extern "stdcall" fn message_box(_window: u32, message: Address, title: Address, 
     let read = |from: Address| from.read_text(LIMIT).ok().flatten().map(|text| decode(&text)).unwrap_or_default();
     let (title, message) = (read(title), read(message));
     state::get().report.add_message(&format!("{title}: {message}"));
+    let is_key_refused = advapi32::forget_refused_key(&message);
     if fixes::is_known_message(&message) {
         return OK.into();
     }
@@ -1314,7 +1359,11 @@ extern "stdcall" fn message_box(_window: u32, message: Address, title: Address, 
     let mut buttons: Vec<(u16, String, bool)> =
         buttons.iter().enumerate().map(|(index, &id)| (id, label(id).to_owned(), index == default)).collect();
     buttons.sort_by_key(|(_, _, is_default)| !is_default);
-    i32::from(dialogs::ask_user(&title, &message, &buttons))
+    let answer = dialogs::ask_user(&title, &message, &buttons);
+    if is_key_refused {
+        advapi32::ask_another_key();
+    }
+    i32::from(answer)
 }
 
 /// Waits until there is a message to take.

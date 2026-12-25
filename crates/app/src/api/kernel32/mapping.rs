@@ -1,5 +1,6 @@
-//! Files seen in memory. Only to read: the memory gets a copy of the file, which the game may change without changing
-//! the file, as with `FILE_MAP_COPY`. Without a file, it is memory that all the views share, and that may have a name.
+//! Files seen in memory. To read, the memory gets a copy of the file, which the game may change without changing the
+//! file, as with `FILE_MAP_COPY`. To write, the memory is the file itself. Without a file, it is memory that all the
+//! views share, and that may have a name.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -8,7 +9,7 @@ use wintux_core::text;
 
 use crate::api::error::{Error, success, value_or};
 use crate::api::{Export, export};
-use crate::file::Mapping;
+use crate::file::{Mapping, OpenFile};
 use crate::guest::Address;
 use crate::linux::Access;
 use crate::state::{self, Object};
@@ -121,9 +122,12 @@ pub fn is_in_view(address: u32) -> bool {
 }
 
 const PAGE_READONLY: u32 = 0x02;
+const PAGE_READWRITE: u32 = 0x04;
 const PAGE_WRITECOPY: u32 = 0x08;
 const FILE_MAP_COPY: u32 = 0x01;
 const FILE_MAP_READ: u32 = 0x04;
+/// `STANDARD_RIGHTS_REQUIRED` and all that may be done with a mapping.
+const FILE_MAP_ALL_ACCESS: u32 = 0xF_001F;
 
 pub extern "stdcall" fn create_file_mapping(
     file: u32,
@@ -165,7 +169,8 @@ fn create(file: u32, protection: u32, size: u64, name: Option<Vec<u8>>) -> Resul
     if name.is_some() {
         return not_supported("with a name");
     }
-    if !matches!(protection & 0xFF, PAGE_READONLY | PAGE_WRITECOPY) {
+    let is_writable = protection & 0xFF == PAGE_READWRITE;
+    if !is_writable && !matches!(protection & 0xFF, PAGE_READONLY | PAGE_WRITECOPY) {
         return not_supported(&format!("with the protection {protection:#x}"));
     }
     let object = state::get().objects().get(file);
@@ -177,7 +182,12 @@ fn create(file: u32, protection: u32, size: u64, name: Option<Vec<u8>>) -> Resul
     if size == 0 {
         return Err(Error::INVALID_PARAMETER);
     }
-    let mapping = Object::Mapping(Arc::new(Mapping { file, size }));
+    if is_writable && size > length {
+        // The file grows to the size of its mapping.
+        let OpenFile::Linux(file) = &*file else { return Err(Error::ACCESS_DENIED) };
+        file.set_len(size)?;
+    }
+    let mapping = Object::Mapping(Arc::new(Mapping { file, size, is_writable }));
     state::get().objects().add(mapping).ok_or(Error::NOT_ENOUGH_MEMORY)
 }
 
@@ -191,7 +201,9 @@ fn map(mapping: u32, access: u32, offset: u64, size: u32) -> Result<u32, Error> 
         return map_shared(shared, offset, size);
     }
     let Some(Object::Mapping(mapping)) = object else { return Err(Error::INVALID_HANDLE) };
-    if access & !(FILE_MAP_COPY | FILE_MAP_READ) != 0 {
+    let is_the_file = mapping.is_writable && access != FILE_MAP_COPY;
+    let allowed = if is_the_file { FILE_MAP_ALL_ACCESS } else { FILE_MAP_COPY | FILE_MAP_READ };
+    if access & !allowed != 0 {
         state::get().report.add_not_found(format!("kernel32.dll: MapViewOfFile, with the access {access:#x}"));
         return Err(Error::ACCESS_DENIED);
     }
@@ -201,6 +213,12 @@ fn map(mapping: u32, access: u32, offset: u64, size: u32) -> Result<u32, Error> 
         return Err(Error::INVALID_PARAMETER);
     }
     let mut memory = state::get().memory();
+    if is_the_file {
+        let OpenFile::Linux(file) = &*mapping.file else { return Err(Error::ACCESS_DENIED) };
+        let region = memory.reserve_file(size, file, offset)?;
+        VIEWS.lock().unwrap_or_else(PoisonError::into_inner).insert(region.base, region.size);
+        return Ok(region.base);
+    }
     let region = memory.reserve(0, size)?;
     let mut data = vec![0; size as usize];
     let filled = memory

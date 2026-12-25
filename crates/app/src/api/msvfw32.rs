@@ -287,7 +287,8 @@ pub extern "C" fn ic_decompress(
     if to.write(&rows.concat()).is_err() { BAD_FORMAT } else { OK }
 }
 
-/// The window that plays a film by itself is not made: games go on without the film.
+/// The window that plays a film by itself is not made: games go on without the film. The ones that ask that window
+/// whether the film is over, without seeing that there is none, are told that it is, in `SendMessageA`.
 extern "C" fn mci_window(_parent: u32, _module: u32, _style: u32, path: Address) -> u32 {
     let path = path.read_text(260).ok().flatten().unwrap_or_default();
     let path = wintux_core::text::decode(&path);

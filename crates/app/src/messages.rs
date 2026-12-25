@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use wintux_core::cursor::Cursor;
 use wintux_core::input::{Button, Changes, Input, Key};
+use wintux_core::pointer::{FastCursor, Follower};
 use wintux_core::text::same_name;
 
 use crate::clock;
@@ -148,8 +149,15 @@ pub struct Windows {
     pub pointer: (i32, i32),
     /// Where the program moved the mouse to, until the screen knows it.
     pub moved: Option<(i32, i32)>,
+    /// The first and the last position that the pointer can have on each axis, when there is a picture.
+    pub edges: Option<[(i32, i32); 2]>,
     /// How far the mouse went since DirectInput last asked.
-    pub motion: (i32, i32),
+    motion: [i32; 2],
+    follower: Follower,
+    /// For a game that takes its cursor farther than the mouse.
+    pub fast_cursor: Option<FastCursor>,
+    /// When the game stopped using the mouse, if it does not use it now.
+    mouse_left: Option<u32>,
     /// The keys that went down or up, for DirectInput.
     pub key_changes: Changes,
     /// The same for the mouse: how far it went, and its buttons.
@@ -485,6 +493,58 @@ impl Windows {
         is_double
     }
 
+    /// The mouse went this far, for DirectInput.
+    fn move_mouse(&mut self, gone: [i32; 2], time: u32) {
+        for ((motion, gone), place) in self.motion.iter_mut().zip(gone).zip([0, 4]) {
+            *motion += gone;
+            self.mouse_changes.add_motion(place, gone, time, MOUSE_BUTTONS);
+        }
+    }
+
+    fn come_back(&mut self, time: u32) {
+        let gone = self.follower.come_back(self.pointer, time);
+        self.move_mouse(gone, time);
+    }
+
+    /// The cursor that the game moves by itself may not be where the pointer is: it goes there when the mouse moves.
+    pub fn align_mouse(&mut self) {
+        self.motion = [0, 0];
+        self.follower.align();
+    }
+
+    /// The game starts using the mouse. Some games stop and start again all the time, and their cursor stays the same.
+    pub fn acquire_mouse(&mut self, time: u32) {
+        const SHORT: u32 = 500;
+        if self.mouse_left.take().is_none_or(|left| time.wrapping_sub(left) > SHORT) {
+            self.align_mouse();
+        }
+    }
+
+    pub fn leave_mouse(&mut self, time: u32) {
+        self.mouse_left = Some(time);
+    }
+
+    /// How far the mouse went since the last time, for DirectInput.
+    pub fn take_motion(&mut self, time: u32) -> [i32; 2] {
+        self.come_back(time);
+        self.follower.heard(time);
+        match &mut self.fast_cursor {
+            Some(fast) => fast.slow_down(&mut self.motion),
+            None => std::mem::take(&mut self.motion),
+        }
+    }
+
+    /// The program asks DirectInput for what the mouse did. `after_mouse_changes` comes when it has its answer.
+    pub fn before_mouse_changes(&mut self, time: u32) {
+        self.come_back(time);
+    }
+
+    pub fn after_mouse_changes(&mut self, time: u32) {
+        if self.mouse_changes.are_all_taken() {
+            self.follower.heard(time);
+        }
+    }
+
     /// Tells the active window what the user did.
     pub fn receive(&mut self, input: Input, time: u32) {
         let (number, first, second) = match input {
@@ -526,11 +586,10 @@ impl Windows {
                 if self.pointer == (x, y) {
                     return;
                 }
-                let gone = (x - self.pointer.0, y - self.pointer.1);
-                self.motion = (self.motion.0 + gone.0, self.motion.1 + gone.1);
-                self.mouse_changes.add_motion(0, gone.0, time, MOUSE_BUTTONS);
-                self.mouse_changes.add_motion(4, gone.1, time, MOUSE_BUTTONS);
+                let gone = self.follower.moved(self.pointer, (x, y), self.edges.filter(|_| self.buttons.is_empty()));
                 self.pointer = (x, y);
+                self.move_mouse(gone, time);
+                self.come_back(time);
                 self.mouse_event.iter().for_each(|event| event.set());
                 (WM_MOUSEMOVE, self.mouse_state(), self.pointer_details())
             }

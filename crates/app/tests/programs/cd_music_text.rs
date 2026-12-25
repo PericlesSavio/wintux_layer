@@ -42,6 +42,11 @@ extern "C" fn start() -> ! {
         check("tracks", answers(c"status CD number of tracks", 0, b"3"));
         check("length", answers(c"status CD length track 2", 0, b"00:01:00"));
         check("at the start", answers(c"status CD position", 0, b"02:00:00:00"));
+        check("current", answers(c"status CD current track", 0, b"2"));
+        check("the data", answers(c"status CD type track 1", 0, b"other"));
+        check("music", answers(c"status CD type track 2", 0, b"audio"));
+        check("no such track", answers(c"status CD type track 9", 282, b""));
+        check("start of a track", answers(c"status CD position track 3", 0, b"03:00:00:00"));
         check("unknown", answers(c"info CD UPC wait", 274, b""));
         let mut small = [0u8; 4];
         let code = mciSendStringA(c"status CD mode".as_ptr(), small.as_mut_ptr(), 4, 0);

@@ -108,7 +108,8 @@ fn is_forbidden(character: char) -> bool {
 /// Whether a name of a folder could be the short name, as on the disc, of a file that the game asks for by its long
 /// name: discs of the time keep `SUMERI_1.AI`, and their installer copies it as `Sumeria Catapults.ai`. A folder copied
 /// from the disc without the installer has only the short names. The short name keeps at most six letters or digits,
-/// then `_` and a number; the letters need not come from the long name.
+/// then `_` and a number; the letters need not come from the long name. The numbers start at 1, so `TAP_00.KQS` of
+/// "King's Quest: Mask of Eternity" is a name that the game chose.
 pub fn may_be_short_name_of(short: &str, long: &str) -> bool {
     let Some((long_stem, long_extension)) = long.rsplit_once('.') else { return false };
     let is_long = long_stem.chars().count() > 8 || long_extension.chars().count() > 3 || long_stem.contains([' ', '.']);
@@ -117,6 +118,7 @@ pub fn may_be_short_name_of(short: &str, long: &str) -> bool {
     let is_short = (1..=6).contains(&start.len())
         && start.chars().all(|character| character.is_ascii_uppercase() || character.is_ascii_digit())
         && !number.is_empty()
+        && !number.starts_with('0')
         && number.chars().all(|character| character.is_ascii_digit())
         && stem.len() <= 8;
     let same_extension =
@@ -146,6 +148,7 @@ mod tests {
         assert!(!may_be_short_name_of("sumeri_1.ai", "Sumeria Catapults.ai"), "the disc has capitals");
         assert!(!may_be_short_name_of("SUMERIA.AI", "Sumeria Catapults.ai"));
         assert!(!may_be_short_name_of("SUMERIAN_1.AI", "Sumeria Catapults.ai"));
+        assert!(!may_be_short_name_of("TAP_00.KQS", "X_Z-Attack.kqs"), "a name of the game");
         assert!(!may_be_short_name_of("SUMERI_.AI", "Sumeria Catapults.ai"));
         assert!(!may_be_short_name_of("SUMERI_1", "Sumeria Catapults"));
     }

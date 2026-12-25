@@ -50,6 +50,11 @@ impl Registry {
         self.keys.get_mut(path).map(|values| values.insert(name.to_lowercase(), value)).is_some()
     }
 
+    /// Returns whether the value was there.
+    pub fn remove(&mut self, path: &str, name: &str) -> bool {
+        self.keys.get_mut(path).and_then(|values| values.remove(&name.to_lowercase())).is_some()
+    }
+
     #[must_use]
     pub fn get(&self, path: &str, name: &str) -> Option<&Value> {
         self.keys.get(path)?.get(&name.to_lowercase())

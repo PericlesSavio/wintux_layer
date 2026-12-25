@@ -9,8 +9,8 @@ mod x11;
 
 pub use menu::language;
 pub use open::{
-    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, show_failure, stop_asking,
-    tell_copied_from_disc, tell_file_is_outside,
+    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, restart_game, show_failure,
+    stop_asking, tell_copied_from_disc, tell_file_is_outside,
 };
 
 /// Whether the game has a window on the screen, where the user may not see the terminal.
@@ -91,7 +91,11 @@ pub fn run() -> io::Result<std::convert::Infallible> {
         window.corner = view.map_or((0, 0), |view| (view.x.cast_signed(), view.y.cast_signed()));
         // The pointer of the screen shows the cursors of Windows; the ones of the game are drawn on the picture.
         window.screen.show_cursor(has_cursor && drawn.is_none() || window.is_in_menu)?;
-        let moved = state::get().windows().moved.take();
+        let moved = {
+            let mut windows = state::get().windows();
+            windows.edges = window.edges();
+            windows.moved.take()
+        };
         let moved = moved.map(|(x, y)| (x - window.corner.0, y - window.corner.1));
         if let Some(position) = moved
             && window.holder.game_moved(position, window.is_full, clock::milliseconds())
@@ -327,6 +331,13 @@ impl Window {
         (self.width, self.height.saturating_sub(self.top).max(1))
     }
 
+    /// The first and the last position where the game sees the mouse, on each axis.
+    fn edges(&self) -> Option<[(i32, i32); 2]> {
+        let (width, height) = self.space?;
+        let edges = |first: i32, size: u32| (first, first + size.cast_signed() - 1);
+        Some([edges(self.corner.0, width), edges(self.corner.1, height)])
+    }
+
     /// Where the game sees the mouse when it is at a position of the window. Outside, the nearest edge: many games move
     /// the map when the mouse is there, and in a window it leaves too fast to be seen on it.
     fn pointer(&mut self, x: i32, y: i32) -> Option<Input> {
@@ -349,7 +360,9 @@ impl Window {
                 (!self.click_menu(button, is_down, x, y)?).then_some(Input::Button { button, is_down })
             }
             Event::Pointer { x, y } => {
-                self.is_outside = false;
+                if std::mem::take(&mut self.is_outside) {
+                    state::get().windows().align_mouse();
+                }
                 if self.move_in_menu(x, y)? { None } else { self.pointer(x, y) }
             }
             Event::PointerLeft { x, y } => {

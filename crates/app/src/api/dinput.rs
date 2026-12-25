@@ -8,11 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wintux_core::input::{Button, Changes};
+use wintux_core::known;
+use wintux_core::pointer::FastCursor;
 
 use crate::api::com::{Failure, code, count, free, new_object, query_interface, refuse_interface, unsupported};
+use crate::api::version;
 use crate::api::wide::widen;
 use crate::api::{Export, Interface, export};
 use crate::call::call_game;
+use crate::clock;
 use crate::guest::Address;
 use crate::messages::Windows;
 use crate::state::{self, Object};
@@ -255,6 +259,9 @@ extern "stdcall" fn create_device(_input: u32, id: Address, to: Address, _outer:
                 return Err(Failure::DEVICE_NOT_REGISTERED);
             }
         };
+        if kind == Kind::Mouse && version::product_name().is_some_and(|name| known::has_fast_cursor(&name)) {
+            state::get().windows().fast_cursor = Some(FastCursor::default());
+        }
         let object = new_object(&DEVICE)?;
         objects()
             .devices
@@ -487,7 +494,7 @@ extern "stdcall" fn acquire(device: u32) -> u32 {
         device.seen = changes_of(&mut state::get().windows(), device.kind).skip();
         // The mouse only counts from now.
         if device.kind == Kind::Mouse {
-            state::get().windows().motion = (0, 0);
+            state::get().windows().acquire_mouse(clock::milliseconds());
         }
         Ok(())
     }))
@@ -495,7 +502,9 @@ extern "stdcall" fn acquire(device: u32) -> u32 {
 
 extern "stdcall" fn unacquire(device: u32) -> u32 {
     code(with_device(device, |device| {
-        device.is_acquired = false;
+        if std::mem::take(&mut device.is_acquired) && device.kind == Kind::Mouse {
+            state::get().windows().leave_mouse(clock::milliseconds());
+        }
         Ok(())
     }))
 }
@@ -559,6 +568,9 @@ extern "stdcall" fn get_device_data(device: u32, object_size: u32, to: Address, 
             }
             Ok((device.seen, device.buffer_size, device.kind))
         })?;
+        if kind == Kind::Mouse {
+            state::get().windows().before_mouse_changes(clock::milliseconds());
+        }
         let as_size = |number: u32| usize::try_from(number).unwrap_or(usize::MAX);
         let read = changes_of(&mut state::get().windows(), kind).read(seen, as_size(room), as_size(wanted));
         if to != Address(0) {
@@ -574,6 +586,9 @@ extern "stdcall" fn get_device_data(device: u32, object_size: u32, to: Address, 
         count.write_u32(u32::try_from(read.changes.len()).unwrap_or(u32::MAX))?;
         if flags & PEEK == 0 {
             changes_of(&mut state::get().windows(), kind).take_until(read.seen);
+            if kind == Kind::Mouse {
+                state::get().windows().after_mouse_changes(clock::milliseconds());
+            }
             with_device(device, |device| {
                 device.seen = read.seen;
                 Ok(())
@@ -596,7 +611,7 @@ fn keyboard_state() -> Vec<u8> {
 /// What the mouse did since it was last asked.
 fn mouse_state() -> Vec<u8> {
     let mut windows = state::get().windows();
-    let (x, y) = std::mem::take(&mut windows.motion);
+    let [x, y] = windows.take_motion(clock::milliseconds());
     let mut state = [x, y, 0].iter().flat_map(|axis| axis.to_le_bytes()).collect::<Vec<u8>>();
     let is_down = |button| windows.buttons_down().contains(&button);
     state.extend([Button::Left, Button::Right, Button::Middle].map(|button| if is_down(button) { DOWN } else { 0 }));

@@ -23,6 +23,7 @@ pub fn exports() -> Vec<Export> {
         export("midiOutGetNumDevs", 0, midi_stream::midi_out_count as extern "stdcall" fn() -> _),
         export("midiOutGetDevCapsA", 12, midi_stream::midi_out_details as extern "stdcall" fn(_, _, _) -> _),
         export("mciGetDeviceIDA", 4, mci_string::mci_get_device_id as extern "stdcall" fn(_) -> _),
+        export("PlaySoundA", 12, play_sound::play_sound as extern "stdcall" fn(_, _, _) -> _),
         export("sndPlaySoundA", 8, play_sound::snd_play_sound as extern "stdcall" fn(_, _) -> _),
         export("auxGetDevCapsA", 12, no_device_details as extern "stdcall" fn(_, _, _) -> _),
         export("auxGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),

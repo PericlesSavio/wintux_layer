@@ -1,6 +1,7 @@
 //! Memory that the game asks for with `VirtualAlloc`.
 
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::io;
 
 use wintux_core::regions::{self, GRANULARITY, PAGE, Region, Regions, pages};
@@ -87,6 +88,17 @@ impl Memory {
         self.open(pages);
         // SAFETY: as in `commit`.
         unsafe { linux::discard(pages.base, pages.size) }.map_err(|error| describe(&error))
+    }
+
+    /// Reserves a region that is a part of a file, to read and to write.
+    pub fn reserve_file(&mut self, size: u32, file: &File, offset: u64) -> Result<Region, Error> {
+        let region = self.reserve(0, size)?;
+        // SAFETY: the region was just reserved, for the game.
+        if let Err(error) = unsafe { linux::map_file(region.base, region.size, file, offset) } {
+            self.release(region.base)?;
+            return Err(describe(&error));
+        }
+        Ok(region)
     }
 
     /// Gives back a whole region, by its first address.

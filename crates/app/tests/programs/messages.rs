@@ -87,11 +87,58 @@ unsafe extern "stdcall" {
     fn GetSysColor(index: u32) -> u32;
     fn InvalidateRect(window: u32, rect: *const [i32; 4], erase: i32) -> i32;
     fn SetClassLongA(window: u32, index: i32, value: u32) -> u32;
+    fn SetWindowsHookExA(kind: i32, function: u32, module: u32, thread: u32) -> u32;
+    fn UnhookWindowsHookEx(hook: u32) -> i32;
     fn ValidateRect(window: u32, rect: *const [i32; 4]) -> i32;
 }
 
 fn class(name: &core::ffi::CStr, procedure: extern "stdcall" fn(u32, u32, u32, u32) -> u32) -> [u32; 10] {
     [0, procedure as *const () as u32, 0, 8, 0, 0, 0, 0, 0, name.as_ptr() as u32]
+}
+
+/// What the hook was last told.
+static mut TOLD: [u32; 3] = [0; 3];
+
+/// Refuses the key B.
+extern "stdcall" fn key_hook(code: u32, key: u32, details: u32) -> u32 {
+    // SAFETY: the hooks run in the only thread that reads this.
+    unsafe { (&raw mut TOLD).write_volatile([code, key, details]) };
+    (key == 0x42).into()
+}
+
+/// Refuses the right button.
+extern "stdcall" fn mouse_hook(code: u32, number: u32, details: *const [u32; 5]) -> u32 {
+    // SAFETY: as above, and Windows gives a `MOUSEHOOKSTRUCT`.
+    unsafe { (&raw mut TOLD).write_volatile([code, number, (*details)[2]]) };
+    (number == 0x204).into()
+}
+
+/// The hooks hear of the keys and of the mouse before the program, which receives only what they let.
+unsafe fn hooks(window: u32) {
+    // SAFETY: every pointer is valid during its call.
+    unsafe {
+        let mut message = [0; 7];
+        let told = || (&raw const TOLD).read_volatile();
+        let keys = SetWindowsHookExA(2, key_hook as *const () as u32, 0, GetCurrentThreadId());
+        let mouse = SetWindowsHookExA(7, mouse_hook as *const () as u32, 0, GetCurrentThreadId());
+        check("hooks", keys != 0 && mouse != 0);
+        PostMessageA(window, 0x100, 0x41, 7);
+        check("key stays", PeekMessageA(&mut message, 0, 0x100, 0x109, 0) != 0 && told() == [3, 0x41, 7]);
+        check("key", PeekMessageA(&mut message, 0, 0x100, 0x109, 1) != 0 && told() == [0, 0x41, 7]);
+        PostMessageA(window, 0x201, 1, 0);
+        check("button", PeekMessageA(&mut message, 0, 0x200, 0x209, 1) != 0 && told() == [0, 0x201, window]);
+        PostMessageA(window, 0x100, 0x42, 0);
+        PostMessageA(window, 0x204, 2, 0);
+        check("refused", PeekMessageA(&mut message, 0, 0x100, 0x209, 0) == 0 && told() == [3, 0x204, window]);
+        PostMessageA(window, 0x100, 0x42, 0);
+        PostMessageA(window, 0x100, 0x43, 0);
+        check("next", GetMessageA(&mut message, 0, 0x100, 0x109) == 1 && message[2] == 0x43);
+        check("no hooks", UnhookWindowsHookEx(keys) == 1 && UnhookWindowsHookEx(mouse) == 1);
+        PostMessageA(window, 0x100, 0x42, 0);
+        check("let", PeekMessageA(&mut message, 0, 0x100, 0x109, 1) != 0 && told()[1] == 0x43);
+        (&raw mut HISTORY).write_volatile([0; 32]);
+        LENGTH = 0;
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -150,6 +197,7 @@ extern "C" fn start() -> ! {
         CloseHandle(CreateThread(0, 0, posts, window, 0, &mut id));
         check("wait", GetMessageA(&mut message, 0, 0, 0) == 1 && message[1..4] == [0x400, 5, 6]);
 
+        hooks(window);
         check("hide", ShowWindow(window, 0) != 0 && ShowWindow(window, 5) == 0);
         came("hidden and back", b"ssAafSM");
         PostMessageA(window, 0x10, 0, 0);

@@ -94,7 +94,7 @@ impl Window {
         }
         if program.is_game() {
             save_disc(&disc, &program.file);
-            let reason = start_again(Some(&disc));
+            let reason = start_again(Some(&disc), true);
             return self.refuse(&disc, &reason, texts.no_disc);
         }
         self.menu.disc = Some(name(&disc));
@@ -107,7 +107,7 @@ impl Window {
     pub(super) fn restart(&mut self) -> io::Result<()> {
         let program = &state::get().program;
         // Without one that was asked for, the saved one is used again.
-        let reason = start_again(program.asked_disc.as_deref());
+        let reason = start_again(program.asked_disc.as_deref(), true);
         self.refuse(&program.file, &reason, Texts::of(&language()).not_opened)
     }
 
@@ -534,17 +534,24 @@ fn change_to(file: &Path, disc: Option<&Path>, texts: &Texts) -> String {
     command.arg(file).exec().to_string()
 }
 
+/// Starts the game again by itself, as it was opened. Returns only if that is not possible.
+pub fn restart_game() {
+    let program = &state::get().program;
+    let reason = start_again(program.asked_disc.as_deref(), program.in_window);
+    eprintln!("wintux: the game did not start again: {reason}");
+}
+
 /// Becomes another `wintux`, with the same game as it is now. Returns only if that is not possible.
-fn start_again(disc: Option<&Path>) -> String {
+fn start_again(disc: Option<&Path>, in_window: bool) -> String {
     let state = state::get();
     let mut command = another();
     if let Some(disc) = disc {
         command.arg("--cd").arg(disc);
     }
     let volume = state.sound().volume.percent();
-    // The menu is only in the window. What comes after `--` is for the game, even when it looks like an option.
+    // What comes after `--` is for the game, even when it looks like an option.
     command
-        .args(["--window", "--volume", &volume.to_string()])
+        .args([if in_window { "--window" } else { "--full-screen" }, "--volume", &volume.to_string()])
         .arg(&state.program.file)
         .arg("--")
         .args(&state.program.arguments);

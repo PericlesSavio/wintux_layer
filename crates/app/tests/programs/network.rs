@@ -40,6 +40,7 @@ unsafe extern "stdcall" {
     fn CompareFileTime(first: *const [u32; 2], second: *const [u32; 2]) -> i32;
     fn IsDBCSLeadByte(byte: u32) -> i32;
     fn OpenMutexA(access: u32, is_inherited: i32, name: *const i8) -> u32;
+    fn OpenSemaphoreA(access: u32, is_inherited: i32, name: *const i8) -> u32;
     fn SetProcessWorkingSetSize(process: u32, least: u32, most: u32) -> i32;
     fn SetVolumeLabelA(root: *const i8, label: *const i8) -> i32;
     fn SystemTimeToFileTime(from: *const [u16; 8], to: *mut [u32; 2]) -> i32;
@@ -84,6 +85,7 @@ extern "C" fn start() -> ! {
         check("its text", inet_ntoa(0x0100_007F).read() == *b"127.0.0.1\0");
 
         check_error("no other copy", OpenMutexA(0x1F_0001, 0, c"Nox".as_ptr()) == 0, 2);
+        check_error("no semaphore", OpenSemaphoreA(0x1F_0003, 0, c"Nox".as_ptr()) == 0, 2);
         check_error("the disc keeps its name", SetVolumeLabelA(c"C:\\".as_ptr(), null()) == 0, 5);
         check("one byte for each character", IsDBCSLeadByte(0x81) == 0);
         let (mut first, mut second) = ([0; 2], [0; 2]);

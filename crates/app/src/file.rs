@@ -224,6 +224,8 @@ impl Item {
 pub struct Mapping {
     pub file: Arc<OpenFile>,
     pub size: u64,
+    /// Whether what is written in the memory goes to the file.
+    pub is_writable: bool,
 }
 
 #[derive(Debug)]

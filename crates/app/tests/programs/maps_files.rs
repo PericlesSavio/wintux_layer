@@ -11,8 +11,10 @@ const GENERIC_WRITE: u32 = 0x4000_0000;
 const CREATE_ALWAYS: u32 = 2;
 const OPEN_EXISTING: u32 = 3;
 const READ_ONLY: u32 = 2;
+const READ_AND_WRITE: u32 = 4;
 const WRITE_COPY: u32 = 8;
 const MAP_COPY: u32 = 1;
+const MAP_WRITE: u32 = 2;
 const MAP_READ: u32 = 4;
 const DECOMMIT: u32 = 0x4000;
 const MEM_COMMIT: u32 = 0x1000;
@@ -75,6 +77,20 @@ extern "C" fn start() -> ! {
         SetFilePointer(file, 0x1000, core::ptr::null_mut(), 0);
         let read = read && ReadFile(file, first.as_mut_ptr(), 1, &mut count, 0) != 0;
         check("the file did not change", read && first[0] == byte(0x1000));
+
+        // As King's Quest: Mask of Eternity does with its saved games: the memory is the file, both ways.
+        check("closed again", CloseHandle(mapping) != 0 && CloseHandle(file) != 0);
+        let file = CreateFileA(c"data.drs".as_ptr(), GENERIC_READ | GENERIC_WRITE, 1, 0, OPEN_EXISTING, 0, 0);
+        let mapping = CreateFileMappingA(file, 0, READ_AND_WRITE, 0, SIZE + 0x10, 0);
+        let view = MapViewOfFile(mapping, MAP_WRITE, 0, 0, 0);
+        check("to write", mapping != 0 && view != 0 && holds(view, 0, SIZE));
+        check("it grew", GetFileSize(file, core::ptr::null_mut()) == SIZE + 0x10);
+        (view as *mut u8).add(0x20).write_volatile(0xAB);
+        SetFilePointer(file, 0x20, core::ptr::null_mut(), 0);
+        check("read it", ReadFile(file, first.as_mut_ptr(), 1, &mut count, 0) != 0 && first[0] == 0xAB);
+        check("write it", WriteFile(file, [0xCDu8].as_ptr(), 1, &mut count, 0) != 0);
+        check("in memory", (view as *const u8).add(0x21).read_volatile() == 0xCD);
+        check("unmap the file", UnmapViewOfFile(view) != 0);
     }
     print(b"ok");
     finish(0)

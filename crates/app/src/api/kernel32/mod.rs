@@ -4,7 +4,7 @@ mod atoms;
 mod characters;
 mod console;
 mod critical_sections;
-mod drives;
+pub mod drives;
 mod exceptions;
 pub(super) mod files;
 pub(super) mod heaps;

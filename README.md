@@ -7,7 +7,7 @@ Layer implements only its calls to Windows. It is not an emulator, and not a rep
 
 ## Compatibility
 
-**32 games are playable: see the
+**35 games are playable: see the
 [compatibility list](https://github.com/PericlesSavio/wintux_layer/blob/main/docs/COMPATIBILITY.md)**, with what each one
 needs and what is missing. Other games are likely to stop at something that is not implemented yet.
 

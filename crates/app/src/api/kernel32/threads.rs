@@ -32,6 +32,7 @@ pub fn exports() -> Vec<Export> {
         export("InterlockedDecrement", 4, interlocked_decrement as extern "stdcall" fn(_) -> _),
         export("InterlockedExchange", 8, interlocked_exchange as extern "stdcall" fn(_, _) -> _),
         export("InterlockedIncrement", 4, interlocked_increment as extern "stdcall" fn(_) -> _),
+        export("OpenSemaphoreA", 12, open_mutex as extern "stdcall" fn(_, _, _) -> _),
         export("OpenMutexA", 12, open_mutex as extern "stdcall" fn(_, _, _) -> _),
         export("ReleaseMutex", 4, release_mutex as extern "stdcall" fn(_) -> _),
         export("ResetEvent", 4, reset_event as extern "stdcall" fn(_) -> _),
@@ -182,7 +183,7 @@ extern "stdcall" fn create_mutex(_security: Address, is_owned: i32, _name: Addre
     add_named(Object::Lock(Arc::new(Lock::new(owner))))
 }
 
-/// Games ask for the mutex of another copy of themselves, or of their installer, to know whether it is running.
+/// Games ask for the mutex, or the semaphore, of another copy of themselves, or of their installer, to know whether it is running.
 extern "stdcall" fn open_mutex(_access: u32, _is_inherited: i32, _name: Address) -> u32 {
     value_or(0, Err(Error::FILE_NOT_FOUND))
 }

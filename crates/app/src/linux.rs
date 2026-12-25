@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicU32;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const PROT_EXEC: i32 = 4;
+const MAP_SHARED: i32 = 0x01;
 const MAP_PRIVATE: i32 = 0x02;
 const MAP_ANONYMOUS: i32 = 0x20;
 /// Replaces what is at the address.
@@ -62,6 +63,20 @@ pub unsafe fn discard(address: u32, size: u32) -> io::Result<()> {
     let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
     // SAFETY: the caller guarantees that no Rust value lives there.
     let mapped = unsafe { mmap(wanted, size as usize, Access::None.protection(), flags, -1, 0) };
+    if mapped == wanted { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Puts a part of a file in whole pages: what is written there goes to the file, and the other way around. The offset
+/// is a multiple of the size of a page. No code runs from there, which Linux may not allow for the disk of the file.
+///
+/// # Safety
+/// The pages must belong to the game: Rust code must not own anything in them.
+pub unsafe fn map_file(address: u32, size: u32, file: &File, offset: u64) -> io::Result<()> {
+    let wanted = std::ptr::without_provenance_mut(address as usize);
+    let offset = offset.try_into().map_err(io::Error::other)?;
+    let (protection, flags) = (PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED);
+    // SAFETY: the caller guarantees that no Rust value lives there.
+    let mapped = unsafe { mmap(wanted, size as usize, protection, flags, file.as_raw_fd(), offset) };
     if mapped == wanted { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 

@@ -14,10 +14,12 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("CharLowerBuffA", 8, char_lower_buffer as extern "stdcall" fn(_, _) -> _),
         export("CharLowerA", 4, char_lower as extern "stdcall" fn(_) -> _),
+        export("IsCharAlphaA", 4, is_char_alpha as extern "stdcall" fn(_) -> _),
         export("IsCharAlphaNumericA", 4, is_char_alphanumeric as extern "stdcall" fn(_) -> _),
         export("CharNextA", 4, char_next as extern "stdcall" fn(_) -> _),
         export("CharPrevA", 8, char_previous as extern "stdcall" fn(_, _) -> _),
         export("CharUpperA", 4, char_upper as extern "stdcall" fn(_) -> _),
+        export("CharUpperBuffA", 8, char_upper_buffer as extern "stdcall" fn(_, _) -> _),
         export("DrawTextA", 20, draw_text as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("DrawTextExA", 24, draw_text_ex as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export_c("wsprintfA", wsprintf as extern "C" fn(_, _) -> _),
@@ -150,18 +152,31 @@ extern "stdcall" fn char_lower(text: u32) -> u32 {
 
 /// The same for this many characters. Returns how many.
 extern "stdcall" fn char_lower_buffer(text: Address, size: u32) -> u32 {
+    change_buffer(text, size, lowercase)
+}
+
+/// As `CharLowerBuffA`.
+extern "stdcall" fn char_upper_buffer(text: Address, size: u32) -> u32 {
+    change_buffer(text, size, uppercase)
+}
+
+fn change_buffer(text: Address, size: u32, change: fn(u8) -> u8) -> u32 {
     let mut bytes = vec![0; size.min(MAX_TEXT) as usize];
     if text.read(&mut bytes).is_err() {
         return 0;
     }
-    bytes.iter_mut().for_each(|byte| *byte = lowercase(*byte));
+    bytes.iter_mut().for_each(|byte| *byte = change(*byte));
     // It was read from there.
     let _ = text.write(&bytes);
     size
 }
 
 /// Letters with accents count too.
-extern "stdcall" fn is_char_alphanumeric(character: u32) -> i32 {
+extern "stdcall" fn is_char_alpha(character: u32) -> i32 {
     let byte = character.to_le_bytes()[0];
-    (byte.is_ascii_digit() || uppercase(byte) != byte || lowercase(byte) != byte).into()
+    (uppercase(byte) != byte || lowercase(byte) != byte).into()
+}
+
+extern "stdcall" fn is_char_alphanumeric(character: u32) -> i32 {
+    (character.to_le_bytes()[0].is_ascii_digit() || is_char_alpha(character) != 0).into()
 }
