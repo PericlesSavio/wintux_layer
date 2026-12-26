@@ -87,8 +87,13 @@ pub fn exports() -> Vec<Export> {
         export_c("strncmp", strncmp as extern "C" fn(_, _, _) -> _),
         export_c("strncpy", strncpy as extern "C" fn(_, _, _) -> _),
         export_c("strrchr", strrchr as extern "C" fn(_, _) -> _),
+        export_c("strpbrk", strpbrk as extern "C" fn(_, _) -> _),
         export_c("strstr", strstr as extern "C" fn(_, _) -> _),
         export_c("strtod", strtod as extern "C" fn(_, _) -> _),
+        export_c("strtol", strtol as extern "C" fn(_, _, _) -> _),
+        export_c("strtoul", strtoul as extern "C" fn(_, _, _) -> _),
+        export_c("vsprintf", print_to_text as extern "C" fn(_, _, _) -> _),
+        export_c("wcslen", wcslen as extern "C" fn(_) -> _),
         export_c("wcstombs", wide_to_bytes as extern "C" fn(_, _, _) -> _),
         export_c("tolower", tolower as extern "C" fn(_) -> _),
         export_c("toupper", toupper as extern "C" fn(_) -> _),
@@ -508,6 +513,19 @@ extern "C" fn strrchr(text: Address, character: i32) -> Address {
     find(text, |bytes| bytes.iter().rposition(|&byte| byte == character.to_le_bytes()[0]))
 }
 
+/// The first character of a text that is one of these, or null.
+extern "C" fn strpbrk(text: Address, wanted: Address) -> Address {
+    let Some(wanted) = read_text(wanted) else { return NULL };
+    find(text, |bytes| bytes.iter().position(|byte| wanted.contains(byte)))
+}
+
+/// How many characters of 16 bits a text has, without its final zero.
+extern "C" fn wcslen(text: Address) -> u32 {
+    let mut unit = [0; 2];
+    let is_character = |&at: &u32| text.after(at * 2).and_then(|place| place.read(&mut unit)).is_ok() && unit != [0; 2];
+    u32::try_from((0..u32::MAX / 2).take_while(is_character).count()).unwrap_or(0)
+}
+
 extern "C" fn itoa(value: i32, to: Address, base: u32) -> Address {
     let bits = value.cast_unsigned();
     let (mut rest, is_negative) = if base == 10 { (value.unsigned_abs(), value < 0) } else { (bits, false) };
@@ -529,6 +547,41 @@ extern "C" fn atoi(text: Address) -> i32 {
     })
 }
 
+/// Reads the number of `strtol` and `strtoul`, tells where it ends, and gives it without its sign.
+fn read_whole(text: Address, end: Address, base: u32) -> (u64, bool) {
+    let is_base = base == 0 || (2..=36).contains(&base);
+    let found = read_text(text).filter(|_| is_base).and_then(|text| scan::whole_without_sign(&text, base));
+    let (value, is_negative, size) = found.unwrap_or((0, false, 0));
+    if end != NULL {
+        let _ = end.write_u32(text.0.wrapping_add(u32::try_from(size).unwrap_or(0)));
+    }
+    (value, is_negative)
+}
+
+/// The nearest number, for one that does not fit.
+fn out_of_range(nearest: u32) -> u32 {
+    const ERANGE: u32 = 34;
+    let _ = errno().write_u32(ERANGE);
+    nearest
+}
+
+extern "C" fn strtol(text: Address, end: Address, base: u32) -> u32 {
+    let (value, is_negative) = read_whole(text, end, base);
+    let limit = if is_negative { i32::MIN } else { i32::MAX }.unsigned_abs();
+    let value = u32::try_from(value).ok().filter(|&value| value <= limit).unwrap_or_else(|| out_of_range(limit));
+    if is_negative { value.wrapping_neg() } else { value }
+}
+
+/// A negative number goes around.
+extern "C" fn strtoul(text: Address, end: Address, base: u32) -> u32 {
+    let (value, is_negative) = read_whole(text, end, base);
+    match u32::try_from(value) {
+        Ok(value) if is_negative => value.wrapping_neg(),
+        Ok(value) => value,
+        Err(_) => out_of_range(u32::MAX),
+    }
+}
+
 extern "C" fn atof(text: Address) -> f64 {
     strtod(text, NULL)
 }
@@ -546,8 +599,8 @@ extern "C" fn strtod(text: Address, end: Address) -> f64 {
 }
 
 /// The values, one after the other in the stack of the program.
-struct Stack {
-    next: Address,
+pub(super) struct Stack {
+    pub next: Address,
 }
 
 impl Values for Stack {

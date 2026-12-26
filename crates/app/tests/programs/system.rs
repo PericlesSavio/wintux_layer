@@ -162,7 +162,7 @@ unsafe fn computer() {
             ICInfo(u32::from_le_bytes(*b"vidc"), u32::from_le_bytes(*b"iv41"), null::<u8>().cast_mut()) == 0,
         );
         let mut lobby = 7;
-        check("no network", DirectPlayLobbyCreateA(0, &mut lobby, 0, 0, 0) == 0x8877_00FA && lobby == 0);
+        check("lobby", DirectPlayLobbyCreateA(0, &mut lobby, 0, 0, 0) == 0 && lobby != 0);
         check("multiply and divide", MulDiv(10, 96, 72) == 13 && MulDiv(-3, 1, 2) == -2 && MulDiv(1, 1, 0) == -1);
         check("one drive", GetLogicalDrives() == 4);
         check("its kind", GetDriveTypeA(c"C:\\".as_ptr()) == 3 && GetDriveTypeA(null()) == 3);

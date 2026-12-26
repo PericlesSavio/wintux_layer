@@ -7,6 +7,7 @@ use crate::guest::{Address, BadAddress};
 pub fn exports() -> Vec<Export> {
     vec![
         export("CopyRect", 8, copy_rect as extern "stdcall" fn(_, _) -> _),
+        export("EqualRect", 8, equal_rect as extern "stdcall" fn(_, _) -> _),
         export("InflateRect", 12, inflate_rect as extern "stdcall" fn(_, _, _) -> _),
         export("IntersectRect", 12, intersect_rect as extern "stdcall" fn(_, _, _) -> _),
         export("IsRectEmpty", 4, is_rect_empty as extern "stdcall" fn(_) -> _),
@@ -31,6 +32,10 @@ const fn is_empty([left, top, right, bottom]: Rect) -> bool {
 
 extern "stdcall" fn is_rect_empty(rect: Address) -> i32 {
     read(rect).is_ok_and(is_empty).into()
+}
+
+extern "stdcall" fn equal_rect(first: Address, second: Address) -> i32 {
+    read(first).and_then(|first| Ok(first == read(second)?)).unwrap_or(false).into()
 }
 
 extern "stdcall" fn set_rect_empty(rect: Address) -> i32 {

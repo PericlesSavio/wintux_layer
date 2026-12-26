@@ -117,6 +117,13 @@ impl Format {
         }
     }
 
+    /// Turns a row around, from left to right.
+    pub fn mirror(self, row: &mut [u8]) {
+        // The bytes of each pixel are turned around twice, and stay in their order.
+        row.reverse();
+        row.chunks_exact_mut(self.bytes() as usize).for_each(<[u8]>::reverse);
+    }
+
     /// Copies a row into another one, stretching it if the sizes differ. Pixels with the value `key` stay as they are.
     pub fn copy(self, to: &mut [u8], from: &[u8], key: Option<u32>) {
         if key.is_none() && to.len() == from.len() {
@@ -211,6 +218,15 @@ mod tests {
         let mut row = [0; 4];
         Format::Rgb565.copy(&mut row, &[1, 2, 3, 4], Some(0x0201));
         assert_eq!(row, [0, 0, 3, 4]);
+    }
+
+    #[test]
+    fn mirror_turns_the_pixels_and_not_their_bytes() {
+        let mut row = [1, 2, 3, 4, 5, 6];
+        Format::Rgb565.mirror(&mut row);
+        assert_eq!(row, [5, 6, 3, 4, 1, 2]);
+        Format::Rgb888.mirror(&mut row);
+        assert_eq!(row, [4, 1, 2, 5, 6, 3]);
     }
 
     #[test]

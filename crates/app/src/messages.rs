@@ -3,7 +3,7 @@
 #![deny(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use wintux_core::cursor::Cursor;
@@ -108,8 +108,20 @@ pub const WS_CHILD: u32 = 0x4000_0000;
 /// Where the buttons are in `DIMOUSESTATE`, after the three axes, in the order of `Button`.
 const MOUSE_BUTTONS: std::ops::Range<u8> = 12..16;
 
+/// A message that another thread sent, and waits for the answer of.
+pub struct Sent {
+    pub message: Message,
+    sender: u32,
+    answer: Answer,
+}
+
+/// Empty until the window answers.
+pub type Answer = Arc<OnceLock<u32>>;
+
 /// The messages that wait for one thread.
 struct Queue {
+    /// They come before the ones that were posted.
+    sent: VecDeque<Sent>,
     messages: VecDeque<Message>,
     /// The code of `PostQuitMessage`.
     quit: Option<u32>,
@@ -342,11 +354,49 @@ impl Windows {
             self.capture = None;
         }
         self.timers.retain(|timer| timer.window != handle);
-        self.queues.values_mut().for_each(|queue| queue.messages.retain(|message| message.window != handle));
+        let mut unanswered: Vec<Sent> = Vec::new();
+        for queue in self.queues.values_mut() {
+            queue.messages.retain(|message| message.window != handle);
+            let sent = std::mem::take(&mut queue.sent);
+            let (lost, kept): (VecDeque<Sent>, _) = sent.into_iter().partition(|sent| sent.message.window == handle);
+            queue.sent = kept;
+            unanswered.extend(lost);
+        }
+        unanswered.iter().for_each(|sent| self.answer(sent, 0));
+    }
+
+    /// The windows of a thread do not outlive it.
+    pub fn end_thread(&mut self, thread: u32) {
+        let owned: Vec<u32> =
+            self.windows.iter().filter(|(_, window)| window.thread == thread).map(|(&handle, _)| handle).collect();
+        owned.into_iter().for_each(|handle| self.remove(handle));
+        self.queues.remove(&thread);
+    }
+
+    /// Gives a message to the thread of its window, which answers it when it looks for messages.
+    pub fn send(&mut self, owner: u32, sender: u32, message: Message) -> Answer {
+        let answer = Answer::default();
+        let queue = self.queue(owner);
+        queue.sent.push_back(Sent { message, sender, answer: Arc::clone(&answer) });
+        queue.changed.set();
+        answer
+    }
+
+    /// The next message that other threads sent to this one.
+    pub fn next_sent(&mut self, thread: u32) -> Option<Sent> {
+        self.queue(thread).sent.pop_front()
+    }
+
+    /// Wakes the thread that sent a message, with the answer.
+    pub fn answer(&mut self, sent: &Sent, value: u32) {
+        // Each one is answered once.
+        let _ = sent.answer.set(value);
+        self.queue(sent.sender).changed.set();
     }
 
     fn queue(&mut self, thread: u32) -> &mut Queue {
         self.queues.entry(thread).or_insert_with(|| Queue {
+            sent: VecDeque::new(),
             messages: VecDeque::new(),
             quit: None,
             changed: Arc::new(Signal::new(false, false)),

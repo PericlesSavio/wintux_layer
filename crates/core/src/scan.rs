@@ -4,9 +4,9 @@ fn skip_spaces(text: &[u8]) -> usize {
     text.iter().take_while(|byte| matches!(byte, b' ' | 9..=13)).count()
 }
 
-/// A whole number at the start of a text, after any spaces, and where it ends. Base zero is told by how it is written.
-#[must_use]
-pub fn whole(text: &[u8], base: u32) -> Option<(i64, usize)> {
+/// How a whole number starts, after any spaces: whether it is negative, where its digits are, and its base. Base zero is
+/// told by how it is written.
+fn start_of_whole(text: &[u8], base: u32) -> (bool, usize, u32) {
     let mut at = skip_spaces(text);
     let is_negative = text.get(at) == Some(&b'-');
     at += usize::from(matches!(text.get(at), Some(b'-' | b'+')));
@@ -20,11 +20,30 @@ pub fn whole(text: &[u8], base: u32) -> Option<(i64, usize)> {
         0 => 10,
         base => base,
     };
+    (is_negative, at, base)
+}
+
+/// A whole number at the start of a text, and where it ends. What does not fit goes around.
+#[must_use]
+pub fn whole(text: &[u8], base: u32) -> Option<(i64, usize)> {
+    let (is_negative, at, base) = start_of_whole(text, base);
     let digits = text[at..].iter().map_while(|&byte| char::from(byte).to_digit(base));
     let (value, count) = digits.fold((0i64, 0), |(value, count), digit| {
         (value.wrapping_mul(base.into()).wrapping_add(digit.into()), count + 1)
     });
     (count > 0).then_some((if is_negative { value.wrapping_neg() } else { value }, at + count))
+}
+
+/// A whole number at the start of a text, without its sign, whether it is negative, and where it ends. What does not fit
+/// is the highest number.
+#[must_use]
+pub fn whole_without_sign(text: &[u8], base: u32) -> Option<(u64, bool, usize)> {
+    let (is_negative, at, base) = start_of_whole(text, base);
+    let digits = text[at..].iter().map_while(|&byte| char::from(byte).to_digit(base));
+    let (value, count) = digits.fold((0u64, 0), |(value, count), digit| {
+        (value.saturating_mul(base.into()).saturating_add(digit.into()), count + 1)
+    });
+    (count > 0).then_some((value, is_negative, at + count))
 }
 
 /// A number with a point or an exponent at the start of a text, after any spaces, and where it ends.
@@ -134,6 +153,8 @@ mod tests {
         assert_eq!(whole(b"0x", 0), Some((0, 1)));
         assert_eq!(whole(b"017", 0), Some((15, 3)));
         assert_eq!((whole(b"-", 10), whole(b"x", 10), whole(b"", 10)), (None, None, None));
+        assert_eq!(whole_without_sign(b" -0x1Fz", 16), Some((31, true, 6)));
+        assert_eq!(whole_without_sign(b"99999999999999999999999", 10), Some((u64::MAX, false, 23)));
     }
 
     #[test]

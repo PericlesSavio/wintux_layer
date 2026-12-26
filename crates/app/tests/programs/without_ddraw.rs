@@ -20,6 +20,7 @@ unsafe extern "stdcall" {
     fn GetWindow(window: u32, relation: u32) -> u32;
     fn InflateRect(rect: *mut [i32; 4], x: i32, y: i32) -> i32;
     fn IntersectRect(to: *mut [i32; 4], first: *const [i32; 4], second: *const [i32; 4]) -> i32;
+    fn EqualRect(first: *const [i32; 4], second: *const [i32; 4]) -> i32;
     fn IsRectEmpty(rect: *const [i32; 4]) -> i32;
     fn MapWindowPoints(from: u32, to: u32, points: *mut [i32; 2], count: u32) -> u32;
     fn ReleaseDC(window: u32, context: u32) -> i32;
@@ -134,6 +135,7 @@ unsafe fn numbers() {
         check("intersect", both == 1 && rect == [5, 6, 10, 10]);
         let none = IntersectRect(&mut rect, &[0, 0, 10, 10], &[10, 0, 20, 20]);
         check("no intersection", none == 0 && rect == [0; 4] && IsRectEmpty(&rect) == 1);
+        check("equal", EqualRect(&rect, &[0; 4]) == 1 && EqualRect(&rect, &[0, 0, 0, 1]) == 0);
         check("union", UnionRect(&mut rect, &[0, 0, 0, 0], &[5, 6, 20, 20]) == 1 && rect == [5, 6, 20, 20]);
 
         let atom = GlobalAddAtomA(c"Game".as_ptr());

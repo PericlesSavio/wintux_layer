@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.2 - 2026-12-26
+
+- Hazard is playable, and closes without an error: `CloseWindow` was missing.
+- Icewind Dale is playable, alone. It needs its DVD.
+- Critical sections work at any address, for games that pack their structures, and `EqualRect` and `OpenIcon` exist.
+- Programs send messages to windows of other threads, which end together with their thread.
+- `Blt` turns pictures around, from left to right and upside down.
+- Games that prepare DirectPlay even for one player can start a match, connected to nobody. There is still no network:
+  the README explains it.
+- Nine small functions that StarCraft may call exist, with the same answers as Wine: `strtol`, `strtoul`, `strpbrk`,
+  `wcslen`, `vsprintf`, `RegDeleteValueA`, `RectInRegion`, `GetCurrentObject` and `GetWindowTextLengthA`.
+- `FormatMessageA` gives the text of an error, in English, and fills in the models of the program. StarCraft, Take No
+  Prisoners and Enemy Infestation may ask for it when something fails.
+- The help of the program leads to the list of the tested games, instead of saying that very few run.
+- The compatibility list says what its columns mean and how Total Annihilation must be installed, has the notes in the
+  order of its table, and the concessions and the tests that were missing.
+
 ## 0.4.1 - 2026-12-25
 
 - Dark Colony is playable, with its videos. Its music needs its disc.
@@ -21,7 +38,8 @@
 
 ## 0.4.0 - 2026-12-24
 
-- Restricted Area (ReBuild 1.13) is playable, with its films, and Outlive too. Both are played alone: there is no network.
+- Restricted Area (ReBuild 1.13) is playable, with its films, and Outlive too. Both are played alone: there is no
+  network.
 - NightStone is playable, without its opening films, which are in MPEG-1.
 - Broken Sword, Warrior Dragon, The Broken Land and Enemy Infestation are playable.
 - Akuma: Demon Spawn is playable, without its films, which another program plays. Its music needs its disc.
@@ -114,8 +132,9 @@
 
 - The volume is changed with `PageUp` and `PageDown` and muted with `Delete`, instead of `Ctrl+Alt+Up`, `Ctrl+Alt+Down`
   and `Ctrl+Alt+M`: the game sees Ctrl before the key that makes it a shortcut, and many games use Ctrl.
-- The keys of the shortcuts can be changed in their own menu, Shortcuts, even to a key alone: it lists them, and the next keys
-  pressed after one is clicked become its own. They are saved for all the games in `~/.config/wintux/shortcuts.conf`.
+- The keys of the shortcuts can be changed in their own menu, Shortcuts, even to a key alone: it lists them, and the
+  next keys pressed after one is clicked become its own. They are saved for all the games in
+  `~/.config/wintux/shortcuts.conf`.
 - The window shows the volume over the game for a moment when it changes, also in the full screen, instead of in its
   title.
 - The Game menu lists the games played last, up to 8, by their folders, and opens them with their saved disc. The list
@@ -139,10 +158,11 @@
 - In a window, a game that puts the mouse back in the same place again and again, to read how far it goes, no longer
   holds the pointer: it reaches the menu, and the game still sees how far it went. In the full screen, nothing changes.
 - Age of Empires starts a match of a campaign. New pieces: files seen in memory, the size and kind of memory
-  (`VirtualQuery`), text, lines, fonts and palettes of GDI drawn on the surfaces of DirectDraw, text in rectangles (`DrawText`), the display modes and the abilities of DirectDraw and DirectSound,
-  comparing texts, temporary files in `C:\WINDOWS\TEMP`, the files and memory of Windows 3.1 (`OpenFile`, `_lread`,
-  `GlobalAlloc`), `.wav` files read with `mmio`, the keyboard at any moment, and more of the system. Its minimap is
-  drawn: a block of `GlobalAlloc` made moveable can grow in another place later.
+  (`VirtualQuery`), text, lines, fonts and palettes of GDI drawn on the surfaces of DirectDraw, text in rectangles
+  (`DrawText`), the display modes and the abilities of DirectDraw and DirectSound, comparing texts, temporary files in
+  `C:\WINDOWS\TEMP`, the files and memory of Windows 3.1 (`OpenFile`, `_lread`, `GlobalAlloc`), `.wav` files read with
+  `mmio`, the keyboard at any moment, and more of the system. Its minimap is drawn: a block of `GlobalAlloc` made
+  moveable can grow in another place later.
 - Music of MIDI files is played, through the sequencer of `mciSendCommandA`, by a synthesizer of WinTux with the
   instruments of a SoundFont bank of the system (FluidR3 GM) or of the user. Age of Empires plays its music.
 - TrueType fonts, such as Arial, are drawn with Liberation Sans, which has the same sizes, read and drawn by WinTux
@@ -219,8 +239,8 @@
 - The game is in a window, whose size can be changed. `--full-screen` changes that, `--window` is the opposite, and
   `--save` keeps either of them for the game.
 - `wintux` alone opens a window where a game is chosen.
-- Only 32-bit Windows programs are opened. For MS-DOS, 16-bit, 64-bit, .NET and other files, a warning says what the file
-  is.
+- Only 32-bit Windows programs are opened. For MS-DOS, 16-bit, 64-bit, .NET and other files, a warning says what the
+  file is.
 - `wintux --volume PERCENT GAME.EXE`: plays with a part of the volume, from 0 to 100. `--mute` is the same as 0.
 - While a game runs, `Ctrl+Alt+Up`, `Ctrl+Alt+Down` and `Ctrl+Alt+M` change its volume, and `Alt+Enter` changes between
   the full screen and a window.

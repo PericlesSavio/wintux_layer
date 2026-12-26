@@ -274,6 +274,16 @@ unsafe fn in_8_bits(draw: Object, window: u32) -> ! {
             call!(back, 5, &[200, 100, 208, 108] => *const Rect, sprite => Object, null() => *const Rect,
             0x8000 | WAIT => u32, null() => *const u32),
         );
+        // From right to left, and also upside down.
+        for (left, effects) in [(300, 2), (310, 6)] {
+            let mut details = [0u32; 25];
+            (details[0], details[1]) = (100, effects);
+            done(
+                "mirrored",
+                call!(back, 5, &[left, 100, left + 4, 104] => *const Rect, sprite => Object, null() => *const Rect,
+                0x8800 | WAIT => u32, details.as_ptr() => *const u32),
+            );
+        }
         check(
             "outside",
             call!(back, 7, 638 => u32, 0 => u32, sprite => Object, null() => *const Rect, 0 => u32) == 0x8876_0096,

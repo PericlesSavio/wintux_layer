@@ -73,6 +73,27 @@ extern "stdcall" fn refuses(_window: u32, number: u32, _first: u32, _second: u32
     if number == 1 { u32::MAX } else { 1 }
 }
 
+/// Sends to the window of the first thread, which sends back to the one of this thread before it answers.
+extern "stdcall" fn sends(window: u32) -> u32 {
+    // SAFETY: every pointer is valid during its call, and the other thread waits for this one.
+    unsafe {
+        let own = CreateWindowExA(0, c"Echo".as_ptr(), null(), 0, 0, 0, 9, 9, 0, 0, 1, 0);
+        SendMessageA(window, 0x402, own, 7)
+    }
+}
+
+/// Answers another thread only with what a window of that thread answers.
+extern "stdcall" fn echo(window: u32, number: u32, first: u32, second: u32) -> u32 {
+    // SAFETY: the functions take numbers.
+    unsafe {
+        match number {
+            0x402 => SendMessageA(first, 0x403, second, GetCurrentThreadId()),
+            0x403 => first * 100 + u32::from(second != GetCurrentThreadId()),
+            _ => DefWindowProcA(window, number, first, second),
+        }
+    }
+}
+
 extern "stdcall" fn posts(window: u32) -> u32 {
     // SAFETY: the functions take numbers.
     unsafe {
@@ -196,6 +217,17 @@ extern "C" fn start() -> ! {
         let mut id = 0;
         CloseHandle(CreateThread(0, 0, posts, window, 0, &mut id));
         check("wait", GetMessageA(&mut message, 0, 0, 0) == 1 && message[1..4] == [0x400, 5, 6]);
+
+        check("echo", RegisterClassA(&class(c"Echo", echo)) != 0);
+        let own = create(c"Echo".as_ptr(), 0);
+        let other = CreateThread(0, 0, sends, own, 0, &mut id);
+        let (mut code, mut tries) = (0, 0);
+        while WaitForSingleObject(other, 5) != 0 && tries < 1000 {
+            PeekMessageA(&mut message, 0, 0, 0, 1);
+            tries += 1;
+        }
+        check("sent by a thread", GetExitCodeThread(other, &mut code) != 0 && code == 701);
+        DestroyWindow(own);
 
         hooks(window);
         check("hide", ShowWindow(window, 0) != 0 && ShowWindow(window, 5) == 0);

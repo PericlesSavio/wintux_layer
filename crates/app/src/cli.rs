@@ -16,7 +16,7 @@ Usage: wintux
        wintux GAME.EXE [ARGUMENT]...
        wintux OPTION
 
-Runs Windows games on Linux. For now, very few games run.
+Runs 32-bit Windows games on Linux. The list of the ones that were tested is in docs/COMPATIBILITY.md, in the source.
 The game sees its own folder as drive C:. Without a game, a window opens where one can be chosen.
 The options to run a game may also come after it. The other arguments, and all of them after '--', are for the game.
 

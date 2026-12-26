@@ -36,6 +36,25 @@ const TIMEOUT: u32 = 258;
 const ROUNDS: u32 = 20_000;
 
 static mut SECTION: [u32; 6] = [0; 6];
+/// With a section that starts at its third byte, as the packed structures of Icewind Dale have.
+static mut PACKED: [u32; 7] = [0; 7];
+static mut PACKED_COUNTER: u32 = 0;
+
+fn packed() -> *mut [u32; 6] {
+    (&raw mut PACKED).cast::<u8>().wrapping_add(2).cast()
+}
+
+extern "stdcall" fn count_packed(_: u32) -> u32 {
+    for _ in 0..ROUNDS {
+        // SAFETY: only who has the section changes the counter.
+        unsafe {
+            EnterCriticalSection(packed());
+            write_volatile(&raw mut PACKED_COUNTER, read_volatile(&raw const PACKED_COUNTER) + 1);
+            LeaveCriticalSection(packed());
+        }
+    }
+    0
+}
 static mut INSISTED: u32 = 0;
 static mut COUNTER: u32 = 0;
 static mut SLOT: u32 = 0;
@@ -232,6 +251,17 @@ extern "C" fn start() -> ! {
         LeaveCriticalSection(&raw mut SECTION);
         check("the insistent ends", WaitForSingleObject(insistent, INFINITE) == 0);
         DeleteCriticalSection(&raw mut SECTION);
+
+        write_volatile(&raw mut PACKED, [0x5555_5555; 7]);
+        InitializeCriticalSection(packed());
+        let packers = [0, 1].map(|_| CreateThread(0, 0, count_packed, 0, 0, null_mut()));
+        for packer in packers {
+            check("packed ends", WaitForSingleObject(packer, INFINITE) == 0);
+        }
+        check("packed", read_volatile(&raw const PACKED_COUNTER) == 2 * ROUNDS);
+        DeleteCriticalSection(packed());
+        let kept = read_volatile(&raw const PACKED);
+        check("around it", kept[0] & 0xFFFF == 0x5555 && kept[6] >> 16 == 0x5555);
 
         // With a flag that Windows does not look at, as the library of C of Revenant gives.
         let nested = CreateThread(0, 0, nest, 5, 1, null_mut());

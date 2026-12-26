@@ -37,6 +37,8 @@ fn drawing_in_8_bits_appears_on_the_screen() {
             (101..105, 50..54) => sprite(x - 101, y - 50).unwrap_or(7),
             (110..114, 50..54) => sprite(x - 110, y - 50).unwrap_or(0),
             (200..208, 100..108) => sprite((x - 200) / 2, (y - 100) / 2).unwrap_or(7),
+            (300..304, 100..104) => sprite(303 - x, y - 100).unwrap_or(7),
+            (310..314, 100..104) => sprite(313 - x, 103 - y).unwrap_or(7),
             _ => 7,
         };
         assert_eq!(color, palette(value), "at {x}, {y}");

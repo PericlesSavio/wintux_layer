@@ -11,6 +11,7 @@ pub(super) mod heaps;
 mod libraries;
 pub mod mapping;
 mod memory;
+mod messages;
 mod old_files;
 pub(super) mod process;
 mod profiles;
@@ -45,6 +46,7 @@ pub fn exports() -> Vec<Export> {
     all.extend(mapping::exports());
     all.extend(old_files::exports());
     all.extend(memory::exports());
+    all.extend(messages::exports());
     all.extend(process::exports());
     all.extend(profiles::exports());
     all.extend(search::exports());

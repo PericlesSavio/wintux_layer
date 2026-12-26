@@ -392,6 +392,7 @@ pub fn exit(code: u32) -> ! {
         api::exit(code);
     }
     modules::notify(Reason::ThreadEnds);
+    state::get().windows().end_thread(teb::get(teb::THREAD_ID));
     // SAFETY: the thread is inside `wintux_enter`. The functions left behind are the ones of the game,
     // `begin` and `ExitThread`, which own nothing.
     unsafe { wintux_leave(code) }

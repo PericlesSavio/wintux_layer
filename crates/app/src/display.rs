@@ -102,6 +102,13 @@ pub struct Area {
     pub height: u32,
 }
 
+/// Which sides change places in a copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mirror {
+    pub left_right: bool,
+    pub up_down: bool,
+}
+
 impl Surface {
     pub fn whole(&self) -> Area {
         Area { x: 0, y: 0, width: self.width, height: self.height }
@@ -138,14 +145,24 @@ impl Surface {
     }
 
     /// Copies from another surface with the same format, or from this one, stretching if the sizes differ.
-    pub fn copy(&self, to: Area, source: &Self, from: Area, key: Option<u32>) -> Result<(), BadAddress> {
+    pub fn copy(
+        &self,
+        to: Area,
+        source: &Self,
+        from: Area,
+        key: Option<u32>,
+        mirror: Mirror,
+    ) -> Result<(), BadAddress> {
         // All of it before writing: the two may be the same place.
-        let data = source.read(from)?;
+        let mut data = source.read(from)?;
         let from_row = (from.width * source.format.bytes()) as usize;
+        if mirror.left_right {
+            data.chunks_exact_mut(from_row).for_each(|row| source.format.mirror(row));
+        }
         let mut row = vec![0; (to.width * self.format.bytes()) as usize];
         for y in 0..to.height {
             let start = (y * from.height / to.height) as usize * from_row;
-            let target = self.address(to.x, to.y + y)?;
+            let target = self.address(to.x, to.y + if mirror.up_down { to.height - 1 - y } else { y })?;
             if key.is_some() {
                 target.read(&mut row)?;
             }

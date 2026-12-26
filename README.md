@@ -7,7 +7,7 @@ Layer implements only its calls to Windows. It is not an emulator, and not a rep
 
 ## Compatibility
 
-**35 games are playable: see the
+**37 games are playable: see the
 [compatibility list](https://github.com/PericlesSavio/wintux_layer/blob/main/docs/COMPATIBILITY.md)**, with what each one
 needs and what is missing. Other games are likely to stop at something that is not implemented yet.
 
@@ -41,14 +41,24 @@ for the game, and so is everything after `--`.
 - The menu, in English, Portuguese or Spanish, opens a game (also one of the last played), chooses its disc, and changes
   the sound, the screen, the fixes and the shortcuts.
 - Shortcuts, which the game does not see: `Alt+Enter` full screen, `PageUp` and `PageDown` volume, `Delete` mute, `F12`
-  a picture of the screen, in `~/Pictures/wintux`. Other keys can be chosen in the menu **Shortcuts**.
+  a picture of the screen, in the folder `wintux` of your pictures. Other keys can be chosen in the menu **Shortcuts**.
 - Closing the window asks the game to close, so that it can save; closing it again ends it at once.
 - When a game stops because of an error, a box says where its report was saved, in `~/.local/state/wintux`.
 
 ### Discs
 
-The disc of a game is in drive `D:`: an `.iso`, a `.cue` with its `.bin`, or a folder. Only a `.cue` has the music
-tracks of the disc. Protected discs are not supported.
+The disc of a game is in drive `D:`: an `.iso`, a `.bin`, a `.cue` with its files, or a folder. Only a `.cue` has the
+music tracks of the disc. Protected discs are not supported.
+
+### Network and the pretend room
+
+There is no network: games are played alone, and multiplayer does not work. But some games of the time prepare a room
+of DirectPlay, the part of DirectX for multiplayer, even for one player. Without it, their menu opens, but no match
+starts. Icewind Dale is one of them.
+
+For these games, WinTux Layer pretends that there is a room. When the game asks for a connection to nobody, the answer
+is yes, and it goes on with its only player. Nothing leaves the computer: no connection is opened. A real one, such as
+TCP/IP or a modem, is refused. It works by itself, with nothing to turn on.
 
 ### Requirements
 
@@ -89,8 +99,8 @@ itself.
 ## Layout
 
 - `.github/workflows/release.yml`: makes a release, with the program, for each tag `v*`.
-- `assets`: what goes inside the executable: the letters of the menu, and its texts in `i18n`, one file for each
-  language besides English, which is in the code.
+- `assets`: what goes inside the executable: the letters of the menu, the fonts for the games, and the texts of the
+  menu in `i18n`, one file for each language besides English, which is in the code.
 - `crates/app`: the `wintux` executable.
 - `crates/core`: logic without `unsafe` code and without access to the system.
 - `docs`: the compatibility list.
@@ -98,10 +108,10 @@ itself.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). The letters of the menu are from [Spleen](https://github.com/fcambus/spleen), by
-Frederic Cambus, with [its own license](assets/fonts/spleen-LICENSE.txt). The TrueType fonts that games ask for, and
-do not bring, are drawn with [Liberation Sans](https://github.com/liberationfonts/liberation-fonts), under the
-[SIL Open Font License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media Video 9, of VP3 and of
-Indeo 3 are from [FFmpeg](https://ffmpeg.org), under the LGPL, version 2.1 or later.
+GPL-3.0-or-later. See [LICENSE](LICENSE). The letters of the menu are from [Spleen](https://github.com/fcambus/spleen),
+by Frederic Cambus, with [its own license](assets/fonts/spleen-LICENSE.txt). The TrueType fonts that games ask for, and
+do not bring, are drawn with [Liberation Sans](https://github.com/liberationfonts/liberation-fonts), under the [SIL Open
+Font License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media Video 9, of VP3 and of Indeo 3 are from
+[FFmpeg](https://ffmpeg.org), under the LGPL, version 2.1 or later.
 
 Copyright (C) 2026 Péricles S.

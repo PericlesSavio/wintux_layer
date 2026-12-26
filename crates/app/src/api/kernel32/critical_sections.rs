@@ -20,7 +20,7 @@ pub fn exports() -> Vec<Export> {
 
 /// `CRITICAL_SECTION`: debug information, lock count, recursion count, owner, semaphore and spin count.
 const SIZE: usize = 24;
-const LOCK_COUNT: usize = 4;
+const LOCK_COUNT: u32 = 4;
 const RECURSION: u32 = 8;
 const OWNER: u32 = 12;
 /// Where Windows keeps a semaphore and the spin count, we keep two numbers: the turn of who has the section, or of the
@@ -38,11 +38,16 @@ fn must_work<T>(result: Result<T, BadAddress>) -> T {
     })
 }
 
+/// Some games pack their structures, and have sections at addresses that are not multiples of four, where Linux does not
+/// wait. The fields are then up to three bytes earlier: they stay inside the section, as the first one is not used.
+fn aligned(section: Address) -> Address {
+    Address(section.0 & !3)
+}
+
 extern "stdcall" fn initialize(section: Address) {
-    let mut fields = [0; SIZE];
+    must_work(section.write(&[0; SIZE]));
     // Windows counts from minus one.
-    fields[LOCK_COUNT..LOCK_COUNT + 4].fill(0xFF);
-    must_work(section.write(&fields));
+    must_work(aligned(section).after(LOCK_COUNT).and_then(|count| count.write_u32(u32::MAX)));
 }
 
 extern "stdcall" fn delete(section: Address) {
@@ -50,7 +55,7 @@ extern "stdcall" fn delete(section: Address) {
 }
 
 extern "stdcall" fn enter(section: Address) {
-    must_work(try_enter(section));
+    must_work(try_enter(aligned(section)));
 }
 
 fn try_enter(section: Address) -> Result<(), BadAddress> {
@@ -80,7 +85,7 @@ fn try_enter(section: Address) -> Result<(), BadAddress> {
 }
 
 extern "stdcall" fn leave(section: Address) {
-    must_work(try_leave(section));
+    must_work(try_leave(aligned(section)));
 }
 
 fn try_leave(section: Address) -> Result<(), BadAddress> {

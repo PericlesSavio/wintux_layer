@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::api::com::{Failure, code, count, free, new_object, refuse_interface};
 use crate::api::{Export, Interface, export};
-use crate::guest::Address;
+use crate::guest::{Address, BadAddress};
 
 pub fn exports() -> Vec<Export> {
     vec![
@@ -25,13 +25,9 @@ extern "stdcall" fn enumerate(_function: u32, _context: u32) -> u32 {
     0
 }
 
-/// No lobby, from which games are started over a network.
+/// The same lobby as by COM. Icewind Dale does not start a game, even for one player, without it.
 extern "stdcall" fn lobby_create(_provider: u32, to: Address, _outer: u32, _data: u32, _size: u32) -> u32 {
-    if to != Address(0) {
-        // Nothing else to do if it cannot be written.
-        let _ = to.write_u32(0);
-    }
-    UNAVAILABLE
+    code(new_lobby(to))
 }
 
 /// `CLSID_DirectPlayLobby`, as it is in memory.
@@ -69,6 +65,7 @@ const LOBBY: Interface = Interface {
             export("QueryInterface", 12, lobby_query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
+            export("CreateCompoundAddress", 20, create_address as extern "stdcall" fn(_, _, _, _, _) -> _),
             export("GetConnectionSettings", 16, not_lobbied as extern "stdcall" fn(_, _, _, _) -> _),
         ]
     },
@@ -172,6 +169,7 @@ const PLAY: Interface = Interface {
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
             export("EnumConnections", 20, enumerate_connections as extern "stdcall" fn(_, _, _, _, _) -> _),
+            export("InitializeConnection", 12, initialize_connection as extern "stdcall" fn(_, _, _) -> _),
             export("Close", 4, close as extern "stdcall" fn(_) -> _),
             export("GetPlayerAddress", 16, get_player_address as extern "stdcall" fn(_, _, _, _) -> _),
             export("CreatePlayer", 28, without_session_7 as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
@@ -252,6 +250,82 @@ extern "stdcall" fn enumerate_connections(
     0
 }
 
+/// `DPERR_BUFFERTOOSMALL`.
+const BUFFER_TOO_SMALL: u32 = 0x8877_001E;
+
+/// `DPAID_TotalSize` and `DPAID_ServiceProvider`, the parts of an address that we read or write ourselves.
+const TOTAL_SIZE: [u8; 16] = *b"\x60\xf5\x18\x13\x2c\x91\xd0\x11\x9d\xaa\x00\xa0\xc9\x0a\x43\xcb";
+const SERVICE_PROVIDER: [u8; 16] = *b"\xc0\x16\xd9\x07\xaf\xe0\xcf\x11\x9c\x4e\x00\xa0\xc9\x05\x42\x5e";
+/// Each part starts with what it is, in 16 bytes, and its size.
+const PART_HEADER: u32 = 20;
+/// An address is a few names and numbers; a larger one is a mistake.
+const LARGEST_ADDRESS: usize = 0x1_0000;
+
+/// Joins the parts of an address: first the size of all, then the ones of the game.
+extern "stdcall" fn create_address(_lobby: u32, parts: Address, count: u32, to: Address, size: Address) -> u32 {
+    code(join_address(parts, count).map_err(Failure::from).and_then(|address| {
+        let length = u32::try_from(address.len()).unwrap_or(u32::MAX);
+        let given = size.read_u32()?;
+        size.write_u32(length)?;
+        if to == Address(0) || given < length {
+            return Err(Failure(BUFFER_TOO_SMALL));
+        }
+        Ok(to.write(&address)?)
+    }))
+}
+
+fn join_address(parts: Address, count: u32) -> Result<Vec<u8>, BadAddress> {
+    let mut address = [&TOTAL_SIZE[..], &4u32.to_le_bytes(), &[0; 4]].concat();
+    for index in 0..count {
+        let part = parts.after(index.checked_mul(24).ok_or(BadAddress)?)?;
+        let mut kind = [0; 16];
+        part.read(&mut kind)?;
+        let [size, data] = part.after(16)?.read_numbers()?;
+        if size as usize > LARGEST_ADDRESS || address.len() > LARGEST_ADDRESS {
+            return Err(BadAddress);
+        }
+        let mut bytes = vec![0; size as usize];
+        Address(data).read(&mut bytes)?;
+        address.extend_from_slice(&kind);
+        address.extend_from_slice(&size.to_le_bytes());
+        address.extend_from_slice(&bytes);
+    }
+    let total = u32::try_from(address.len()).map_err(|_| BadAddress)?;
+    let place = PART_HEADER as usize;
+    address[place..place + 4].copy_from_slice(&total.to_le_bytes());
+    Ok(address)
+}
+
+/// Only the connection to nobody, with a provider that is all zeros, exists: with it a game is played alone.
+extern "stdcall" fn initialize_connection(play: u32, address: Address, _flags: u32) -> u32 {
+    if !objects().contains_key(&play) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    match provider(address) {
+        Ok(Some([0, 0, 0, 0])) => 0,
+        Ok(_) => UNAVAILABLE,
+        Err(BadAddress) => Failure::INVALID_PARAMETERS.0,
+    }
+}
+
+/// How an address made by `create_address` says that the other computers are reached.
+fn provider(address: Address) -> Result<Option<[u32; 4]>, BadAddress> {
+    let total = address.after(PART_HEADER)?.read_u32()?;
+    let mut at = 0;
+    while at < total {
+        let part = address.after(at)?;
+        let mut kind = [0; 16];
+        part.read(&mut kind)?;
+        let data = part.after(PART_HEADER)?;
+        if kind == SERVICE_PROVIDER {
+            return data.read_numbers().map(Some);
+        }
+        let size = part.after(16)?.read_u32()?;
+        at = size.checked_add(PART_HEADER).and_then(|size| at.checked_add(size)).ok_or(BadAddress)?;
+    }
+    Ok(None)
+}
+
 /// The first number of the interfaces of the lobby: `IUnknown`, and `IDirectPlayLobby`, `2` and `3`, with their `A`.
 const LOBBY_INTERFACES: [u32; 7] = [0, 0xAF46_5C71, 0x26C6_6A70, 0x0194_C220, 0x1BB4_AF80, 0x2DB7_2490, 0x2DB7_2491];
 
@@ -291,7 +365,9 @@ extern "stdcall" fn not_lobbied(_lobby: u32, _application: u32, _to: Address, _s
     NOT_LOBBIED
 }
 
-/// No way to play over a network: the same answer as for the lobby.
-extern "stdcall" fn create(_provider: u32, to: Address, outer: u32) -> u32 {
-    lobby_create(0, to, outer, 0, 0)
+/// No way to play over a network.
+extern "stdcall" fn create(_provider: u32, to: Address, _outer: u32) -> u32 {
+    // Nothing else to do if it cannot be written.
+    let _ = to.write_u32(0);
+    UNAVAILABLE
 }

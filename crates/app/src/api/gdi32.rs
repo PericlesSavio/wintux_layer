@@ -38,6 +38,8 @@ pub fn exports() -> Vec<Export> {
         export("MoveToEx", 16, move_to as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetCurrentPositionEx", 8, get_current_position as extern "stdcall" fn(_, _) -> _),
         export("DeleteObject", 4, delete_object as extern "stdcall" fn(_) -> _),
+        export("RectInRegion", 8, rect_in_region as extern "stdcall" fn(_, _) -> _),
+        export("GetCurrentObject", 8, get_current_object as extern "stdcall" fn(_, _) -> _),
         export("SelectClipRgn", 8, select_clip_rgn as extern "stdcall" fn(_, _) -> _),
         export("SelectObject", 8, select_object as extern "stdcall" fn(_, _) -> _),
         export("SetBkColor", 8, set_bk_color as extern "stdcall" fn(_, _) -> _),
@@ -548,6 +550,36 @@ extern "stdcall" fn select_object(context: u32, object: u32) -> u32 {
         None => return 0,
     };
     std::mem::replace(field, object)
+}
+
+/// Whether some part of a rectangle is inside a region. The sides may come in any order.
+extern "stdcall" fn rect_in_region(region: u32, rect: Address) -> i32 {
+    let Some(&Object::Region(region)) = state::get().gdi().objects.get(&region) else { return 0 };
+    let Ok(rect) = rect.read_numbers::<4>() else { return 0 };
+    let in_order =
+        |[left, top, right, bottom]: [i32; 4]| [left.min(right), top.min(bottom), left.max(right), top.max(bottom)];
+    let [left, top, right, bottom] = in_order(region);
+    let rect = in_order(rect.map(u32::cast_signed));
+    (left.max(rect[0]) < right.min(rect[2]) && top.max(rect[1]) < bottom.min(rect[3])).into()
+}
+
+/// What is selected of a kind of object.
+extern "stdcall" fn get_current_object(context: u32, kind: u32) -> u32 {
+    let mut gdi = state::get().gdi();
+    let palette = gdi.chosen.unwrap_or(STOCK_PALETTE);
+    let Ok(context) = gdi.context(context) else { return 0 };
+    match kind {
+        1 => context.pen,
+        2 => context.brush,
+        5 => palette,
+        6 => context.font,
+        7 if let Some(bitmap) = context.bitmap => bitmap,
+        _ => {
+            drop(gdi);
+            state::get().report.add_not_found(format!("gdi32.dll: GetCurrentObject, of the kind {kind}"));
+            0
+        }
+    }
 }
 
 extern "stdcall" fn select_clip_rgn(context: u32, region: u32) -> u32 {

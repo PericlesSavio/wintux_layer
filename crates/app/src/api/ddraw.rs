@@ -11,7 +11,7 @@ use crate::api::com::{Failure, code, count, free, new_object, query_interface, r
 use crate::api::{Export, Interface, d3d, d3d7, export, gdi32, user32};
 use crate::call::call_game;
 use crate::clock;
-use crate::display::{Area, Clipper, Display, GamePalette, Mode, Surface, new_version};
+use crate::display::{Area, Clipper, Display, GamePalette, Mirror, Mode, Surface, new_version};
 use crate::guest::Address;
 use crate::linux::Access;
 use crate::state;
@@ -1284,15 +1284,22 @@ extern "stdcall" fn get_palette(surface: u32, to: Address) -> u32 {
 // Flags of `Blt`.
 const ASYNC: u32 = 0x0200;
 const COLOR_FILL: u32 = 0x0400;
+const WITH_EFFECTS: u32 = 0x0800;
 const KEY_SOURCE: u32 = 0x8000;
 const KEY_SOURCE_OVERRIDE: u32 = 0x1_0000;
 const WAIT: u32 = 0x0100_0000;
 // Positions in `DDBLTFX`.
+const EFFECTS: u32 = 4;
 const FILL_COLOR: u32 = 80;
 const OVERRIDE_KEY: u32 = 92;
 
 extern "stdcall" fn blt(target: u32, to: Address, source: u32, from: Address, flags: u32, effects: Address) -> u32 {
-    code(match flags & !(ASYNC | WAIT) {
+    let mirror = match read_mirror(flags, effects) {
+        Ok(mirror) => mirror,
+        Err(failure) => return failure.0,
+    };
+    let copy = |target, source, plan: &dyn Fn(&Surface, &Surface) -> Plan| copy_mirrored(target, source, mirror, plan);
+    code(match flags & !(ASYNC | WAIT | WITH_EFFECTS) {
         COLOR_FILL => effects.after(FILL_COLOR).and_then(Address::read_u32).map_err(Failure::from).and_then(|color| {
             with_surface(target, |target| {
                 can_draw(target)?;
@@ -1300,17 +1307,31 @@ extern "stdcall" fn blt(target: u32, to: Address, source: u32, from: Address, fl
                 Ok(target.fill(read_area(target, to)?, color)?)
             })
         }),
-        0 => copy(target, source, |target, source| Ok((read_area(target, to)?, read_area(source, from)?, None))),
-        KEY_SOURCE => copy(target, source, |target, source| {
+        0 => copy(target, source, &|target, source| Ok((read_area(target, to)?, read_area(source, from)?, None))),
+        KEY_SOURCE => copy(target, source, &|target, source| {
             let key = source.key.ok_or(Failure::NO_COLOR_KEY)?;
             Ok((read_area(target, to)?, read_area(source, from)?, Some(key)))
         }),
-        KEY_SOURCE_OVERRIDE => copy(target, source, |target, source| {
+        KEY_SOURCE_OVERRIDE => copy(target, source, &|target, source| {
             let key = effects.after(OVERRIDE_KEY)?.read_u32()?;
             Ok((read_area(target, to)?, read_area(source, from)?, Some(key)))
         }),
         other => Err(unsupported(&format!("Blt with the flags {other:#x}"))),
     })
+}
+
+/// The effects of `Blt` that we have: to change the sides, as Icewind Dale does with who walks to the other side.
+fn read_mirror(flags: u32, effects: Address) -> Result<Mirror, Failure> {
+    const LEFT_RIGHT: u32 = 0x02;
+    const UP_DOWN: u32 = 0x04;
+    if flags & WITH_EFFECTS == 0 {
+        return Ok(Mirror::default());
+    }
+    let asked = effects.after(EFFECTS)?.read_u32()?;
+    if asked & !(LEFT_RIGHT | UP_DOWN) != 0 {
+        return Err(unsupported(&format!("Blt with the effects {asked:#x}")));
+    }
+    Ok(Mirror { left_right: asked & LEFT_RIGHT != 0, up_down: asked & UP_DOWN != 0 })
 }
 
 extern "stdcall" fn blt_fast(target: u32, x: i32, y: i32, source: u32, from: Address, flags: u32) -> u32 {
@@ -1341,11 +1362,19 @@ fn can_draw(surface: &Surface) -> Result<(), Failure> {
     if surface.is_locked { Err(Failure::SURFACE_BUSY) } else { Ok(()) }
 }
 
-/// Copies between surfaces. `plan` chooses where to, where from and the color that is not copied.
-pub fn copy(
+/// Where to copy to, where from and the color that is not copied.
+pub type Plan = Result<(Area, Area, Option<u32>), Failure>;
+
+/// Copies between surfaces.
+pub fn copy(target: u32, source: u32, plan: impl FnOnce(&Surface, &Surface) -> Plan) -> Result<(), Failure> {
+    copy_mirrored(target, source, Mirror::default(), plan)
+}
+
+fn copy_mirrored(
     target: u32,
     source: u32,
-    plan: impl FnOnce(&Surface, &Surface) -> Result<(Area, Area, Option<u32>), Failure>,
+    mirror: Mirror,
+    plan: impl FnOnce(&Surface, &Surface) -> Plan,
 ) -> Result<(), Failure> {
     mark_changed(target);
     let display = state::get().display();
@@ -1357,7 +1386,7 @@ pub fn copy(
         return Err(unsupported("copy between formats"));
     }
     let (to, from, key) = plan(target, source)?;
-    Ok(target.copy(to, source, from, key)?)
+    Ok(target.copy(to, source, from, key, mirror)?)
 }
 
 /// Copies all of a surface to another one, stretched if their sizes differ (`IDirect3DTexture2::Load`).

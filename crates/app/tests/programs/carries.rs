@@ -43,6 +43,8 @@ unsafe extern "stdcall" {
     fn GetCursorPos(to: *mut [i32; 2]) -> i32;
     fn GetForegroundWindow() -> u32;
     fn GetKeyState(key: i32) -> i16;
+    fn CloseWindow(window: u32) -> i32;
+    fn OpenIcon(window: u32) -> i32;
     fn IsIconic(window: u32) -> i32;
     fn KillTimer(window: u32, number: u32) -> i32;
     fn LoadAcceleratorsA(module: u32, name: u32) -> u32;
@@ -195,7 +197,8 @@ unsafe fn window() {
         let inside = CreateWindowExA(0, c"Game".as_ptr(), null(), 0x5000_0000, 0, 0, 9, 9, window, 0, 0, 0);
         check("forget it", UnregisterClassA(c"Game".as_ptr(), 0) == 1 && create() == 0);
         check("focus", SetFocus(other) == window && GetForegroundWindow() == other && SetFocus(window) == other);
-        check("icon", IsIconic(window) == 0);
+        check("close", CloseWindow(window) == 1 && CloseWindow(7) == 0 && IsWindow(window) == 1);
+        check("icon", IsIconic(window) == 0 && OpenIcon(window) == 1 && OpenIcon(7) == 0);
         check("parent", GetParent(inside) == window && IsChild(window, inside) == 1 && IsChild(other, inside) == 0);
         check("visible", IsWindowVisible(inside) == 1 && IsWindow(inside) == 1 && IsWindow(7) == 0);
         check("no menu", SetMenu(window, 0) == 1 && SetMenu(7, 0) == 0);

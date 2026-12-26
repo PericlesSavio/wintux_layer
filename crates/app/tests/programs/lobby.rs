@@ -57,7 +57,7 @@ const DRAW_CLASS: [u8; 16] = *b"\xe0\x0e\xb7\xd7\x40\x43\xcf\x11\xb0\x63\x00\x20
 const DRAW_7: [u8; 16] = *b"\xc0\x5e\xe6\x15\x9c\x3b\xd2\x11\xb9\x2f\x00\x60\x97\x97\xea\x5b";
 const SURFACE_7: [u8; 16] = *b"\x80\x5a\x67\x06\x9b\x3b\xd2\x11\xb9\x2f\x00\x60\x97\x97\xea\x5b";
 const CREATE_SURFACE: usize = 6;
-const INITIALIZE_DRAW: usize = 10;
+const INITIALIZE_DRAW: usize = 18;
 const TEST_COOPERATIVE_LEVEL: usize = 26;
 /// `IID_IDirectInput7A` and `GUID_SysMouse`.
 const INPUT_7: [u8; 16] = *b"\x84\xb6\x4c\x9a\x6d\x23\xd3\x11\x8e\x9d\x00\xc0\x4f\x68\x44\xae";
@@ -67,6 +67,13 @@ const SEND_EX: usize = 49;
 const INITIALIZE_SOUND: usize = 10;
 const ENUMERATE_CONNECTIONS: usize = 35;
 const CLOSE: usize = 4;
+const CREATE_ADDRESS: usize = 14;
+const INITIALIZE_CONNECTION: usize = 38;
+/// `DPAID_ServiceProvider`, and the one of TCP/IP.
+const SERVICE_PROVIDER: [u32; 4] = [0x07D9_16C0, 0x11CF_E0AF, 0xA000_4E9C, 0x5E42_05C9];
+const TCP_IP: [u32; 4] = [0x36E9_5EE0, 0x11CF_8577, 0x8000_0C96, 0x824E_53C7];
+const BUFFER_TOO_SMALL: u32 = 0x8877_001E;
+const UNAVAILABLE: u32 = 0x8877_00FA;
 const GET_PLAYER_ADDRESS: usize = 18;
 const QUERY_INTERFACE: usize = 0;
 const RELEASE: usize = 2;
@@ -120,6 +127,24 @@ extern "C" fn start() -> ! {
         let sent = call!(play, SEND_EX, 0 => u32, 0 => u32, 0x600 => u32, 0 => u32, 0 => u32, 0 => u32, 1000 => u32,
             0 => u32, 0 => u32);
         check("nowhere to send", sent == UNINITIALIZED);
+        let mut lobby: Object = null_mut();
+        check("lobby again", CoCreateInstance(&LOBBY, 0, 1, &LOBBY_A, &mut lobby) == 0);
+        // Alone, and over TCP/IP, which does not exist.
+        for (provider, answer) in [([0; 4], 0), (TCP_IP, UNAVAILABLE)] {
+            let mut part = [0; 6];
+            part[..4].copy_from_slice(&SERVICE_PROVIDER);
+            part[4..].copy_from_slice(&[16, (&raw const provider) as u32]);
+            let (mut address, mut size) = ([0u32; 15], 0u32);
+            let asked = call!(lobby, CREATE_ADDRESS, &part => *const [u32; 6], 1 => u32, null_mut() => *mut [u32; 15],
+                &mut size => *mut u32);
+            check("size of the address", asked == BUFFER_TOO_SMALL && size == 60);
+            let made = call!(lobby, CREATE_ADDRESS, &part => *const [u32; 6], 1 => u32, &mut address => *mut [u32; 15],
+                &mut size => *mut u32);
+            check("address", made == 0 && address[5] == 60 && address[6] == SERVICE_PROVIDER[0] && address[10] == 16);
+            let chosen = call!(play, INITIALIZE_CONNECTION, &address => *const [u32; 15], 0 => u32);
+            check("only alone", chosen == answer);
+        }
+        check("lobby released", call!(lobby, RELEASE) == 0);
         check("closed", call!(play, CLOSE) == 0);
         check("play released", call!(play, RELEASE) == 0);
         let mut sound: Object = null_mut();

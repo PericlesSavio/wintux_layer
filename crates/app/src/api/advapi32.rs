@@ -25,6 +25,7 @@ pub fn exports() -> Vec<Export> {
     let mut exports = vec![
         export("RegCreateKeyA", 12, create_old_key as extern "stdcall" fn(_, _, _) -> _),
         export("RegEnumKeyA", 16, enumerate_key as extern "stdcall" fn(_, _, _, _) -> _),
+        export("RegDeleteValueA", 8, delete_value as extern "stdcall" fn(_, _) -> _),
         export("RegFlushKey", 4, flush_key as extern "stdcall" fn(_) -> _),
         export("GetUserNameA", 8, get_user_name as extern "stdcall" fn(_, _) -> _),
         export("RegCloseKey", 4, close_key as extern "stdcall" fn(_) -> _),
@@ -328,6 +329,14 @@ extern "stdcall" fn set_value(key: u32, name: Address, _reserved: u32, kind: u32
         data.read(&mut bytes)?;
         let stored = state::get().registry().set(&path, &name, Value { kind, data: bytes });
         stored.then(keep).ok_or(Error::FILE_NOT_FOUND)
+    }))
+}
+
+extern "stdcall" fn delete_value(key: u32, name: Address) -> u32 {
+    code(path_of(key).and_then(|path| {
+        let name = read_name(name)?;
+        let was_there = state::get().registry().remove(&path, &name);
+        was_there.then(keep).ok_or(Error::FILE_NOT_FOUND)
     }))
 }
 

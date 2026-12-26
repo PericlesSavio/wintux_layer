@@ -36,7 +36,6 @@ use crate::messages::{
     WM_DISPLAYCHANGE, WM_KILLFOCUS, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_QUIT,
     WM_SETCURSOR, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WS_CHILD, WS_VISIBLE, Window, pair,
 };
-use crate::report;
 use crate::state;
 use crate::teb;
 use crate::window;
@@ -64,6 +63,7 @@ pub fn exports() -> Vec<Export> {
         export("GetClassInfoA", 12, get_class_info as extern "stdcall" fn(_, _, _) -> _),
         export("FindWindowA", 8, find_window as extern "stdcall" fn(_, _) -> _),
         export("GetFocus", 0, get_focus as extern "stdcall" fn() -> _),
+        export("GetWindowTextLengthA", 4, get_window_text_length as extern "stdcall" fn(_) -> _),
         export("GetWindowTextA", 12, get_window_text as extern "stdcall" fn(_, _, _) -> _),
         export("SetWindowTextA", 8, set_window_text as extern "stdcall" fn(_, _) -> _),
         export("ClientToScreen", 8, client_to_screen as extern "stdcall" fn(_, _) -> _),
@@ -90,6 +90,8 @@ pub fn exports() -> Vec<Export> {
         export("GetWindowLongA", 8, get_window_long as extern "stdcall" fn(_, _) -> _),
         export("GetWindowThreadProcessId", 8, get_window_thread_process_id as extern "stdcall" fn(_, _) -> _),
         export("InvalidateRect", 12, invalidate_rect as extern "stdcall" fn(_, _, _) -> _),
+        export("CloseWindow", 4, close_window as extern "stdcall" fn(_) -> _),
+        export("OpenIcon", 4, open_icon as extern "stdcall" fn(_) -> _),
         export("IsIconic", 4, is_iconic as extern "stdcall" fn(_) -> _),
         export("KillTimer", 8, kill_timer as extern "stdcall" fn(_, _) -> _),
         export("LoadCursorA", 8, load_shared as extern "stdcall" fn(_, _) -> _),
@@ -296,10 +298,38 @@ fn send(window: u32, number: u32, first: u32, second: u32) -> u32 {
     let found = state::get().windows().get(window).map(|window| (window.procedure, window.thread));
     let Some((procedure, owner)) = found else { return 0 };
     if owner != thread() {
-        report::fail(&format!("the program sent message {number:#x} to a window of another thread, not supported yet"));
-        report::end(1);
+        return send_to_other(owner, Message { window, number, first, second, ..Message::default() });
     }
     call_game(procedure, [window, number, first, second])
+}
+
+/// Waits until the thread of the window answers. Meanwhile, this one answers what others send to it, which may be
+/// what the other thread waits for.
+fn send_to_other(owner: u32, message: Message) -> u32 {
+    let answer = state::get().windows().send(owner, thread(), message);
+    loop {
+        answer_sent();
+        let changed = state::get().windows().changed(thread());
+        if let Some(&answer) = answer.get() {
+            // It may have been set for a message too.
+            changed.set();
+            return answer;
+        }
+        crate::thread::waiting(|| changed.wait(None));
+        crate::thread::end_if_asked();
+    }
+}
+
+/// Answers the messages that other threads sent to this one. Called where it looks for messages, without any lock.
+fn answer_sent() {
+    loop {
+        // The lock must not be held while the game runs.
+        let sent = state::get().windows().next_sent(thread());
+        let Some(sent) = sent else { return };
+        let Message { window, number, first, second, .. } = sent.message;
+        let value = send(window, number, first, second);
+        state::get().windows().answer(&sent, value);
+    }
 }
 
 extern "stdcall" fn send_message(window: u32, number: u32, first: u32, second: u32) -> u32 {
@@ -356,6 +386,7 @@ fn read_message(from: Address) -> Result<Message, BadAddress> {
 extern "stdcall" fn get_message(to: Address, window: u32, first: u32, last: u32) -> i32 {
     let filter = Filter { window, first, last };
     loop {
+        answer_sent();
         let (message, changed, limit) = {
             let mut windows = state::get().windows();
             let message = windows.next(thread(), filter, true);
@@ -381,6 +412,7 @@ extern "stdcall" fn peek_message(to: Address, window: u32, first: u32, last: u32
     const PM_REMOVE: u32 = 1;
     let filter = Filter { window, first, last };
     let must_remove = flags & PM_REMOVE != 0;
+    answer_sent();
     let message = loop {
         let message = state::get().windows().next(thread(), filter, must_remove);
         let Some(found) = message else { break None };
@@ -541,6 +573,10 @@ extern "stdcall" fn get_window_text(window: u32, to: Address, size: i32) -> i32 
         return 0;
     }
     send_message(window, WM_GETTEXT, size.cast_unsigned(), to.0).cast_signed()
+}
+
+extern "stdcall" fn get_window_text_length(window: u32) -> u32 {
+    send_message(window, WM_GETTEXTLENGTH, 0, 0)
 }
 
 extern "stdcall" fn set_window_text(window: u32, text: Address) -> i32 {
@@ -859,6 +895,16 @@ extern "stdcall" fn get_async_key_state(code: i32) -> i16 {
     const IS_DOWN: i16 = i16::MIN;
     let Ok(code) = u8::try_from(code) else { return 0 };
     if state::get().windows().is_down_now(code) { IS_DOWN } else { 0 }
+}
+
+/// Despite its name, it asks for the window to be reduced to an icon, which never happens here.
+extern "stdcall" fn close_window(window: u32) -> i32 {
+    success(exists(window))
+}
+
+/// Nothing to restore: no window is ever reduced to an icon.
+extern "stdcall" fn open_icon(window: u32) -> i32 {
+    success(exists(window))
 }
 
 /// No window is ever reduced to an icon.
@@ -1370,6 +1416,7 @@ extern "stdcall" fn message_box(_window: u32, message: Address, title: Address, 
 extern "stdcall" fn wait_message() -> i32 {
     let any = Filter { window: 0, first: 0, last: 0 };
     loop {
+        answer_sent();
         let (message, changed, limit) = {
             let mut windows = state::get().windows();
             let message = windows.next(thread(), any, false);

@@ -25,6 +25,9 @@ impl Error {
     pub const BAD_LENGTH: Self = Self(24);
     pub const NOT_SUPPORTED: Self = Self(50);
     pub const FILE_EXISTS: Self = Self(80);
+    pub const NO_WORK_DONE: Self = Self(235);
+    pub const MESSAGE_NOT_FOUND: Self = Self(317);
+    pub const RESOURCE_DATA_NOT_FOUND: Self = Self(1812);
     pub const NO_ASSOCIATION: Self = Self(1155);
     pub const INVALID_PARAMETER: Self = Self(87);
     pub const DISK_FULL: Self = Self(112);

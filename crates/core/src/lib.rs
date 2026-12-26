@@ -30,6 +30,7 @@ pub mod keys;
 pub mod known;
 pub mod matrix;
 pub mod menu;
+pub mod message;
 pub mod midi;
 pub mod midi_stream;
 pub mod mp3;

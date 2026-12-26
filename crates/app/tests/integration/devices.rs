@@ -354,6 +354,12 @@ fn the_c_library_of_visual_cpp_2013_has_what_ogg_vorbis_needs() {
     run(&[], &compile_exe("c_library", &empty_folder("devices_c_library")));
 }
 
+/// Its answers were compared with the ones of Wine 11.23, where the same program passes.
+#[test]
+fn small_functions_give_the_answers_of_windows() {
+    run(&[], &compile_exe("exact", &empty_folder("devices_exact")));
+}
+
 #[test]
 fn the_c_library_of_windows_98_works_whatever_the_precision_of_the_program() {
     run(&[], &compile_exe("visual_c6", &empty_folder("devices_visual_c6")));

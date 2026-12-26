@@ -167,6 +167,7 @@ extern "stdcall" fn wait_for_objects(count: u32, handles: Address, all: i32, mil
     let end = time_limit(milliseconds).and_then(|limit| Instant::now().checked_add(limit));
     crate::thread::end_if_asked();
     loop {
+        super::answer_sent();
         let (has_message, changed, until_timer) = {
             let mut windows = state::get().windows();
             let has_message = windows.next(thread(), any, false).is_some();
