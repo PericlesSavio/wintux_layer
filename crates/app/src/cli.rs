@@ -17,7 +17,8 @@ Usage: wintux
        wintux OPTION
 
 Runs 32-bit Windows games on Linux. The list of the ones that were tested is in docs/COMPATIBILITY.md, in the source.
-The game sees its own folder as drive C:. Without a game, a window opens where one can be chosen.
+The game sees its own folder as drive C:. Without a game, a window opens with the ones that were already played, where
+one can be chosen and its options changed.
 The options to run a game may also come after it. The other arguments, and all of them after '--', are for the game.
 
 While it runs, Alt+Enter changes between the full screen and a window, PageUp and PageDown change the volume, Delete

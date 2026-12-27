@@ -439,7 +439,14 @@ pub enum Action {
     DiscInRegistry,
     /// Hides the pointer of the mouse over the game, or lets the game show it.
     HidePointer,
+    /// Saves how the game is now, for the next times.
     Save,
+    /// Forgets what was saved for the game.
+    DeleteProfile,
+    /// Opens the game that is chosen in the grid.
+    OpenChosen,
+    /// Takes the game that is chosen out of the grid.
+    RemoveChosen,
     Quit,
     /// Saves the picture of the game, as it is shown, in a file.
     Capture,

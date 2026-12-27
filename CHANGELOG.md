@@ -1,5 +1,13 @@
 # Changelog
 
+## Not released yet
+
+- Without a game, the window shows the games that were already played, with their icons, instead of a black screen.
+  There, each one is opened, has its profile changed or deleted, or is taken out of the grid.
+- The menu is always complete. What needs a game that runs is gray without one.
+- **Save options** is now **Save the profile of the game**, and there is **Delete the profile of the game**.
+- The volume, the full screen and the pointer that new games start with can be chosen, in the menu without a game.
+
 ## 0.4.2 - 2026-12-26
 
 - Hazard is playable, and closes without an error: `CloseWindow` was missing.

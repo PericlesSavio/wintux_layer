@@ -10,6 +10,10 @@
 //! volume = 27
 //! # A fix for some games: the path of the disc, when the game asks the registry for one that was never written.
 //! disc-in-registry = yes
+//!
+//! # What the games without these settings have. Also `window` and `hide-pointer`.
+//! [new games]
+//! volume = 50
 //! ```
 
 use std::fmt;
@@ -25,6 +29,19 @@ pub struct Settings {
     pub disc_in_registry: Option<bool>,
     /// The pointer of the mouse is hidden over the game, even when the game shows it.
     pub hide_pointer: Option<bool>,
+}
+
+impl Settings {
+    /// What is not set is as in these ones, except for what only makes sense for one game.
+    #[must_use]
+    pub fn or(self, others: &Self) -> Self {
+        Self {
+            window: self.window.or(others.window),
+            volume: self.volume.or(others.volume),
+            hide_pointer: self.hide_pointer.or(others.hide_pointer),
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +81,8 @@ pub const WINDOW: &str = "window";
 pub const VOLUME: &str = "volume";
 pub const DISC_IN_REGISTRY: &str = "disc-in-registry";
 pub const HIDE_POINTER: &str = "hide-pointer";
+/// The section of what new games have, until they have their own settings.
+pub const NEW_GAMES: &str = "new games";
 const YES: &str = "yes";
 const NO: &str = "no";
 
@@ -176,6 +195,35 @@ pub fn set(file: &str, game: &str, is_game: impl Fn(&str) -> bool, key: &str, va
     Some(lines.join("\n") + "\n")
 }
 
+/// The games that have a section, in order and without repetition.
+#[must_use]
+pub fn games(file: &str) -> Vec<&str> {
+    let mut games = Vec::new();
+    for line in file.lines() {
+        if let Line::Section(name) = read_line(line)
+            && name.starts_with('/')
+            && !games.contains(&name)
+        {
+            games.push(name);
+        }
+    }
+    games
+}
+
+/// Takes away what is set for a game, and also its section when it is not kept. Comments stay.
+pub fn clear(file: &str, is_game: impl Fn(&str) -> bool, keeps_section: bool) -> String {
+    let mut is_inside = false;
+    let stays = |line: &&str| match read_line(line) {
+        Line::Section(name) => {
+            is_inside = is_game(name);
+            !is_inside || keeps_section
+        }
+        Line::Setting(..) | Line::Unknown => !is_inside,
+        Line::Nothing => !is_inside || keeps_section || !line.trim().is_empty(),
+    };
+    file.lines().filter(stays).map(|line| format!("{line}\n")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +231,25 @@ mod tests {
 
     const FILE: &str = "# my games\n\n[/a/One.exe]\ncd = /discs/one = 1.iso\n[/b/[Two] #2.exe]\n  speed=9\nnothing\n\
                         cd=\n[/c/Three.exe]\n# no disc\n";
+
+    #[test]
+    fn games_are_the_sections_with_a_path() {
+        let file = "[new games]\nvolume = 5\n[/a.exe]\n[/b.exe]\n[/a.exe]\nvolume = 1\n";
+        assert_eq!(games(file), ["/a.exe", "/b.exe"]);
+        let new = read(file, |name| name == NEW_GAMES).0;
+        let of = |name: &str| read(file, |other| other == name).0.or(&new).volume;
+        assert_eq!((of("/a.exe"), of("/b.exe"), of("/c.exe")), (Some(1), Some(5), Some(5)));
+        assert!(games("").is_empty());
+    }
+
+    #[test]
+    fn what_is_set_for_a_game_is_taken_away_alone() {
+        let file = "[/a]\nvolume = 1\n\n[/b]\n# mine\nvolume = 2\nwrong\n\n[/c]\nvolume = 3\n";
+        let is_b = |name: &str| name == "/b";
+        assert_eq!(clear(file, is_b, true), "[/a]\nvolume = 1\n\n[/b]\n# mine\n\n[/c]\nvolume = 3\n");
+        assert_eq!(clear(file, is_b, false), "[/a]\nvolume = 1\n\n# mine\n[/c]\nvolume = 3\n");
+        assert_eq!(clear(file, |_| false, false), file);
+    }
 
     fn cd(file: &str, game: &str) -> Option<String> {
         read(file, |name| name == game).0.cd.map(|cd| cd.text)

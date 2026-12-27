@@ -169,6 +169,7 @@ pub fn end(code: u32) -> ! {
         if notes.failure.is_none()
             && state.program.is_game()
             && window::is_shown()
+            && window::keeps_profile()
             && let Err(error) = crate::run::save_current()
         {
             eprintln!("wintux: the options were not saved: {error}");

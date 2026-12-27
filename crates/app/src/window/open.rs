@@ -18,8 +18,10 @@ use wintux_core::{folders, pe, recent};
 
 use super::Window;
 use super::menu::language;
+use crate::cli::Options;
 use crate::folder::Disc;
-use crate::{report, run, state};
+use crate::settings::Section;
+use crate::{report, run, settings, state};
 
 #[derive(Clone, Copy)]
 pub(super) enum Wanted {
@@ -37,6 +39,7 @@ impl Window {
         if self.choice.is_some() {
             return Ok(());
         }
+        self.choice_for = self.chosen_section();
         let (sender, choice) = mpsc::channel();
         // Nobody may be waiting any more, if the game ended.
         std::thread::Builder::new().stack_size(0x4_0000).spawn(move || _ = sender.send(ask(wanted)))?;
@@ -62,10 +65,7 @@ impl Window {
         let texts = Texts::of(&language());
         match (result, wanted) {
             (Ok(None), _) => Ok(()),
-            (Ok(Some(file)), Wanted::Game) => {
-                let reason = change_to(&file, self.disc.as_deref(), texts);
-                self.refuse(&file, &reason, texts.not_opened)
-            }
+            (Ok(Some(file)), Wanted::Game) => self.open_file(&file),
             (Ok(Some(file)), Wanted::Disc | Wanted::DiscFolder) => self.use_disc(file, texts),
             (Err(error), _) => {
                 eprintln!("wintux: no window to choose a file: {error}");
@@ -97,10 +97,17 @@ impl Window {
             let reason = start_again(Some(&disc), true);
             return self.refuse(&disc, &reason, texts.no_disc);
         }
-        self.menu.disc = Some(name(&disc));
         self.set_title(&format!(" - CD: {}", name(&disc)))?;
-        self.disc = Some(disc);
-        Ok(())
+        match self.choice_for.take() {
+            Some(section) => {
+                if let Err(error) = run::save_in(&Options { disc: Some(disc), ..Options::default() }, &section) {
+                    eprintln!("wintux: the disc was not saved: {error}");
+                    self.set_title(&format!(" - {}", texts.not_saved))?;
+                }
+            }
+            None => self.disc = Some(disc),
+        }
+        self.show_profile()
     }
 
     /// Starts the game again, with the disc that it has. Goes on with the current one if that is not possible.
@@ -114,9 +121,16 @@ impl Window {
     /// Becomes another `wintux`, with one of the games played last. Goes on with this one if that is not possible.
     pub(super) fn open_recent(&mut self, index: usize) -> io::Result<()> {
         let Some(file) = self.recent.get(index).cloned() else { return Ok(()) };
+        self.open_file(&file)
+    }
+
+    /// Becomes another `wintux`, with this game. The disc that was chosen before is for a game that has none.
+    pub(super) fn open_file(&mut self, file: &Path) -> io::Result<()> {
         let texts = Texts::of(&language());
-        let reason = change_to(&file, self.disc.as_deref(), texts);
-        self.refuse(&file, &reason, texts.not_opened)
+        let saved = settings::File::open().and_then(Result::ok).and_then(|saved| saved.settings(&Section::of(file)).cd);
+        let disc = self.disc.as_deref().filter(|_| saved.is_none());
+        let reason = change_to(file, disc, texts);
+        self.refuse(file, &reason, texts.not_opened)
     }
 
     /// Says what this program is.
@@ -369,12 +383,26 @@ fn recent_file() -> Option<PathBuf> {
     Some(report::state_folder()?.join("recent"))
 }
 
-/// The games played last that are still there, without the one that runs.
-pub(super) fn recent_games() -> Vec<PathBuf> {
+/// All the games played last, without looking for them.
+pub(super) fn played_games() -> Vec<PathBuf> {
     let text = recent_file().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+    recent::read(&text).into_iter().map(PathBuf::from).collect()
+}
+
+/// The ones of the menu: the last ones that are still there, without the one that runs.
+pub(super) fn recent_games() -> Vec<PathBuf> {
     let current = &state::get().program.file;
-    let games = recent::read(&text).into_iter().map(PathBuf::from);
-    games.filter(|game| game != current && game.is_file()).collect()
+    let games = played_games().into_iter().filter(|game| game != current && game.is_file());
+    games.take(recent::IN_MENU).collect()
+}
+
+/// Takes a game out of the ones played last.
+pub(super) fn forget_played(game: &Section) {
+    let Some(file) = recent_file() else { return };
+    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    if let Err(error) = std::fs::write(&file, recent::without(&text, |path| game.is(Path::new(path)))) {
+        eprintln!("wintux: {}: {error}", file.display());
+    }
 }
 
 /// Puts the game that runs at the top of the ones played last.

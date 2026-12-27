@@ -530,6 +530,9 @@ impl Wayland {
         const LEFT: u16 = 1;
         const MOVED: u16 = 2;
         const BUTTON: u16 = 3;
+        const AXIS: u16 = 4;
+        /// Most desktops give 15 for each step of the wheel.
+        const TIMES: i32 = 4;
         let pointer = &mut self.pointer;
         match code {
             ENTERED | MOVED => {
@@ -557,6 +560,13 @@ impl Wayland {
                     _ => return Ok(false),
                 };
                 self.events.push(Event::Button { button, is_down: is_down != 0, x: pointer.x, y: pointer.y });
+            }
+            AXIS => {
+                const VERTICAL: u32 = 0;
+                let (_, axis, dots) = (event.number()?, event.number()?, event.fixed()?);
+                if axis == VERTICAL {
+                    self.events.push(Event::Wheel(dots * TIMES));
+                }
             }
             _ => {}
         }

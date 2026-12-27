@@ -5,6 +5,8 @@ Layer implements only its calls to Windows. It is not an emulator, and not a rep
 
 ![BHunter (1999) running in a window of WinTux Layer, with its menu bar](screenshots/bhunter.png)
 
+![The window without a game, with the games that were already played](screenshots/grid.png)
+
 ## Compatibility
 
 **37 games are playable: see the
@@ -23,7 +25,7 @@ tested and reviewed by the author.
 
 ## Use
 
-    wintux                                       # opens a window, where a game is chosen in the menu
+    wintux                                       # opens a window with your games, where one is chosen
     wintux GAME.EXE                              # plays, in a window whose size can be changed
     wintux --cd GAME.ISO GAME.EXE                # the same, with the disc of the game, an image or a folder, in drive D:
     wintux --full-screen GAME.EXE                # plays, in the full screen
@@ -39,7 +41,10 @@ for the game, and so is everything after `--`.
 ### In the window
 
 - The menu, in English, Portuguese or Spanish, opens a game (also one of the last played), chooses its disc, and changes
-  the sound, the screen, the fixes and the shortcuts.
+  the sound, the screen, the fixes and the shortcuts. What needs a game that runs is gray without one.
+- Without a game, the window shows the ones that were already played, with their icons, the last ones first. A click or
+  the arrows choose one, two clicks or Enter open it, and the right button has its menu. **Take out of the grid** never
+  deletes the files of the game.
 - Shortcuts, which the game does not see: `Alt+Enter` full screen, `PageUp` and `PageDown` volume, `Delete` mute, `F12`
   a picture of the screen, in the folder `wintux` of your pictures. Other keys can be chosen in the menu **Shortcuts**.
 - Closing the window asks the game to close, so that it can save; closing it again ends it at once.
@@ -68,7 +73,13 @@ FluidR3 GM, from the package `fluid-soundfont-gm` (`soundfont-fluid` in Arch), o
 
 ## Settings
 
-Each game has a section in `~/.config/wintux/games.conf`, written by `--save` and when the game ends, and editable:
+Each game has its profile: the disc, the volume, the screen, the pointer and the fixes. It is saved when the game ends,
+or by **Save the profile of the game** and `--save`. In the grid, the menus change the profile of the game that is
+chosen or, without one, what new games start with. **Delete the profile of the game** returns it to that. The profiles
+are in `~/.config/wintux/games.conf`, which can be edited:
+
+    [new games]
+    volume = 50
 
     [/home/user/games/Game.exe]
     cd = /home/user/discs/Game.iso
@@ -77,7 +88,7 @@ Each game has a section in `~/.config/wintux/games.conf`, written by `--save` an
     hide-pointer = yes
 
 `hide-pointer`, also in the menu **Screen**, hides the pointer of the system over games that draw their own. The command
-line wins over this file.
+line wins over this file, and the profile of a game over `[new games]`.
 
 The shortcuts are in `~/.config/wintux/shortcuts.conf`, for all the games. What a game keeps in the registry of Windows
 is written beside its program, in `wintux.reg`, in the format of the `.reg` files; the programs of a folder share it.

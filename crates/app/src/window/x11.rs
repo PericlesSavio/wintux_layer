@@ -219,6 +219,8 @@ impl X11 {
         const ERROR: u8 = 0;
         const BUTTON_PRESS: u8 = 4;
         const BUTTON_RELEASE: u8 = 5;
+        /// How far each step of the wheel goes.
+        const WHEEL: i32 = 60;
         const MOTION: u8 = 6;
         const MOUSE_LEFT: u8 = 8;
         const LEFT: u8 = 10;
@@ -250,6 +252,10 @@ impl X11 {
                     1 => Button::Left,
                     2 => Button::Middle,
                     3 => Button::Right,
+                    // The wheel, up and down.
+                    4 | 5 if is_down => {
+                        return Ok(Some(Event::Wheel(if event[1] == 4 { -WHEEL } else { WHEEL })));
+                    }
                     _ => return Ok(None),
                 };
                 Some(Event::Button { button, is_down, x: at(24)?, y: at(26)? })

@@ -19,6 +19,7 @@ use crate::guest::Address;
 use crate::linux::Access;
 use crate::memory::Memory;
 use crate::report::Report;
+use crate::settings::Section;
 use crate::state::{self, Program};
 use crate::thread::{self, Start};
 use crate::{capture, exception, modules, settings, window};
@@ -88,7 +89,7 @@ fn choose(options: &Options, program: &Path, folder: &Path) -> Result<Chosen, St
         save(options, program)?;
     }
     let file = settings::File::open().and_then(|file| file.map_err(|error| eprintln!("wintux: {error}")).ok());
-    let saved = file.as_ref().map(|file| file.settings(program)).unwrap_or_default();
+    let saved = file.as_ref().map(|file| file.settings(&Section::of(program))).unwrap_or_default();
     let disc = match (&options.disc, file, saved.cd) {
         (Some(disc), ..) => {
             let disc = absolute(disc)?;
@@ -110,28 +111,41 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 fn save(options: &Options, program: &Path) -> Result<(), String> {
     // The game may be opened from anywhere later, so the links in its path are not part of what is saved.
     let program = program.canonicalize().map_err(|error| error.to_string())?;
+    let file = save_in(options, &Section::of(&program))?;
+    eprintln!("wintux: saved for this game in {}", file.display());
+    Ok(())
+}
+
+/// As `save`, where the settings of a game are, or the ones of new games. Returns the file.
+pub fn save_in(options: &Options, section: &Section) -> Result<PathBuf, String> {
     let mut file = settings::File::open().ok_or("there is no folder for the settings: HOME is not set")??;
     if let Some(disc) = &options.disc {
         let disc = absolute(disc)?;
         // One that does not work is not saved.
         Disc::open(&disc)?;
-        file.set(&program, CD, disc.as_os_str())?;
+        file.set(section, CD, disc.as_os_str())?;
     }
     if let Some(window) = options.window {
-        file.set(&program, WINDOW, yes_or_no(window).as_ref())?;
+        file.set(section, WINDOW, yes_or_no(window).as_ref())?;
     }
     if let Some(volume) = options.volume {
-        file.set(&program, VOLUME, volume.to_string().as_ref())?;
+        file.set(section, VOLUME, volume.to_string().as_ref())?;
     }
     if let Some(is_on) = options.disc_in_registry {
-        file.set(&program, DISC_IN_REGISTRY, yes_or_no(is_on).as_ref())?;
+        file.set(section, DISC_IN_REGISTRY, yes_or_no(is_on).as_ref())?;
     }
     if let Some(is_hidden) = options.hide_pointer {
-        file.set(&program, HIDE_POINTER, yes_or_no(is_hidden).as_ref())?;
+        file.set(section, HIDE_POINTER, yes_or_no(is_hidden).as_ref())?;
     }
     file.save()?;
-    eprintln!("wintux: saved for this game in {}", file.path.display());
-    Ok(())
+    Ok(file.path)
+}
+
+/// Forgets what is saved for a game, which then has what new games have. Without its section it is not in the grid.
+pub fn delete_profile(section: &Section, keeps_section: bool) -> Result<(), String> {
+    let mut file = settings::File::open().ok_or("there is no folder for the settings: HOME is not set")??;
+    file.clear(section, keeps_section);
+    file.save()
 }
 
 /// Saves how the game is now: its volume, its window, its pointer and, if it was asked for, its disc.

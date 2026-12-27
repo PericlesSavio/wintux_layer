@@ -4,6 +4,7 @@
 
 mod menu;
 mod open;
+mod shelf;
 mod wayland;
 mod x11;
 
@@ -17,6 +18,13 @@ pub use open::{
 /// What the user chose in the window, which is saved when `wintux` ends.
 static IS_FULL: AtomicBool = AtomicBool::new(false);
 static HIDES_POINTER: AtomicBool = AtomicBool::new(false);
+/// Set after the user deletes the profile of the game that runs, until something is chosen again.
+static HAS_NO_PROFILE: AtomicBool = AtomicBool::new(false);
+
+/// Whether how the game is at its end is saved for the next times.
+pub fn keeps_profile() -> bool {
+    !HAS_NO_PROFILE.load(Ordering::Relaxed)
+}
 
 pub fn is_full() -> bool {
     IS_FULL.load(Ordering::Relaxed)
@@ -43,16 +51,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use wintux_core::input::{self, Button, Input, Modifiers, Owner, Shortcuts, Written};
 use wintux_core::keys::{self, Name};
-use wintux_core::menu::{Menu, Place, Texts};
+use wintux_core::menu::{Menu, Place, Subject, Texts};
 use wintux_core::pixels::Picture;
 use wintux_core::pointer::Holder;
-use wintux_core::view;
+use wintux_core::sound::Volume;
+use wintux_core::{recent, view};
 
 use crate::clock;
 use crate::graph;
 use crate::report;
+use crate::settings::Section;
 use crate::state;
 use open::Choice;
+use shelf::Shelf;
 use wayland::Wayland;
 use x11::X11;
 
@@ -83,6 +94,10 @@ pub fn run() -> io::Result<std::convert::Infallible> {
         clock::wait_for_screen();
         window.read_events()?;
         window.open_chosen()?;
+        if window.shelf.is_some() {
+            window.show_shelf(&mut shown)?;
+            continue;
+        }
         let (has_cursor, drawn, view) = {
             let windows = state::get().windows();
             let drawn = windows.drawn_cursor().filter(|_| !hides_pointer());
@@ -173,6 +188,8 @@ enum Event {
         x: i32,
         y: i32,
     },
+    /// The wheel of the mouse moved this many dots, up when it is negative.
+    Wheel(i32),
     /// The user went to another window.
     Left,
     Size {
@@ -199,6 +216,10 @@ struct Window {
     shortcuts: Shortcuts,
     /// Where the game that the user is choosing will come from.
     choice: Option<Choice>,
+    /// The game of the grid that the disc being chosen is for.
+    choice_for: Option<Section>,
+    /// The games of the user, when none runs.
+    shelf: Option<Shelf>,
     /// The disc for the game that will be chosen.
     disc: Option<PathBuf>,
     menu: Menu,
@@ -251,21 +272,21 @@ impl Window {
     fn open() -> io::Result<Self> {
         let program = &state::get().program;
         let is_full = !program.in_window;
-        let mut menu = Menu::new(Texts::of(&menu::language()), program.is_game());
+        let subject = if program.is_game() { Subject::Running } else { Subject::New };
+        let mut menu = Menu::new(Texts::of(&menu::language()), subject);
         menu.disc = program.disc.as_deref().map(open::name);
         menu.disc_in_registry = crate::api::advapi32::disc_in_registry();
         menu.hide_pointer = hides_pointer();
-        if program.is_game() {
+        let (recent, shelf) = if program.is_game() {
             open::remember_played();
-        }
-        let recent = open::recent_games();
-        // By the folder of each game, which most often has its name.
-        let name = |game: &PathBuf| {
-            game.parent()
-                .and_then(|folder| folder.file_name())
-                .map_or_else(|| open::name(game), |folder| folder.to_string_lossy().into_owned())
+            (open::recent_games(), None)
+        } else {
+            let mut played = open::played_games();
+            let shelf = Shelf::open(&played);
+            played.truncate(recent::IN_MENU);
+            (played, Some(shelf))
         };
-        menu.recent = recent.iter().map(name).collect();
+        menu.recent = recent.iter().map(|game| shelf::folder_name(game)).collect();
         menu.keys = menu::read_keys();
         IS_FULL.store(is_full, Ordering::Relaxed);
         let (screen, (width, height)) = open_screen(is_full, menu.height())?;
@@ -275,6 +296,8 @@ impl Window {
             height,
             shortcuts: Shortcuts::default(),
             choice: None,
+            choice_for: None,
+            shelf,
             disc: None,
             menu,
             top: 0,
@@ -293,6 +316,7 @@ impl Window {
         };
         window.shortcuts.keys = window.menu.keys;
         window.show_bar()?;
+        window.show_profile()?;
         Ok(window)
     }
 
@@ -375,11 +399,16 @@ impl Window {
 
     fn read_events(&mut self) -> io::Result<()> {
         for event in self.screen.events()? {
-            if let Some(input) = self.input(event)? {
+            let input = self.input(event)?;
+            if self.shelf.is_some() {
+                let place = if let Event::Button { x, y, .. } = event { (x, y) } else { (0, 0) };
+                input.map_or(Ok(()), |input| self.use_shelf(input, place))?;
+            } else if let Some(input) = input {
                 state::get().windows().receive(input, clock::milliseconds());
             }
             match event {
                 Event::Left => self.leave()?,
+                Event::Wheel(dots) => self.scroll_shelf(dots),
                 Event::Size { width, height } => {
                     (self.width, self.height) = (width, height);
                     self.screen.resize(width, height)?;
@@ -426,6 +455,11 @@ impl Window {
         Ok(())
     }
 
+    /// The volume of the game that runs or, without one, of what the menu is about.
+    fn volume(&self) -> Volume {
+        self.shelf.as_ref().map_or_else(|| state::get().sound().volume, Shelf::volume)
+    }
+
     /// For a moment after it changed, the volume is over the game, at the middle of its top. While the keys of a
     /// shortcut are chosen, what to press.
     fn show_notes(&mut self, picture: &mut Picture) {
@@ -442,7 +476,7 @@ impl Window {
             self.volume_until = None;
             return;
         }
-        let shown = self.menu.draw_volume(state::get().sound().volume.percent());
+        let shown = self.menu.draw_volume(self.volume().percent());
         picture.put(&shown, picture.width.saturating_sub(shown.width) / 2, TOP);
     }
 
