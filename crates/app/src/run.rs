@@ -21,12 +21,15 @@ use crate::memory::Memory;
 use crate::report::Report;
 use crate::state::{self, Program};
 use crate::thread::{self, Start};
-use crate::{capture, exception, modules, settings, window};
+use crate::{capture, exception, modules, settings, win16, window};
 
 /// Runs the program, which ends `wintux` when it ends. Returns only if it cannot start.
 pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<Infallible, String> {
     // The folder is found before the game starts: it must not depend on where `wintux` was called from.
     let file = absolute(program)?;
+    if win16::is_program(&file) {
+        return win16::run(&file, arguments, &options);
+    }
     let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
         return Err("this is not a file".to_owned());
     };
@@ -107,7 +110,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 }
 
 /// Saves what was asked for, for the next times.
-fn save(options: &Options, program: &Path) -> Result<(), String> {
+pub fn save(options: &Options, program: &Path) -> Result<(), String> {
     // The game may be opened from anywhere later, so the links in its path are not part of what is saved.
     let program = program.canonicalize().map_err(|error| error.to_string())?;
     let mut file = settings::File::open().ok_or("there is no folder for the settings: HOME is not set")??;

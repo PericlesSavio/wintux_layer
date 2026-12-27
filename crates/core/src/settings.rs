@@ -25,6 +25,8 @@ pub struct Settings {
     pub disc_in_registry: Option<bool>,
     /// The pointer of the mouse is hidden over the game, even when the game shows it.
     pub hide_pointer: Option<bool>,
+    /// The 16-bit programs are inside the window of `wintux`. Only in the section `WIN16`, for all of them.
+    pub win16_inside: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +66,9 @@ pub const WINDOW: &str = "window";
 pub const VOLUME: &str = "volume";
 pub const DISC_IN_REGISTRY: &str = "disc-in-registry";
 pub const HIDE_POINTER: &str = "hide-pointer";
+pub const WIN16_INSIDE: &str = "inside";
+/// The section of what is set for all the 16-bit programs.
+pub const WIN16: &str = "windows-3.x";
 const YES: &str = "yes";
 const NO: &str = "no";
 
@@ -110,10 +115,11 @@ pub fn read(file: &str, is_game: impl Fn(&str) -> bool) -> (Settings, Vec<Warnin
         match read_line(text) {
             Line::Section(name) => is_inside = is_game(name),
             Line::Setting(CD, value) if is_inside => settings.cd = Some(Value { text: value.to_owned(), line }),
-            Line::Setting(key @ (WINDOW | DISC_IN_REGISTRY | HIDE_POINTER), value) if is_inside => {
+            Line::Setting(key @ (WINDOW | DISC_IN_REGISTRY | HIDE_POINTER | WIN16_INSIDE), value) if is_inside => {
                 let (key, place) = match key {
                     WINDOW => (WINDOW, &mut settings.window),
                     DISC_IN_REGISTRY => (DISC_IN_REGISTRY, &mut settings.disc_in_registry),
+                    WIN16_INSIDE => (WIN16_INSIDE, &mut settings.win16_inside),
                     _ => (HIDE_POINTER, &mut settings.hide_pointer),
                 };
                 match value {

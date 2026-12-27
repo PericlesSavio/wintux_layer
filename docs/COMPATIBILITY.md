@@ -1,6 +1,6 @@
 # Compatibility
 
-Windows games tested with WinTux Layer. Last updated: 2026-12-26. The names lead to the page of each game on MobyGames
+Windows games tested with WinTux Layer. Last updated: 2026-12-27. The names lead to the page of each game on MobyGames
 or, when it is not there, on another site; some names and years there are different.
 
 | Game | Year | Version | Status | Test | Date | Graphics | Sound | Input | Saves |
@@ -21,6 +21,7 @@ or, when it is not there, on another site; some names and years there are differ
 | [Hexplore](https://www.mobygames.com/game/3304/hexplore/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes |
 | [Icarus: Sanctuary of the Gods](https://www.mobygames.com/game/3278/icarus-sanctuary-of-the-gods/) | 1998 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 640x480, 16 bits, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes |
 | [Icewind Dale](https://www.mobygames.com/game/1898/icewind-dale/) | 2000 | 0.4.2 | Playable, no bugs found | Quick | 2026-12-26 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes |
+| [JezzBall](https://www.mobygames.com/game/25921/jezzball/) | 1992 | Not released yet | Playable, no bugs found | Quick | 2026-12-27 | GDI, Windows 3.x program of 16 bits | Sounds of `mmsystem` | Keyboard and mouse | None |
 | [King's Quest: Mask of Eternity](https://www.mobygames.com/game/136/kings-quest-mask-of-eternity/) | 1998 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 8 bits, software 3D | DirectSound | Keyboard and mouse | Yes |
 | [Legend of the Ancient Dragon](https://www.mobygames.com/game/3768/legend-of-the-ancient-dragon/) | 1997 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x200 | DirectSound | Keyboard | Not tested |
 | [Magic & Mayhem](https://www.mobygames.com/game/557/magic-mayhem/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes |

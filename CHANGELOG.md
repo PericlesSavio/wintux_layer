@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released yet
+
+- Test: 16-bit programs (Windows 3.x) open too, inside the window of WinTux Layer or, without **Windows 3.x games in this
+  window** in the menu **Game**, with each of their windows on the desktop. When such a game ends, the window where it
+  was chosen comes back. The game of the test is JezzBall.
+
 ## 0.4.2 - 2026-12-26
 
 - Hazard is playable, and closes without an error: `CloseWindow` was missing.

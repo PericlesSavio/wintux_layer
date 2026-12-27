@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use wintux_core::input::{Action, Button, Input, Key, Modifiers};
 use wintux_core::keys::{self, Combo, Keys, Name};
 use wintux_core::menu::{Click, Place, Texts};
+use wintux_core::pixels::Picture;
 use wintux_core::{folders, png};
 
 use super::open::Wanted;
 use super::{Part, Window};
-use crate::{clock, report, run, state};
+use crate::{report, run, state, win16};
 
 /// The language of the user, by the variables that say it, in the order of Linux.
 pub fn language() -> String {
@@ -70,7 +71,7 @@ impl Window {
             const NEAR_THE_EDGE: i32 = 16;
             if let Some(Input::Pointer { x, .. }) = self.pointer(x, y) {
                 let pointer = Input::Pointer { x, y: NEAR_THE_EDGE };
-                state::get().windows().receive(pointer, clock::milliseconds());
+                super::give(pointer);
             }
         }
         self.is_in_menu = is_inside;
@@ -112,6 +113,7 @@ impl Window {
                     sound.volume.change(change);
                     sound.volume.percent()
                 };
+                win16::set_volume(percent);
                 eprintln!("wintux: volume {percent}%");
                 // Seen over the game, also in the full screen.
                 const SHOWN_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -144,6 +146,17 @@ impl Window {
                 self.menu.hide_pointer = is_hidden;
                 let mark = if is_hidden { "[x]" } else { "[ ]" };
                 self.set_title(&format!(" - {mark} {}", Texts::of(&language()).hide_pointer))
+            }
+            Action::Win16Inside => {
+                let is_inside = !self.menu.win16_inside;
+                let result = win16::save_inside(is_inside);
+                if let Err(error) = &result {
+                    eprintln!("wintux: {error}");
+                    return self.set_title(&format!(" - {}", self.menu.texts.not_saved));
+                }
+                self.menu.win16_inside = is_inside;
+                let mark = if is_inside { "[x]" } else { "[ ]" };
+                self.set_title(&format!(" - {mark} {}", self.menu.texts.win16_inside))
             }
             Action::Save => {
                 let result = run::save_current();
@@ -222,6 +235,10 @@ impl Window {
 /// Saves the picture of the game, with its cursor, in the folder of pictures of the user.
 fn capture() -> Result<PathBuf, String> {
     let state = state::get();
+    if win16::is_inside() {
+        let picture = win16::picture().ok_or("nothing is on the screen")?;
+        return save_picture(&picture);
+    }
     let mut picture = state.display().picture().ok_or("nothing is on the screen")?;
     let drawn = state.windows().drawn_cursor().filter(|_| !super::hides_pointer());
     if let Some((cursor, position)) = drawn {
@@ -234,10 +251,14 @@ fn capture() -> Result<PathBuf, String> {
     if let Some(view) = view {
         picture = picture.part(view.x, view.y, view.width, view.height);
     }
+    save_picture(&picture)
+}
+
+fn save_picture(picture: &Picture) -> Result<PathBuf, String> {
     let folder = pictures_folder().ok_or("no folder for pictures")?.join("wintux");
-    let file = folder.join(report::dated_name(&state.program.file, "png").ok_or("no date")?);
+    let file = folder.join(report::dated_name(&state::get().program.file, "png").ok_or("no date")?);
     std::fs::create_dir_all(&folder)
-        .and_then(|()| std::fs::write(&file, png::encode(&picture)))
+        .and_then(|()| std::fs::write(&file, png::encode(picture)))
         .map_err(|error| format!("{}: {error}", file.display()))?;
     Ok(file)
 }

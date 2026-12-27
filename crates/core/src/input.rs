@@ -439,6 +439,8 @@ pub enum Action {
     DiscInRegistry,
     /// Hides the pointer of the mouse over the game, or lets the game show it.
     HidePointer,
+    /// Shows the 16-bit programs inside this window, or lets each of their windows be one of the desktop.
+    Win16Inside,
     Save,
     Quit,
     /// Saves the picture of the game, as it is shown, in a file.

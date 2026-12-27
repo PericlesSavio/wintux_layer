@@ -1,0 +1,12 @@
+[package]
+name = "wintux-win16"
+description = "Runs 16-bit Windows 3.x programs, each window as a real window of the desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# The code of this crate was not written under the lints of the workspace. Each line here is something to improve.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "allow"

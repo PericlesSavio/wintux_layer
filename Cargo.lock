@@ -7,8 +7,13 @@ name = "wintux"
 version = "0.4.2"
 dependencies = [
  "wintux-core",
+ "wintux-win16",
 ]
 
 [[package]]
 name = "wintux-core"
+version = "0.4.2"
+
+[[package]]
+name = "wintux-win16"
 version = "0.4.2"

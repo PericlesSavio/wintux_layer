@@ -9,8 +9,8 @@ mod x11;
 
 pub use menu::language;
 pub use open::{
-    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, restart_game, show_failure,
-    stop_asking, tell_copied_from_disc, tell_file_is_outside,
+    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, is_from_window, remember_played,
+    restart_game, return_to_window, show_failure, stop_asking, tell_copied_from_disc, tell_file_is_outside,
 };
 
 /// Whether the game has a window on the screen, where the user may not see the terminal.
@@ -52,6 +52,7 @@ use crate::clock;
 use crate::graph;
 use crate::report;
 use crate::state;
+use crate::win16;
 use open::Choice;
 use wayland::Wayland;
 use x11::X11;
@@ -78,11 +79,15 @@ pub fn open() {
 /// Shows whatever the game has on its screen, until the game or the user ends it.
 pub fn run() -> io::Result<std::convert::Infallible> {
     let mut window = Window::open()?;
-    let mut shown = None;
+    let (mut shown, mut version) = (None, None);
     loop {
         clock::wait_for_screen();
         window.read_events()?;
         window.open_chosen()?;
+        if win16::is_inside() {
+            window.show_win16(&mut shown, &mut version)?;
+            continue;
+        }
         let (has_cursor, drawn, view) = {
             let windows = state::get().windows();
             let drawn = windows.drawn_cursor().filter(|_| !hides_pointer());
@@ -123,6 +128,15 @@ pub fn run() -> io::Result<std::convert::Infallible> {
             window.must_repeat = !window.show(&picture)?;
             shown = Some(picture);
         }
+    }
+}
+
+/// Gives the game what the user did.
+fn give(input: Input) {
+    if win16::is_inside() {
+        win16::give(input);
+    } else {
+        state::get().windows().receive(input, clock::milliseconds());
     }
 }
 
@@ -255,6 +269,8 @@ impl Window {
         menu.disc = program.disc.as_deref().map(open::name);
         menu.disc_in_registry = crate::api::advapi32::disc_in_registry();
         menu.hide_pointer = hides_pointer();
+        menu.is_win16 = win16::is_inside();
+        menu.win16_inside = win16::wants_inside();
         if program.is_game() {
             open::remember_played();
         }
@@ -376,7 +392,7 @@ impl Window {
     fn read_events(&mut self) -> io::Result<()> {
         for event in self.screen.events()? {
             if let Some(input) = self.input(event)? {
-                state::get().windows().receive(input, clock::milliseconds());
+                give(input);
             }
             match event {
                 Event::Left => self.leave()?,
@@ -405,7 +421,11 @@ impl Window {
     /// The first time, the game is asked to close, as Windows does: it may save what it keeps, such as the players
     /// of Age of Empires. The second time, or without a window to ask, it ends at once.
     fn close(&mut self) {
-        if self.asked_to_close || !state::get().windows().ask_to_close(clock::milliseconds()) {
+        let ask = || match win16::is_inside() {
+            true => win16::ask_to_close(),
+            false => state::get().windows().ask_to_close(clock::milliseconds()),
+        };
+        if self.asked_to_close || !ask() {
             report::end(0);
         }
         self.asked_to_close = true;
@@ -416,12 +436,41 @@ impl Window {
         self.shortcuts.release_all();
         self.game_buttons.clear();
         self.close_menu()?;
+        if win16::is_inside() {
+            win16::leave();
+            return Ok(());
+        }
         let mut windows = state::get().windows();
         windows.release_all(clock::milliseconds());
         // The map must not keep moving meanwhile.
         if let (true, Some((width, height))) = (self.is_outside, self.space) {
             let middle = |size: u32| (size / 2).cast_signed();
             windows.receive(Input::Pointer { x: middle(width), y: middle(height) }, clock::milliseconds());
+        }
+        Ok(())
+    }
+
+    /// Shows the windows of a 16-bit program, when they changed.
+    fn show_win16(&mut self, shown: &mut Option<Picture>, version: &mut Option<win16::Version>) -> io::Result<()> {
+        self.screen.show_cursor(!hides_pointer() && win16::has_usual_pointer() || self.is_in_menu)?;
+        if let Some(position) = win16::take_moved()
+            && self.holder.game_moved(position, self.is_full, clock::milliseconds())
+        {
+            self.move_pointer(position)?;
+        }
+        let now = win16::version();
+        // What is over the game goes away by itself.
+        let has_notes = self.volume_until.is_some() || self.changing.is_some();
+        if !(self.must_repeat || has_notes || *version != Some(now)) {
+            return Ok(());
+        }
+        let Some(mut picture) = win16::picture() else { return Ok(()) };
+        self.show_notes(&mut picture);
+        *version = (!has_notes).then_some(now);
+        if self.must_repeat || shown.as_ref() != Some(&picture) {
+            // When it could not be shown now, it is tried again.
+            self.must_repeat = !self.show(&picture)?;
+            *shown = Some(picture);
         }
         Ok(())
     }

@@ -94,6 +94,8 @@ pub struct Texts {
     full_screen: &'static str,
     /// Also in the title, when it is turned on or off.
     pub hide_pointer: &'static str,
+    /// Also in the title, when it is turned on or off.
+    pub win16_inside: &'static str,
     capture: &'static str,
     /// In the title, before the file where the picture was saved.
     pub captured: &'static str,
@@ -179,6 +181,7 @@ static ENGLISH: Texts = Texts {
     help: "Help",
     full_screen: "Full screen",
     hide_pointer: "Hide the mouse pointer",
+    win16_inside: "Windows 3.x games in this window",
     capture: "Save a picture of the screen",
     captured: "picture saved in",
     not_captured: "the picture was not saved",
@@ -218,7 +221,7 @@ static ENGLISH: Texts = Texts {
     other_processor: "a program for another kind of processor",
     dot_net: "a .NET program",
     dll: "a DLL, not a program",
-    only_32_bits: "For now, only 32-bit Windows programs are supported.",
+    only_32_bits: "Only 16-bit and 32-bit Windows programs are supported.",
     this_is: "This is",
     ok: "OK",
     cancel: "Cancel",
@@ -299,6 +302,7 @@ impl Texts {
             "help" => &mut self.help,
             "full_screen" => &mut self.full_screen,
             "hide_pointer" => &mut self.hide_pointer,
+            "win16_inside" => &mut self.win16_inside,
             "capture" => &mut self.capture,
             "captured" => &mut self.captured,
             "not_captured" => &mut self.not_captured,
@@ -368,6 +372,10 @@ pub struct Menu {
     pub disc_in_registry: bool,
     /// Whether the pointer of the mouse is hidden over the game.
     pub hide_pointer: bool,
+    /// The game is a 16-bit one, which has no disc and no fixes.
+    pub is_win16: bool,
+    /// Whether the 16-bit games are inside this window.
+    pub win16_inside: bool,
     /// The names of the games played last, newest first, without the one that runs.
     pub recent: Vec<String>,
     /// The keys of the shortcuts.
@@ -418,6 +426,8 @@ impl Menu {
             disc: None,
             disc_in_registry: false,
             hide_pointer: false,
+            is_win16: false,
+            win16_inside: true,
             recent: Vec::new(),
             keys: Keys::default(),
             open: None,
@@ -448,7 +458,9 @@ impl Menu {
 
     /// Without a game, only what does not need one.
     fn kinds(&self) -> &'static [Kind] {
-        if self.has_game {
+        if self.is_win16 {
+            &[Kind::Game, Kind::Sound, Kind::Screen, Kind::Shortcuts, Kind::Help]
+        } else if self.has_game {
             &[Kind::Game, Kind::Disc, Kind::Sound, Kind::Screen, Kind::Fixes, Kind::Shortcuts, Kind::Help]
         } else {
             &[Kind::Game, Kind::Disc, Kind::Help]
@@ -491,6 +503,11 @@ impl Menu {
                 );
                 if self.has_game {
                     items.extend([plain(texts.restart, Action::Restart), plain(texts.save, Action::Save)]);
+                }
+                // The other games are always inside.
+                if self.is_win16 || !self.has_game {
+                    let mark = if self.win16_inside { "[x]" } else { "[ ]" };
+                    items.push(plain(&format!("{mark} {}", texts.win16_inside), Action::Win16Inside));
                 }
                 items.push(plain(texts.quit, Action::Quit));
                 items
@@ -701,7 +718,7 @@ mod tests {
     fn without_a_game_there_is_only_what_opens_one() {
         let mut menu = menu("en");
         menu.has_game = false;
-        for (y, action) in [(24, Action::Open), (48, Action::Quit)] {
+        for (y, action) in [(24, Action::Open), (48, Action::Win16Inside), (72, Action::Quit)] {
             menu.press(5, 5);
             assert_eq!(menu.press(5, y), Click::Do(action));
         }
@@ -714,6 +731,20 @@ mod tests {
         menu.press(90, 5);
         assert_eq!(menu.press(90, 24), Click::Do(Action::About));
         assert_eq!((menu.press(140, 5), menu.is_open()), (Click::Inside, false));
+    }
+
+    #[test]
+    fn game_of_16_bits_has_no_disc_and_no_fixes() {
+        let mut menu = menu("en");
+        menu.is_win16 = true;
+        let names: Vec<_> = menu.names().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["Game", "Sound", "Screen", "Shortcuts", "Help"]);
+        let labels = |menu: &Menu| menu.items(0, 0).into_iter().map(|item| item.label).collect::<Vec<_>>();
+        assert_eq!(labels(&menu)[3], "[x] Windows 3.x games in this window");
+        menu.win16_inside = false;
+        assert_eq!(labels(&menu)[3], "[ ] Windows 3.x games in this window");
+        menu.press(5, 5);
+        assert_eq!(menu.press(5, 24 * 4 + 1), Click::Do(Action::Win16Inside));
     }
 
     #[test]
@@ -742,7 +773,7 @@ mod tests {
 
     #[test]
     fn refusal_says_what_the_file_is() {
-        let only = "Por enquanto, só há suporte a programas de Windows de 32 bits.";
+        let only = "Só há suporte a programas de Windows de 16 e de 32 bits.";
         let refusal = |error| Texts::of("pt_BR.UTF-8").refusal(&error);
         assert_eq!(refusal(pe::Error::Win16), format!("Este arquivo é um programa de Windows de 16 bits. {only}"));
         assert_eq!(refusal(pe::Error::NotExecutable), only);
@@ -833,6 +864,7 @@ mod tests {
             "help",
             "full_screen",
             "hide_pointer",
+            "win16_inside",
             "capture",
             "captured",
             "not_captured",

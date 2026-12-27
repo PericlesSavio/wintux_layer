@@ -1,7 +1,7 @@
 # WinTux Layer
 
-Runs 32-bit Windows games from the 95 to the XP era on Linux. The code of the game runs directly on the CPU; WinTux
-Layer implements only its calls to Windows. It is not an emulator, and not a replacement for Wine.
+Runs Windows games from 3.x to the XP era, of 16 and 32 bits, on Linux. The code of the game runs directly on the CPU;
+WinTux Layer implements only its calls to Windows. It is not an emulator, and not a replacement for Wine.
 
 ![BHunter (1999) running in a window of WinTux Layer, with its menu bar](screenshots/bhunter.png)
 
@@ -29,7 +29,7 @@ tested and reviewed by the author.
     wintux --full-screen GAME.EXE                # plays, in the full screen
     wintux --volume 27 GAME.EXE                  # plays, with 27% of its volume. '--mute' is the same as 0
     wintux --save --cd GAME.ISO GAME.EXE         # from now on, 'wintux GAME.EXE' has this disc. Also for the others
-    wintux --check GAME.EXE                      # lists what a 32-bit game needs from Windows, without running it
+    wintux --check GAME.EXE                      # lists what a game needs from Windows, without running it
     wintux --report GAME.EXE                     # plays, and at the end explains how it ended
     wintux --capture 5 PICTURE.PNG GAME.EXE      # runs for 5 seconds without a screen and saves what it was showing
 
@@ -66,6 +66,19 @@ Wayland or X11, PulseAudio or PipeWire, and `kdialog` or `zenity` for the boxes.
 FluidR3 GM, from the package `fluid-soundfont-gm` (`soundfont-fluid` in Arch), or any bank in
 `~/.local/share/soundfonts/default.sf2`.
 
+### Games of Windows 3.x
+
+`wintux JEZZBALL.EXE` opens a 16-bit game. This is a test, and JezzBall is the game it is for. It needs a kernel that
+runs 16-bit code.
+
+The game is inside the window of WinTux Layer, on a desktop of 640x480. Without **Windows 3.x games in this window**,
+in the menu **Game**, each window of the game is a window of the desktop, as on Windows 3.1, with X11 or XWayland; the
+change is for the next time that a game opens. In both cases, when a game that was chosen in the window ends, the
+window comes back to choose another one.
+
+`--cd`, `--report` and `--capture` with a `.wav` do not work with these games. `--window` and `--full-screen` only work
+when they are inside the window.
+
 ## Settings
 
 Each game has a section in `~/.config/wintux/games.conf`, written by `--save` and when the game ends, and editable:
@@ -78,6 +91,8 @@ Each game has a section in `~/.config/wintux/games.conf`, written by `--save` an
 
 `hide-pointer`, also in the menu **Screen**, hides the pointer of the system over games that draw their own. The command
 line wins over this file.
+
+`inside = no`, in the section `[windows-3.x]`, is the choice of the menu **Game** for the games of Windows 3.x.
 
 The shortcuts are in `~/.config/wintux/shortcuts.conf`, for all the games. What a game keeps in the registry of Windows
 is written beside its program, in `wintux.reg`, in the format of the `.reg` files; the programs of a folder share it.
@@ -102,6 +117,7 @@ itself.
 - `assets`: what goes inside the executable: the letters of the menu, the fonts for the games, and the texts of the
   menu in `i18n`, one file for each language besides English, which is in the code.
 - `crates/app`: the `wintux` executable.
+- `crates/win16`: the 16-bit programs, apart from everything else.
 - `crates/core`: logic without `unsafe` code and without access to the system.
 - `docs`: the compatibility list.
 - `screenshots`: the pictures of this file.
@@ -115,3 +131,7 @@ Font License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media 
 [FFmpeg](https://ffmpeg.org), under the LGPL, version 2.1 or later.
 
 Copyright (C) 2026 Péricles S.
+
+The letters of the 16-bit programs are from the X.Org Helvetica, with
+[its own license](assets/fonts/helvetica-LICENSE.txt). The reader of help files is adapted from
+[Mullion](https://github.com/MullionOS/mullion), under the [MIT license](crates/win16/src/help-LICENSE.txt).
