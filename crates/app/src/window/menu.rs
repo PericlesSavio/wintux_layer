@@ -11,7 +11,7 @@ use wintux_core::menu::{Click, Place, Texts};
 use wintux_core::{folders, png};
 
 use super::open::Wanted;
-use super::{HAS_NO_PROFILE, Part, Window};
+use super::{HAS_NO_PROFILE, Part, RETURNS, Window};
 use crate::cli::Options;
 use crate::settings::Section;
 use crate::{clock, report, run, state};
@@ -164,6 +164,8 @@ impl Window {
                 self.set_title(&format!(" - {}", self.menu.texts.deleted))
             }
             Action::OpenChosen => self.open_from_shelf(),
+            Action::RenameChosen => self.ask_name(),
+            Action::ShowProperties => self.show_properties(),
             Action::RemoveChosen => self.forget_chosen(false),
             Action::FullScreen => self.change_screen(),
             Action::Open => self.choose(Wanted::Game),
@@ -200,8 +202,11 @@ impl Window {
                 let texts = Texts::of(&language());
                 self.set_title(&format!(" - {}", if result.is_ok() { texts.saved } else { texts.not_saved }))
             }
-            Action::Quit => report::end(0),
-            Action::OpenRecent(index) => self.open_recent(index),
+            Action::Quit => {
+                RETURNS.store(false, Ordering::Relaxed);
+                report::end(0)
+            }
+            Action::CloseGame => self.close(true),
             Action::ChangeShortcut(name) => {
                 self.changing = Some(name);
                 let texts = self.menu.texts;

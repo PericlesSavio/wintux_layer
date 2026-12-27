@@ -10,8 +10,8 @@ mod x11;
 
 pub use menu::language;
 pub use open::{
-    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, restart_game, show_failure,
-    stop_asking, tell_copied_from_disc, tell_file_is_outside,
+    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, restart_game, return_to_grid,
+    show_failure, stop_asking, tell_copied_from_disc, tell_file_is_outside,
 };
 
 /// Whether the game has a window on the screen, where the user may not see the terminal.
@@ -20,6 +20,14 @@ static IS_FULL: AtomicBool = AtomicBool::new(false);
 static HIDES_POINTER: AtomicBool = AtomicBool::new(false);
 /// Set after the user deletes the profile of the game that runs, until something is chosen again.
 static HAS_NO_PROFILE: AtomicBool = AtomicBool::new(false);
+
+/// Set when the user closes the game and not the window.
+static RETURNS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window opens again when the game ends.
+pub fn returns() -> bool {
+    RETURNS.load(Ordering::Relaxed)
+}
 
 /// Whether how the game is at its end is saved for the next times.
 pub fn keeps_profile() -> bool {
@@ -55,7 +63,7 @@ use wintux_core::menu::{Menu, Place, Subject, Texts};
 use wintux_core::pixels::Picture;
 use wintux_core::pointer::Holder;
 use wintux_core::sound::Volume;
-use wintux_core::{recent, view};
+use wintux_core::view;
 
 use crate::clock;
 use crate::graph;
@@ -172,6 +180,8 @@ enum Event {
         is_down: bool,
         modifiers: Modifiers,
         has_num_lock: bool,
+        has_shift: bool,
+        has_caps_lock: bool,
     },
     Button {
         button: Button,
@@ -241,8 +251,6 @@ struct Window {
     corner: (i32, i32),
     /// What the game does with the pointer, when it puts it back again and again.
     holder: Holder,
-    /// The games played last, in the order of the menu.
-    recent: Vec<PathBuf>,
     /// Until when the volume is shown over the game, after it changed.
     volume_until: Option<std::time::Instant>,
     /// The shortcut whose keys the user is pressing.
@@ -277,16 +285,12 @@ impl Window {
         menu.disc = program.disc.as_deref().map(open::name);
         menu.disc_in_registry = crate::api::advapi32::disc_in_registry();
         menu.hide_pointer = hides_pointer();
-        let (recent, shelf) = if program.is_game() {
+        let shelf = if program.is_game() {
             open::remember_played();
-            (open::recent_games(), None)
+            None
         } else {
-            let mut played = open::played_games();
-            let shelf = Shelf::open(&played);
-            played.truncate(recent::IN_MENU);
-            (played, Some(shelf))
+            Some(Shelf::open(open::played_games()))
         };
-        menu.recent = recent.iter().map(|game| shelf::folder_name(game)).collect();
         menu.keys = menu::read_keys();
         IS_FULL.store(is_full, Ordering::Relaxed);
         let (screen, (width, height)) = open_screen(is_full, menu.height())?;
@@ -310,7 +314,6 @@ impl Window {
             space: None,
             corner: (0, 0),
             holder: Holder::default(),
-            recent,
             volume_until: None,
             changing: None,
         };
@@ -374,7 +377,7 @@ impl Window {
     /// What the user did, if it is for the game and not for `wintux`.
     fn input(&mut self, event: Event) -> io::Result<Option<Input>> {
         Ok(match event {
-            Event::Key { position, written, is_down, modifiers, has_num_lock } => {
+            Event::Key { position, written, is_down, modifiers, has_num_lock, .. } => {
                 match input::key_at(position, written, has_num_lock) {
                     Some(key) if !self.use_shortcut(&key, is_down, modifiers)? => Some(Input::Key { key, is_down }),
                     _ => None,
@@ -399,6 +402,9 @@ impl Window {
 
     fn read_events(&mut self) -> io::Result<()> {
         for event in self.screen.events()? {
+            if self.write_name(event)? || self.drag_shelf(event) {
+                continue;
+            }
             let input = self.input(event)?;
             if self.shelf.is_some() {
                 let place = if let Event::Button { x, y, .. } = event { (x, y) } else { (0, 0) };
@@ -424,7 +430,7 @@ impl Window {
                     self.draw_menu()?;
                     self.must_repeat = true;
                 }
-                Event::Close => self.close(),
+                Event::Close => self.close(false)?,
                 _ => {}
             }
         }
@@ -433,11 +439,14 @@ impl Window {
 
     /// The first time, the game is asked to close, as Windows does: it may save what it keeps, such as the players
     /// of Age of Empires. The second time, or without a window to ask, it ends at once.
-    fn close(&mut self) {
+    /// `returns` is whether the window opens again after that, without a game.
+    fn close(&mut self, returns: bool) -> io::Result<()> {
+        RETURNS.store(returns, Ordering::Relaxed);
         if self.asked_to_close || !state::get().windows().ask_to_close(clock::milliseconds()) {
             report::end(0);
         }
         self.asked_to_close = true;
+        self.set_title(&format!(" - {}", self.menu.texts.closing))
     }
 
     /// The user is in another program.

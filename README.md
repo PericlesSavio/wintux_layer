@@ -40,11 +40,12 @@ for the game, and so is everything after `--`.
 
 ### In the window
 
-- The menu, in English, Portuguese or Spanish, opens a game (also one of the last played), chooses its disc, and changes
-  the sound, the screen, the fixes and the shortcuts. What needs a game that runs is gray without one.
+- The menu, in English, Portuguese or Spanish, opens a game, chooses its disc, and changes the sound, the screen, the
+  fixes and the shortcuts. **Close the game** returns to the games. What needs a game that runs is gray without one.
 - Without a game, the window shows the ones that were already played, with their icons, the last ones first. A click or
-  the arrows choose one, two clicks or Enter open it, and the right button has its menu. **Take out of the grid** never
-  deletes the files of the game.
+  the arrows choose one, two clicks or Enter open it, and the right button has its menu, which also renames it, as F2
+  does, and tells its properties. A name is only for WinTux Layer: the folder of the game stays as it is. **Take out of
+  the grid** also deletes the profile of the game, and never its files.
 - Shortcuts, which the game does not see: `Alt+Enter` full screen, `PageUp` and `PageDown` volume, `Delete` mute, `F12`
   a picture of the screen, in the folder `wintux` of your pictures. Other keys can be chosen in the menu **Shortcuts**.
 - Closing the window asks the game to close, so that it can save; closing it again ends it at once.
@@ -73,15 +74,16 @@ FluidR3 GM, from the package `fluid-soundfont-gm` (`soundfont-fluid` in Arch), o
 
 ## Settings
 
-Each game has its profile: the disc, the volume, the screen, the pointer and the fixes. It is saved when the game ends,
-or by **Save the profile of the game** and `--save`. In the grid, the menus change the profile of the game that is
-chosen or, without one, what new games start with. **Delete the profile of the game** returns it to that. The profiles
-are in `~/.config/wintux/games.conf`, which can be edited:
+Each game has its profile: its name, the disc, the volume, the screen, the pointer and the fixes. It is saved when the
+game ends, or by **Save the profile of the game** and `--save`. In the grid, the menus change the profile of the game
+that is chosen or, without one, what new games start with. **Delete the profile of the game** returns it to that, and
+keeps its name. The profiles are in `~/.config/wintux/games.conf`, which can be edited:
 
     [new games]
     volume = 50
 
     [/home/user/games/Game.exe]
+    name = The Game
     cd = /home/user/discs/Game.iso
     window = no
     volume = 27

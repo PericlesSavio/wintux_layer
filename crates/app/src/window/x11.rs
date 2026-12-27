@@ -229,6 +229,8 @@ impl X11 {
         const FROM_ANOTHER_PROGRAM: u8 = 33;
         /// The mouse only went to a window inside of this one.
         const TO_INSIDE: u8 = 2;
+        const SHIFT: u16 = 0x01;
+        const CAPS_LOCK: u16 = 0x02;
         const CONTROL: u16 = 0x04;
         const ALT: u16 = 0x08;
         const NUM_LOCK: u16 = 0x10;
@@ -245,6 +247,8 @@ impl X11 {
                     is_down,
                     modifiers,
                     has_num_lock: state & NUM_LOCK != 0,
+                    has_shift: state & SHIFT != 0,
+                    has_caps_lock: state & CAPS_LOCK != 0,
                 })
             }
             BUTTON_PRESS | BUTTON_RELEASE => {

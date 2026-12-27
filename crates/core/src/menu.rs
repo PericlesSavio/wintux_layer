@@ -75,20 +75,35 @@ pub struct Texts {
     game: &'static str,
     open: &'static str,
     cd: &'static str,
-    no_cd: &'static str,
+    pub no_cd: &'static str,
     disc: &'static str,
     disc_folder: &'static str,
     restart: &'static str,
+    close_game: &'static str,
+    /// While the game was asked to close, and may be saving or asking something.
+    pub closing: &'static str,
     save: &'static str,
     delete_profile: &'static str,
     open_chosen: &'static str,
+    pub rename: &'static str,
+    pub new_name: &'static str,
     remove: &'static str,
+    properties: &'static str,
+    pub name_is: &'static str,
+    pub program_is: &'static str,
+    pub folder_is: &'static str,
+    pub folder_size: &'static str,
+    pub changed_on: &'static str,
+    /// How a date is written, as Windows says it.
+    pub date_model: &'static str,
+    pub screen_is: &'static str,
+    pub pointer_is: &'static str,
     about: &'static str,
     quit: &'static str,
     /// What this program is, its author and its license.
     pub about_text: &'static str,
     sound: &'static str,
-    volume: &'static str,
+    pub volume: &'static str,
     volume_of_new: &'static str,
     louder: &'static str,
     quieter: &'static str,
@@ -180,11 +195,24 @@ static ENGLISH: Texts = Texts {
     disc: "Image (.iso, .cue)...",
     disc_folder: "Folder...",
     restart: "Restart",
+    close_game: "Close the game",
+    closing: "closing; if it goes on, close it again to end it now",
     open: "Open...",
     save: "Save the profile of the game",
     delete_profile: "Delete the profile of the game",
     open_chosen: "Open",
+    rename: "Rename...",
+    new_name: "Name of the game (empty for the one of its folder):",
     remove: "Take out of the grid",
+    properties: "Properties",
+    name_is: "Name",
+    program_is: "Program",
+    folder_is: "Folder",
+    folder_size: "Size of the folder",
+    changed_on: "Program changed on",
+    date_model: "yyyy-MM-dd HH:mm",
+    screen_is: "Starts in",
+    pointer_is: "Hidden pointer",
     about: "About",
     quit: "Quit",
     about_text: "Runs 32-bit Windows games from the 95 to the XP era on Linux.\n\nPéricles S.\nLicense: GPL-3.0-or-later. Free software, without any warranty.",
@@ -311,11 +339,24 @@ impl Texts {
             "disc" => &mut self.disc,
             "disc_folder" => &mut self.disc_folder,
             "restart" => &mut self.restart,
+            "close_game" => &mut self.close_game,
+            "closing" => &mut self.closing,
             "open" => &mut self.open,
             "save" => &mut self.save,
             "delete_profile" => &mut self.delete_profile,
             "open_chosen" => &mut self.open_chosen,
+            "rename" => &mut self.rename,
+            "new_name" => &mut self.new_name,
             "remove" => &mut self.remove,
+            "properties" => &mut self.properties,
+            "name_is" => &mut self.name_is,
+            "program_is" => &mut self.program_is,
+            "folder_is" => &mut self.folder_is,
+            "folder_size" => &mut self.folder_size,
+            "changed_on" => &mut self.changed_on,
+            "date_model" => &mut self.date_model,
+            "screen_is" => &mut self.screen_is,
+            "pointer_is" => &mut self.pointer_is,
             "about" => &mut self.about,
             "quit" => &mut self.quit,
             "about_text" => &mut self.about_text,
@@ -418,8 +459,6 @@ pub struct Menu {
     pub hide_pointer: bool,
     /// Whether the game starts in the full screen. It is not told of the one that runs.
     pub starts_full: bool,
-    /// The names of the games played last, newest first, without the one that runs.
-    pub recent: Vec<String>,
     /// The keys of the shortcuts.
     pub keys: Keys,
     open: Option<usize>,
@@ -480,7 +519,6 @@ impl Menu {
             disc_in_registry: false,
             hide_pointer: false,
             starts_full: false,
-            recent: Vec::new(),
             keys: Keys::default(),
             open: None,
             context: None,
@@ -552,8 +590,10 @@ impl Menu {
         let texts = self.texts;
         let entries = [
             (texts.open_chosen, Action::OpenChosen),
+            (texts.rename, Action::RenameChosen),
             (texts.delete_profile, Action::DeleteProfile),
             (texts.remove, Action::RemoveChosen),
+            (texts.properties, Action::ShowProperties),
         ];
         entries.map(|(label, action)| Item::plain(label, Some(action))).into()
     }
@@ -571,20 +611,15 @@ impl Menu {
         let sound = |label: &str, name, change| item(label, keys(name), Some(Action::Volume(change)));
         match KINDS[menu] {
             Kind::Game => {
-                let mut items = vec![plain(texts.open, Action::Open)];
-                // Below the one that opens any game, each one that was played last, by its name.
-                let recent = self.recent.iter().enumerate();
-                items.extend(
-                    recent.map(|(index, name)| plain(&format!("  {}", shorten(name)), Action::OpenRecent(index))),
-                );
                 let has_profile = self.subject != Subject::New;
-                items.extend([
+                vec![
+                    plain(texts.open, Action::Open),
                     Item::plain(texts.restart, of_running(Action::Restart)),
+                    Item::plain(texts.close_game, of_running(Action::CloseGame)),
                     Item::plain(texts.save, of_running(Action::Save)),
                     Item::plain(texts.delete_profile, has_profile.then_some(Action::DeleteProfile)),
                     plain(texts.quit, Action::Quit),
-                ]);
-                items
+                ]
             }
             Kind::Disc => {
                 let name = self.disc.as_deref().map(shorten);
@@ -784,7 +819,7 @@ mod tests {
         // `Game` has 4 letters and 8 on each side.
         assert_eq!((menu.press(47, 23), menu.open), (Click::Inside, Some(0)));
         // The longest is `Delete the profile of the game`.
-        assert_eq!(menu.popup(), Some(Place { x: 0, y: 24, width: 30 * 8 + 16, height: 120 }));
+        assert_eq!(menu.popup(), Some(Place { x: 0, y: 24, width: 30 * 8 + 16, height: 144 }));
         assert_eq!((menu.press(5, 30), menu.is_open()), (Click::Do(Action::Open), false));
         menu.press(5, 5);
         assert_eq!((menu.press(5, 5), menu.is_open()), (Click::Inside, false));
@@ -805,9 +840,16 @@ mod tests {
             with_game.iter().filter(|action| !others.contains(action)).flatten().copied().collect()
         };
         menu.subject = Subject::Chosen;
-        assert_eq!(not_in(&actions(&menu)), [Action::Restart, Action::Save, Action::Capture]);
+        assert_eq!(not_in(&actions(&menu)), [Action::Restart, Action::CloseGame, Action::Save, Action::Capture]);
         menu.subject = Subject::New;
-        let missing = [Action::Restart, Action::Save, Action::DeleteProfile, Action::Capture, Action::DiscInRegistry];
+        let missing = [
+            Action::Restart,
+            Action::CloseGame,
+            Action::Save,
+            Action::DeleteProfile,
+            Action::Capture,
+            Action::DiscInRegistry,
+        ];
         assert_eq!(not_in(&actions(&menu)), missing);
         // Everything is at the same place.
         assert_eq!((menu.names(), actions(&menu).len()), (places, with_game.len()));
@@ -835,8 +877,8 @@ mod tests {
         menu.open_context((630, 470), (640, 480));
         let place = menu.popup().unwrap();
         assert_eq!((place.x + place.width, place.y + place.height), (640, 480));
-        assert!(menu.hover(place.x, place.y + 24) && menu.hovered == Some(1) && menu.is_open());
-        assert_eq!(menu.press(place.x, place.y + 24), Click::Do(Action::DeleteProfile));
+        assert!(menu.hover(place.x, place.y + 48) && menu.hovered == Some(2) && menu.is_open());
+        assert_eq!(menu.press(place.x, place.y + 48), Click::Do(Action::DeleteProfile));
         assert!(!menu.is_open());
         menu.open_context((100, 100), (640, 480));
         assert_eq!((menu.press(5, 5), menu.open), (Click::Inside, Some(0)));
@@ -879,8 +921,13 @@ mod tests {
     #[test]
     fn game_has_all_its_choices() {
         let mut menu = menu("pt");
-        for (y, action) in [(24, Action::Open), (48, Action::Restart), (72, Action::Save), (96, Action::DeleteProfile)]
-        {
+        for (y, action) in [
+            (24, Action::Open),
+            (48, Action::Restart),
+            (72, Action::CloseGame),
+            (96, Action::Save),
+            (120, Action::DeleteProfile),
+        ] {
             menu.press(5, 5);
             assert_eq!(menu.press(5, y), Click::Do(action));
         }
@@ -948,11 +995,24 @@ mod tests {
             "disc",
             "disc_folder",
             "restart",
+            "close_game",
+            "closing",
             "open",
             "save",
             "delete_profile",
             "open_chosen",
+            "rename",
+            "new_name",
             "remove",
+            "properties",
+            "name_is",
+            "program_is",
+            "folder_is",
+            "folder_size",
+            "changed_on",
+            "date_model",
+            "screen_is",
+            "pointer_is",
             "about",
             "quit",
             "about_text",
@@ -1085,18 +1145,6 @@ mod tests {
         }
         let texts: Vec<String> = menu.items(5, 0).into_iter().map(|item| item.shortcut).collect();
         assert_eq!(texts[1..4], ["Delete", "PageDown", "PageUp"]);
-    }
-
-    #[test]
-    fn games_played_last_are_under_open() {
-        let mut menu = menu("en");
-        menu.recent = vec!["StarCraft.exe".to_owned(), "Hexplore.exe".to_owned()];
-        for (y, action) in
-            [(24, Action::Open), (48, Action::OpenRecent(0)), (72, Action::OpenRecent(1)), (96, Action::Restart)]
-        {
-            menu.press(5, 5);
-            assert_eq!(menu.press(5, y), Click::Do(action));
-        }
     }
 
     #[test]

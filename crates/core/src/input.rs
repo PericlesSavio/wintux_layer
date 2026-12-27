@@ -141,8 +141,49 @@ pub struct Key {
     pub written: Written,
 }
 
-/// What a key writes, alone and with Shift, as Latin-1. Nothing for the keys that only add an accent to the next one.
+/// What a key writes, alone and with Shift, as Latin-1. The keys that only add an accent to the next letter have one of
+/// `ACCENTS`, which no key writes.
 pub type Written = [Option<u8>; 2];
+
+/// The numbers of the accents, with their X11 symbols, the names of these, what they are alone and with each letter.
+const ACCENTS: [(u8, u32, &str, u8, &str, &str); 5] = [
+    (0x80, 0xFE50, "dead_grave", b'`', "aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+    (0x81, 0xFE51, "dead_acute", 0xB4, "aeiouyAEIOUY", "áéíóúýÁÉÍÓÚÝ"),
+    (0x82, 0xFE52, "dead_circumflex", b'^', "aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+    (0x83, 0xFE53, "dead_tilde", b'~', "aonAON", "ãõñÃÕÑ"),
+    (0x84, 0xFE57, "dead_diaeresis", 0xA8, "aeiouyAEIOU", "äëïöüÿÄËÏÖÜ"),
+];
+
+/// The accent of a symbol of X11, by its number.
+#[must_use]
+pub fn accent(symbol: u32) -> Option<u8> {
+    ACCENTS.iter().find(|accent| accent.1 == symbol).map(|accent| accent.0)
+}
+
+/// The accent of a symbol of X11, by its name.
+#[must_use]
+pub fn accent_named(name: &str) -> Option<u8> {
+    ACCENTS.iter().find(|accent| accent.2 == name).map(|accent| accent.0)
+}
+
+/// Whether this is an accent for the next letter.
+#[must_use]
+pub fn is_accent(character: u8) -> bool {
+    ACCENTS.iter().any(|accent| accent.0 == character)
+}
+
+/// A letter with an accent. With a space, the accent alone, and a letter that cannot have it stays as it is.
+#[must_use]
+pub fn with_accent(accent: u8, letter: u8) -> u8 {
+    let Some(&(_, _, _, alone, plain, accented)) = ACCENTS.iter().find(|known| known.0 == accent) else {
+        return letter;
+    };
+    if letter == b' ' {
+        return alone;
+    }
+    let found = plain.bytes().zip(accented.chars()).find(|&(plain, _)| plain == letter);
+    found.and_then(|(_, accented)| u8::try_from(u32::from(accented)).ok()).unwrap_or(letter)
+}
 
 /// The keyboard of the user may give letters only once.
 #[must_use]
@@ -157,9 +198,15 @@ impl Key {
     pub const F10: u8 = 0x79;
     pub const CAPS_LOCK: u8 = 0x14;
 
-    /// The character that programs receive when the key is pressed.
+    /// The character that programs receive when the key is pressed. An accent is not one.
     #[must_use]
     pub fn character(self, has_shift: bool, has_caps_lock: bool, has_control: bool) -> Option<u8> {
+        self.character_or_accent(has_shift, has_caps_lock, has_control).filter(|&character| !is_accent(character))
+    }
+
+    /// The same, or one of the accents for the next letter.
+    #[must_use]
+    pub fn character_or_accent(self, has_shift: bool, has_caps_lock: bool, has_control: bool) -> Option<u8> {
         match self.code {
             // Backspace, Tab, Enter, Esc and the space.
             0x08 | 0x09 | 0x0D | 0x1B | 0x20 => Some(self.code),
@@ -433,6 +480,8 @@ pub enum Action {
     DiscFolder,
     /// Starts the same game again.
     Restart,
+    /// Ends the game and returns to the grid.
+    CloseGame,
     /// Says what this program is.
     About,
     /// Turns on or off the fix that gives the path of the disc to games that look for it in the registry.
@@ -445,13 +494,15 @@ pub enum Action {
     DeleteProfile,
     /// Opens the game that is chosen in the grid.
     OpenChosen,
+    /// Asks for another name for the game that is chosen in the grid.
+    RenameChosen,
     /// Takes the game that is chosen out of the grid.
     RemoveChosen,
+    /// Tells what is known of the game that is chosen in the grid.
+    ShowProperties,
     Quit,
     /// Saves the picture of the game, as it is shown, in a file.
     Capture,
-    /// Opens one of the games that were played last, by its place in that list.
-    OpenRecent(usize),
     /// Waits for the key that the user wants for a shortcut.
     ChangeShortcut(Name),
     /// Gives each shortcut its first key again.
@@ -731,6 +782,19 @@ mod tests {
             b"09*/".map(Some)
         );
         assert_eq!(write(0x70, Written::default(), false, false, false), None);
+    }
+
+    #[test]
+    fn accents_are_only_for_who_asks() {
+        let key =
+            Key { code: 0xDE, scan: 0, is_extended: false, written: [accent_named("dead_tilde"), accent(0xFE52)] };
+        assert_eq!((key.character(false, false, false), key.character(true, false, false)), (None, None));
+        let [tilde, circumflex] = [false, true].map(|shift| key.character_or_accent(shift, false, false).unwrap());
+        assert_eq!([with_accent(tilde, b'a'), with_accent(circumflex, b'E')], [0xE3, 0xCA]);
+        assert_eq!([with_accent(tilde, b' '), with_accent(tilde, b'x'), with_accent(0, b'a')], *b"~xa");
+        for (_, _, name, _, plain, accented) in ACCENTS {
+            assert_eq!(plain.len(), accented.chars().count(), "{name}");
+        }
     }
 
     #[test]

@@ -3,8 +3,11 @@
 ## Not released yet
 
 - Without a game, the window shows the games that were already played, with their icons, instead of a black screen.
-  There, each one is opened, has its profile changed or deleted, or is taken out of the grid.
+  There, each one is opened, has its profile changed or deleted, is renamed, tells its properties, or is
+  taken out of the grid, which also deletes its profile.
 - The menu is always complete. What needs a game that runs is gray without one.
+- **Close the game** ends the game and returns to that window. The games played last are not in the menu any more: they
+  are the first ones in the window.
 - **Save options** is now **Save the profile of the game**, and there is **Delete the profile of the game**.
 - The volume, the full screen and the pointer that new games start with can be chosen, in the menu without a game.
 

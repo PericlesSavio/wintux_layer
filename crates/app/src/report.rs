@@ -193,6 +193,9 @@ pub fn end(code: u32) -> ! {
             }
         }
     }
+    if window::returns() {
+        window::return_to_grid();
+    }
     std::process::exit(code.cast_signed())
 }
 

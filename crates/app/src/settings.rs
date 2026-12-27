@@ -72,6 +72,16 @@ impl File {
         read(program).or(&read(&Section::new_games()))
     }
 
+    /// How the user calls a program, when it was renamed.
+    pub fn name(&self, program: &Section) -> Option<String> {
+        settings::read(&self.text, program.matches()).0.name
+    }
+
+    /// Takes one setting away. It is only written by `save`.
+    pub fn unset(&mut self, program: &Section, key: &str) {
+        self.text = settings::unset(&self.text, program.matches(), key);
+    }
+
     /// The programs with a section.
     pub fn games(&self) -> Vec<PathBuf> {
         settings::games(&self.text).into_iter().map(PathBuf::from).collect()

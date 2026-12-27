@@ -118,12 +118,6 @@ impl Window {
         self.refuse(&program.file, &reason, Texts::of(&language()).not_opened)
     }
 
-    /// Becomes another `wintux`, with one of the games played last. Goes on with this one if that is not possible.
-    pub(super) fn open_recent(&mut self, index: usize) -> io::Result<()> {
-        let Some(file) = self.recent.get(index).cloned() else { return Ok(()) };
-        self.open_file(&file)
-    }
-
     /// Becomes another `wintux`, with this game. The disc that was chosen before is for a game that has none.
     pub(super) fn open_file(&mut self, file: &Path) -> io::Result<()> {
         let texts = Texts::of(&language());
@@ -389,13 +383,6 @@ pub(super) fn played_games() -> Vec<PathBuf> {
     recent::read(&text).into_iter().map(PathBuf::from).collect()
 }
 
-/// The ones of the menu: the last ones that are still there, without the one that runs.
-pub(super) fn recent_games() -> Vec<PathBuf> {
-    let current = &state::get().program.file;
-    let games = played_games().into_iter().filter(|game| game != current && game.is_file());
-    games.take(recent::IN_MENU).collect()
-}
-
 /// Takes a game out of the ones played last.
 pub(super) fn forget_played(game: &Section) {
     let Some(file) = recent_file() else { return };
@@ -584,6 +571,12 @@ fn start_again(disc: Option<&Path>, in_window: bool) -> String {
         .arg("--")
         .args(&state.program.arguments);
     command.exec().to_string()
+}
+
+/// Becomes a `wintux` without a game, after the user closed the one that ran.
+pub fn return_to_grid() {
+    let error = another().exec();
+    eprintln!("wintux: the window did not open again: {error}");
 }
 
 /// Also right when the file of `wintux` was replaced by a new version.

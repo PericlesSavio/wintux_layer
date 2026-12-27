@@ -1,7 +1,5 @@
 //! The games that were played last, newest first: one path in each line of a file.
 
-/// How many are in the menu.
-pub const IN_MENU: usize = 8;
 /// How many are kept.
 const MOST: usize = 500;
 

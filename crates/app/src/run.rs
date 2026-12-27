@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use wintux_core::path::WindowsPath;
-use wintux_core::settings::{CD, DISC_IN_REGISTRY, HIDE_POINTER, VOLUME, Value, WINDOW, yes_or_no};
+use wintux_core::settings::{CD, DISC_IN_REGISTRY, HIDE_POINTER, NAME, VOLUME, Value, WINDOW, yes_or_no};
 use wintux_core::sound::Volume;
 use wintux_core::{command_line, text};
 
@@ -139,6 +139,16 @@ pub fn save_in(options: &Options, section: &Section) -> Result<PathBuf, String> 
     }
     file.save()?;
     Ok(file.path)
+}
+
+/// Saves how the user calls a game. Without a name, it is the one of its folder again.
+pub fn rename(section: &Section, name: &str) -> Result<(), String> {
+    let mut file = settings::File::open().ok_or("there is no folder for the settings: HOME is not set")??;
+    match name {
+        "" => file.unset(section, NAME),
+        name => file.set(section, NAME, name.as_ref())?,
+    }
+    file.save()
 }
 
 /// Forgets what is saved for a game, which then has what new games have. Without its section it is not in the grid.

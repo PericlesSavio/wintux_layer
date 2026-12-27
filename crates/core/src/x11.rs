@@ -148,7 +148,8 @@ pub fn characters(answer: &[u8]) -> Vec<Written> {
     let symbols = answer.get(32..).unwrap_or_default().chunks_exact(size * 4);
     symbols
         .map(|symbols| {
-            let character = |at| u32_at(symbols, at).ok().and_then(|symbol| u8::try_from(symbol).ok());
+            let character =
+                |at| u32_at(symbols, at).ok().and_then(|symbol| input::accent(symbol).or(u8::try_from(symbol).ok()));
             let alone = character(0).filter(|&character| character != 0);
             let with_shift = if size > 1 { character(4).filter(|&character| character != 0) } else { None };
             input::written(alone, with_shift)

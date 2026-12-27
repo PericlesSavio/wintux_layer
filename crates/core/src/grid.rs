@@ -1,8 +1,10 @@
 //! The games of the user as a grid of icons with their names, shown when no game runs. It becomes a picture, which
 //! someone else shows.
 
+use crate::edit::Edit;
 use crate::font::{Font, LETTER_HEIGHT, LETTER_WIDTH};
 use crate::icon::Icon;
+use crate::input;
 use crate::pixels::Picture;
 use crate::text;
 
@@ -20,6 +22,67 @@ pub struct Grid {
     chosen: Option<usize>,
     /// How many dots of the top are out of sight.
     hidden: u32,
+    /// Where the thumb of the scroll bar is held, from its top.
+    held: Option<i32>,
+    /// What is told of the game that is chosen, over the grid: names and values.
+    pub details: Option<Vec<(String, String)>>,
+    /// The name that the user is writing for it.
+    pub naming: Option<Naming>,
+}
+
+/// A name while it is written.
+pub struct Naming {
+    question: String,
+    /// The keys that end it.
+    hint: String,
+    /// In Windows-1252, which has everything that the letters here can show.
+    text: Vec<u8>,
+    edit: Edit,
+    /// Waits for its letter.
+    accent: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    NotYet,
+    GaveUp,
+    Done(String),
+}
+
+impl Naming {
+    /// Starts with a name that is all selected: what is written replaces it.
+    #[must_use]
+    pub fn new(question: &str, hint: &str, name: &str) -> Self {
+        const LONGEST: usize = 100;
+        let edit = Edit { limit: LONGEST, is_all_selected: true };
+        let (question, hint) = (question.to_owned(), hint.to_owned());
+        Self { question, hint, text: text::encode_known(name).0, edit, accent: None }
+    }
+
+    /// Uses what a key wrote, which may be an accent.
+    pub fn write(&mut self, character: u8) -> Named {
+        const ENTER: u8 = 0x0D;
+        const ESCAPE: u8 = 0x1B;
+        match character {
+            ENTER => return Named::Done(text::decode(&self.text).trim().to_owned()),
+            ESCAPE => return Named::GaveUp,
+            accent if input::is_accent(accent) => self.accent = Some(accent),
+            character => {
+                let accent = self.accent.take();
+                self.edit
+                    .write(&mut self.text, accent.map_or(character, |accent| input::with_accent(accent, character)));
+            }
+        }
+        Named::NotYet
+    }
+}
+
+/// The thumb of the scroll bar: where it starts, its height, and how far it and the games can go.
+struct Thumb {
+    top: u32,
+    height: u32,
+    way: u32,
+    most: u32,
 }
 
 /// Where the user goes with the arrows.
@@ -33,6 +96,8 @@ pub enum Step {
 
 const CELL: (u32, u32) = (176, 148);
 const ICON: u32 = 64;
+/// The width of the scroll bar.
+const BAR: u32 = 14;
 const SPACE: u32 = 8;
 /// The lines of a name.
 const LINES: usize = 3;
@@ -46,6 +111,8 @@ const NO_ICON: u32 = 0x3A_3A3A;
 /// Behind the icons that are almost black.
 const BEHIND_DARK: u32 = 0x8A_8A8A;
 const LETTERS: u32 = 0xE0_E0E0;
+const THUMB: u32 = 0x5A_5A5A;
+const HELD_THUMB: u32 = 0x7A_7A7A;
 const FAINT: u32 = 0x7A_7A7A;
 
 /// The columns for a width, and how far the first one is from the left.
@@ -74,16 +141,59 @@ impl Grid {
         self.chosen
     }
 
-    fn rows(&self, width: u32) -> u32 {
-        small(self.games.len().div_ceil(columns(width).0))
+    /// The columns, how far the first one is from the left, and the height of all the games.
+    fn layout(&self, (width, height): (u32, u32)) -> (usize, u32, u32) {
+        let with = |width| {
+            let (count, left) = columns(width);
+            (count, left, small(self.games.len().div_ceil(count)) * CELL.1)
+        };
+        let whole = with(width);
+        // The scroll bar needs its place.
+        if whole.2 > space(height) { with(width.saturating_sub(BAR)) } else { whole }
+    }
+
+    /// The scroll bar, when there is more than what fits.
+    fn thumb(&self, size: (u32, u32)) -> Option<Thumb> {
+        const SMALLEST: u32 = 32;
+        let (whole, track) = (self.layout(size).2, space(size.1));
+        let most = whole.checked_sub(track).filter(|&most| most > 0 && track > 0)?;
+        let height = (track * track / whole).max(SMALLEST).min(track);
+        let way = track - height;
+        Some(Thumb { top: self.hidden.min(most) * way / most, height, way, most })
+    }
+
+    /// Holds the scroll bar, if it is at this position. Outside of its thumb, the thumb goes there first.
+    pub fn hold(&mut self, size: (u32, u32), x: i32, y: i32) -> bool {
+        let Some(thumb) = self.thumb(size) else { return false };
+        let is_inside = x >= size.0.saturating_sub(BAR).cast_signed() && (0..space(size.1).cast_signed()).contains(&y);
+        if is_inside {
+            let from_top = y - thumb.top.cast_signed();
+            let is_on_thumb = (0..thumb.height.cast_signed()).contains(&from_top);
+            self.held = Some(if is_on_thumb { from_top } else { (thumb.height / 2).cast_signed() });
+            self.drag(size, y);
+        }
+        is_inside
+    }
+
+    /// Moves the scroll bar that is held. Returns whether it is.
+    pub fn drag(&mut self, size: (u32, u32), y: i32) -> bool {
+        let (Some(held), Some(thumb)) = (self.held, self.thumb(size)) else { return false };
+        let top = u32::try_from(y - held).unwrap_or(0).min(thumb.way);
+        self.hidden = (top * thumb.most).checked_div(thumb.way).unwrap_or(0);
+        true
+    }
+
+    /// Lets the scroll bar go. Returns whether it was held.
+    pub fn let_go(&mut self) -> bool {
+        self.held.take().is_some()
     }
 
     /// The game at a position.
     #[must_use]
-    pub fn at(&self, (width, height): (u32, u32), x: i32, y: i32) -> Option<usize> {
-        let (count, left) = columns(width);
+    pub fn at(&self, size: (u32, u32), x: i32, y: i32) -> Option<usize> {
+        let (count, left, _) = self.layout(size);
         let (x, y) = (u32::try_from(x).ok()?.checked_sub(left)?, u32::try_from(y).ok()?);
-        if y >= space(height) {
+        if y >= space(size.1) {
             return None;
         }
         let (column, row) = ((x / CELL.0) as usize, ((y + self.hidden) / CELL.1) as usize);
@@ -98,7 +208,7 @@ impl Grid {
     /// Chooses the next game in a direction. It is always in sight then.
     pub fn step(&mut self, step: Step, size: (u32, u32)) {
         let Some(last) = self.games.len().checked_sub(1) else { return };
-        let count = columns(size.0).0;
+        let count = self.layout(size).0;
         let next = self.chosen.map_or(0, |chosen| match step {
             Step::Left => chosen.saturating_sub(1),
             Step::Right => (chosen + 1).min(last),
@@ -114,9 +224,9 @@ impl Grid {
     }
 
     /// Moves the grid, up when `dots` is negative. Returns whether it moved.
-    pub fn scroll(&mut self, dots: i32, (width, height): (u32, u32)) -> bool {
+    pub fn scroll(&mut self, dots: i32, size: (u32, u32)) -> bool {
         let before = self.hidden;
-        let most = (self.rows(width) * CELL.1).saturating_sub(space(height));
+        let most = self.layout(size).2.saturating_sub(space(size.1));
         self.hidden = self.hidden.saturating_add_signed(dots).min(most);
         before != self.hidden
     }
@@ -138,7 +248,7 @@ impl Grid {
         // The window may be larger than before, or have fewer games.
         self.scroll(0, (width, height));
         let mut picture = Picture { width, height, colors: vec![BACKGROUND; (width * height) as usize] };
-        let (count, left) = columns(width);
+        let (count, left, _) = self.layout((width, height));
         for (index, game) in self.games.iter().enumerate() {
             let x = (left + small(index % count) * CELL.0).cast_signed();
             let y = (small(index / count) * CELL.1).cast_signed() - self.hidden.cast_signed();
@@ -150,11 +260,55 @@ impl Grid {
             let (x, y) = (width.saturating_sub(width_of(empty)) / 2, space(height) / 2);
             write(&mut picture, empty, (x.cast_signed(), y.cast_signed()), FAINT);
         }
+        if let Some(thumb) = self.thumb((width, height)) {
+            let left = width.saturating_sub(BAR).cast_signed();
+            fill(&mut picture, (left, 0), (BAR, space(height)), FOOT_BACKGROUND);
+            let color = if self.held.is_some() { HELD_THUMB } else { THUMB };
+            fill(&mut picture, (left + 2, thumb.top.cast_signed()), (BAR - 4, thumb.height), color);
+        }
         let top = space(height).cast_signed();
         fill(&mut picture, (0, top), (width, FOOT), FOOT_BACKGROUND);
         let most = (width.saturating_sub(2 * SPACE) / LETTER_WIDTH) as usize;
         write(&mut picture, &cut(foot, most), (SPACE.cast_signed(), top + 4), LETTERS);
+        if let (Some(details), Some(game)) = (&self.details, self.chosen.and_then(|chosen| self.games.get(chosen))) {
+            draw_details(&mut picture, game, details);
+        }
+        if let Some(naming) = &self.naming {
+            draw_naming(&mut picture, naming);
+        }
         picture
+    }
+}
+
+/// A box in the middle, with the icon of the game beside what is told of it.
+fn draw_details(picture: &mut Picture, game: &Game, details: &[(String, String)]) {
+    const MARGIN: u32 = 20;
+    const LINE: u32 = LETTER_HEIGHT + 4;
+    /// The letters of a value in a line, at most.
+    const MOST: usize = 56;
+    let names = details.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0) + 2;
+    let around = 3 * MARGIN + ICON + small(names) * LETTER_WIDTH;
+    let most = (picture.width.saturating_sub(around + 2 * SPACE) / LETTER_WIDTH).max(8) as usize;
+    let mut lines: Vec<(&str, String)> = Vec::new();
+    for (name, value) in details {
+        // A path has no spaces to be broken at.
+        let letters: Vec<char> = value.chars().collect();
+        let mut pieces = letters.chunks(most.min(MOST)).map(|piece| piece.iter().collect());
+        lines.push((name, pieces.next().unwrap_or_default()));
+        lines.extend(pieces.map(|piece| ("", piece)));
+    }
+    let longest = lines.iter().map(|(_, value)| width_of(value)).max().unwrap_or(0);
+    let (width, height) = (around + longest, 2 * MARGIN + (small(lines.len()) * LINE).max(ICON));
+    let left = (picture.width.saturating_sub(width) / 2).cast_signed();
+    let top = (space(picture.height).saturating_sub(height) / 2).cast_signed();
+    fill(picture, (left - 1, top - 1), (width + 2, height + 2), HELD_THUMB);
+    fill(picture, (left, top), (width, height), FOOT_BACKGROUND);
+    let inside = |dots: u32| left + dots.cast_signed();
+    draw_icon_of(picture, game, (inside(MARGIN), top + MARGIN.cast_signed()));
+    let start = 2 * MARGIN + ICON;
+    for ((name, value), y) in lines.iter().zip((top + MARGIN.cast_signed()..).step_by(LINE as usize)) {
+        write(picture, name, (inside(start), y), FAINT);
+        write(picture, value, (inside(start + small(names) * LETTER_WIDTH), y), LETTERS);
     }
 }
 
@@ -164,6 +318,49 @@ fn draw_game(picture: &mut Picture, game: &Game, is_chosen: bool, (x, y): (i32, 
         fill(picture, (x + inside, y + inside), (CELL.0 - 8, CELL.1 - 8), CHOSEN);
     }
     let icon = (x + ((CELL.0 - ICON) / 2).cast_signed(), y + 12);
+    draw_icon_of(picture, game, icon);
+    let letters = if game.is_missing { FAINT } else { LETTERS };
+    let most = ((CELL.0 - 2 * SPACE) / LETTER_WIDTH) as usize;
+    let mut top = icon.1 + ICON.cast_signed() + 8;
+    for line in lines(&game.name, most) {
+        let start = x + (CELL.0.saturating_sub(width_of(&line)) / 2).cast_signed();
+        write(picture, &line, (start, top), letters);
+        top += LETTER_HEIGHT.cast_signed();
+    }
+}
+
+/// A box in the middle, with the question and the name so far.
+fn draw_naming(picture: &mut Picture, naming: &Naming) {
+    const MARGIN: u32 = 20;
+    const INSIDE: u32 = 6;
+    const LINE: u32 = LETTER_HEIGHT + 2 * INSIDE;
+    const MOST: u32 = 60;
+    let letters = (picture.width.saturating_sub(2 * (MARGIN + INSIDE + SPACE)) / LETTER_WIDTH).clamp(1, MOST);
+    let field = letters * LETTER_WIDTH + 2 * INSIDE;
+    let (width, height) = (field + 2 * MARGIN, 2 * MARGIN + 2 * LETTER_HEIGHT + LINE + 2 * SPACE);
+    let left = (picture.width.saturating_sub(width) / 2).cast_signed();
+    let top = (space(picture.height).saturating_sub(height) / 2).cast_signed();
+    fill(picture, (left - 1, top - 1), (width + 2, height + 2), HELD_THUMB);
+    fill(picture, (left, top), (width, height), FOOT_BACKGROUND);
+    let (left, top) = (left + MARGIN.cast_signed(), top + MARGIN.cast_signed());
+    write(picture, &cut(&naming.question, letters as usize), (left, top), LETTERS);
+    let field_top = top + (LETTER_HEIGHT + SPACE).cast_signed();
+    fill(picture, (left, field_top), (field, LINE), BACKGROUND);
+    // Of a long name, its end, where it is written.
+    let shown = &naming.text[naming.text.len().saturating_sub(letters as usize)..];
+    let (start, line) = (left + INSIDE.cast_signed(), field_top + INSIDE.cast_signed());
+    let end = small(shown.len()) * LETTER_WIDTH;
+    if naming.edit.is_all_selected {
+        fill(picture, (start, line), (end, LETTER_HEIGHT), THUMB);
+    }
+    write(picture, &text::decode(shown), (start, line), LETTERS);
+    fill(picture, (start + end.cast_signed(), line), (2, LETTER_HEIGHT), LETTERS);
+    let hint_top = field_top + (LINE + SPACE).cast_signed();
+    write(picture, &cut(&naming.hint, letters as usize), (left, hint_top), FAINT);
+}
+
+/// The icon of a game or, without one, its first letter.
+fn draw_icon_of(picture: &mut Picture, game: &Game, icon: (i32, i32)) {
     let letters = if game.is_missing { FAINT } else { LETTERS };
     match &game.icon {
         Some(found) => {
@@ -177,13 +374,6 @@ fn draw_game(picture: &mut Picture, game: &Game, is_chosen: bool, (x, y): (i32, 
             let first: String = game.name.chars().next().into_iter().flat_map(char::to_uppercase).collect();
             draw_large(picture, &first, icon, letters);
         }
-    }
-    let most = ((CELL.0 - 2 * SPACE) / LETTER_WIDTH) as usize;
-    let mut top = icon.1 + ICON.cast_signed() + 8;
-    for line in lines(&game.name, most) {
-        let start = x + (CELL.0.saturating_sub(width_of(&line)) / 2).cast_signed();
-        write(picture, &line, (start, top), letters);
-        top += LETTER_HEIGHT.cast_signed();
     }
 }
 
@@ -293,12 +483,26 @@ pub fn shown_name(folder: &str) -> &str {
     name
 }
 
+/// A number of bytes for people, with one digit after the point at most.
+#[must_use]
+pub fn shown_size(bytes: u64) -> String {
+    let (mut tenths, mut unit) = (bytes.saturating_mul(10), "bytes");
+    for larger in ["KB", "MB", "GB", "TB"] {
+        if tenths < 10_240 {
+            break;
+        }
+        (tenths, unit) = (tenths / 1024, larger);
+    }
+    let (whole, tenth) = (tenths / 10, tenths % 10);
+    if whole < 10 && tenth > 0 { format!("{whole}.{tenth} {unit}") } else { format!("{whole} {unit}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Three columns, and space for two rows.
-    const SIZE: (u32, u32) = (3 * 176 + 10, 2 * 148 + FOOT);
+    const SIZE: (u32, u32) = (3 * 176 + 10 + BAR, 2 * 148 + FOOT);
 
     fn grid(count: usize) -> Grid {
         let game = |index| Game { name: format!("Game {index}"), ..Game::default() };
@@ -316,6 +520,28 @@ mod tests {
         assert!(grid.scroll(1000, SIZE) && !grid.scroll(1, SIZE));
         assert_eq!((grid.at(SIZE, 5, 148), grid.at(SIZE, 5 + 176, 148)), (Some(9), None));
         assert!(grid.scroll(-1000, SIZE) && grid.hidden == 0);
+    }
+
+    #[test]
+    fn scroll_bar_is_dragged_from_end_to_end() {
+        let (width, height) = SIZE;
+        let bar = width.cast_signed() - 3;
+        let bottom = space(height).cast_signed() - 1;
+        // Everything fits: there is no bar.
+        let mut few = grid(3);
+        assert!(!few.hold(SIZE, bar, 5) && !few.drag(SIZE, 9) && !few.let_go());
+        let mut grid = grid(100);
+        let most = grid.thumb(SIZE).unwrap().most;
+        assert!(!grid.hold(SIZE, bar - 20, 5) && !grid.hold(SIZE, bar, bottom + 1));
+        // Held where it is, it does not move.
+        assert!(grid.hold(SIZE, bar, 5) && grid.hidden == 0);
+        assert!(grid.drag(SIZE, 5000) && grid.hidden == most);
+        assert!(grid.drag(SIZE, -5000) && grid.hidden == 0);
+        assert!(grid.let_go() && !grid.drag(SIZE, 50) && grid.hidden == 0);
+        assert!(grid.hold(SIZE, bar, bottom) && grid.hidden == most);
+        // The games never are below the bar.
+        let (count, left, _) = grid.layout((3 * CELL.0, height));
+        assert!(left + small(count) * CELL.0 <= 3 * CELL.0 - BAR);
     }
 
     #[test]
@@ -360,6 +586,9 @@ mod tests {
                 }
                 grid.choose(Some(0));
                 grid.scroll(30, size);
+                grid.details =
+                    Some(vec![("Folder".into(), "/games/of/someone".repeat(9)), ("CD".into(), String::new())]);
+                grid.naming = Some(Naming::new("The name?", "Enter or Esc", &"long ".repeat(30)));
                 let picture = grid.draw(size, "foot", "no games");
                 assert_eq!(picture.colors.len(), (size.0 * size.1) as usize);
             }
@@ -377,6 +606,35 @@ mod tests {
     }
 
     #[test]
+    fn details_are_over_the_grid_with_the_icon_of_the_game() {
+        let mut grid = grid(1);
+        grid.games[0].icon = Some(Icon { width: 32, height: 32, dots: vec![(0xFF_0000, 255); 32 * 32] });
+        grid.details = Some(vec![("Name".into(), "One".into())]);
+        let red = |picture: &Picture| picture.colors.iter().filter(|&&color| color == 0xFF_0000).count();
+        let size = (900, 600);
+        assert_eq!(red(&grid.draw(size, "", "")), 64 * 64);
+        // Only of a game that is chosen.
+        grid.choose(Some(0));
+        assert_eq!(red(&grid.draw(size, "", "")), 2 * 64 * 64);
+    }
+
+    #[test]
+    fn name_is_written_with_its_accents() {
+        let write = |keys: &[u8]| {
+            let mut naming = Naming::new("", "", "Old");
+            keys.iter().map(|&key| naming.write(key)).last().unwrap()
+        };
+        let done = |name: &str| Named::Done(name.to_owned());
+        let tilde = input::accent_named("dead_tilde").unwrap();
+        assert_eq!(write(b"\r"), done("Old"));
+        assert_eq!(write(&[b'M', tilde, b'a', b'e', b' ', b'\r']), done("Mãe"));
+        // Everything is selected at first.
+        assert_eq!(write(b"\x08\r"), done(""));
+        assert_eq!(write(b"ab\x08\r"), done("a"));
+        assert_eq!((write(b"ab"), write(b"ab\x1B")), (Named::NotYet, Named::GaveUp));
+    }
+
+    #[test]
     fn names_are_broken_between_words_and_cut_at_the_end() {
         assert_eq!(
             lines("Arcturus - The Curse and Loss of Divinity", 20),
@@ -391,6 +649,13 @@ mod tests {
     fn notes_of_collections_are_not_in_the_name() {
         assert_eq!(shown_name("Arcturus - The Curse (2000) (En)"), "Arcturus - The Curse");
         assert_eq!((shown_name("Nox"), shown_name("(1998)"), shown_name("A (b) c")), ("Nox", "(1998)", "A (b) c"));
+    }
+
+    #[test]
+    fn sizes_are_for_people() {
+        let sizes = [0, 1023, 1024, 1536, 700 << 20, (47 << 30) / 10, u64::MAX].map(shown_size);
+        assert_eq!(sizes[..6], ["0 bytes", "1023 bytes", "1 KB", "1.5 KB", "700 MB", "4.6 GB"]);
+        assert!(sizes[6].ends_with(" TB"));
     }
 
     #[test]

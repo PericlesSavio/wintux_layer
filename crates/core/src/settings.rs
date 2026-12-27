@@ -2,6 +2,8 @@
 //!
 //! ```text
 //! [/home/user/games/Game.exe]
+//! # How it is called in the window of the games, instead of the name of its folder.
+//! name = The Game
 //! # The disc of the game: an image or a folder.
 //! cd = /home/user/discs/Game.iso
 //! # In a window instead of the full screen.
@@ -21,6 +23,8 @@ use std::fmt;
 /// What is set for one game.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// How the user calls the game.
+    pub name: Option<String>,
     pub cd: Option<Value>,
     pub window: Option<bool>,
     /// From 0 to 100.
@@ -76,6 +80,7 @@ impl fmt::Display for Warning {
     }
 }
 
+pub const NAME: &str = "name";
 pub const CD: &str = "cd";
 pub const WINDOW: &str = "window";
 pub const VOLUME: &str = "volume";
@@ -128,6 +133,7 @@ pub fn read(file: &str, is_game: impl Fn(&str) -> bool) -> (Settings, Vec<Warnin
     for (line, text) in (1..).zip(file.lines()) {
         match read_line(text) {
             Line::Section(name) => is_inside = is_game(name),
+            Line::Setting(NAME, value) if is_inside => settings.name = Some(value.to_owned()),
             Line::Setting(CD, value) if is_inside => settings.cd = Some(Value { text: value.to_owned(), line }),
             Line::Setting(key @ (WINDOW | DISC_IN_REGISTRY | HIDE_POINTER), value) if is_inside => {
                 let (key, place) = match key {
@@ -210,7 +216,21 @@ pub fn games(file: &str) -> Vec<&str> {
     games
 }
 
-/// Takes away what is set for a game, and also its section when it is not kept. Comments stay.
+/// Takes one setting of a game away.
+pub fn unset(file: &str, is_game: impl Fn(&str) -> bool, key: &str) -> String {
+    let mut is_inside = false;
+    let stays = |line: &&str| {
+        let line = read_line(line);
+        if let Line::Section(name) = line {
+            is_inside = is_game(name);
+        }
+        !(is_inside && matches!(line, Line::Setting(other, _) if other == key))
+    };
+    file.lines().filter(stays).map(|line| format!("{line}\n")).collect()
+}
+
+/// Takes away what is set for a game, and also its section when it is not kept. With it, the name of the game stays.
+/// Comments always stay.
 pub fn clear(file: &str, is_game: impl Fn(&str) -> bool, keeps_section: bool) -> String {
     let mut is_inside = false;
     let stays = |line: &&str| match read_line(line) {
@@ -218,6 +238,7 @@ pub fn clear(file: &str, is_game: impl Fn(&str) -> bool, keeps_section: bool) ->
             is_inside = is_game(name);
             !is_inside || keeps_section
         }
+        Line::Setting(NAME, _) => !is_inside || keeps_section,
         Line::Setting(..) | Line::Unknown => !is_inside,
         Line::Nothing => !is_inside || keeps_section || !line.trim().is_empty(),
     };
@@ -360,5 +381,15 @@ mod tests {
                 assert_eq!(cd(&saved, "/g.exe"), Some(disc), "{file:?}");
             }
         });
+    }
+
+    #[test]
+    fn name_stays_without_the_profile() {
+        let file = "[/a]\nname = A game\nvolume = 5\n\n[/b]\nname = B\n";
+        let is_a = |name: &str| name == "/a";
+        assert_eq!(read(file, is_a).0.name.as_deref(), Some("A game"));
+        assert_eq!(clear(file, is_a, true), "[/a]\nname = A game\n\n[/b]\nname = B\n");
+        assert!(!clear(file, is_a, false).contains("A game"));
+        assert_eq!(unset(file, is_a, NAME), "[/a]\nvolume = 5\n\n[/b]\nname = B\n");
     }
 }
