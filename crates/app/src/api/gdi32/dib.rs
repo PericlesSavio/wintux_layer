@@ -21,6 +21,7 @@ pub fn exports() -> Vec<Export> {
         export("CreateDIBSection", 24, create_dib_section as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("CreateDIBitmap", 24, create_di_bitmap as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("GetDIBits", 28, get_di_bits as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
+        export("GetBrushOrgEx", 8, get_brush_org as extern "stdcall" fn(_, _) -> _),
         export("SetBrushOrgEx", 16, set_brush_org as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetDIBColorTable", 16, set_dib_color_table as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetDIBits", 28, set_di_bits as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
@@ -394,6 +395,10 @@ extern "stdcall" fn get_di_bits(
 /// The brushes have one color, which starts nowhere.
 extern "stdcall" fn set_brush_org(_context: u32, _x: i32, _y: i32, old: Address) -> i32 {
     success(if old == Address(0) { Ok(()) } else { old.write_numbers(&[0, 0]).map_err(Error::from) })
+}
+
+extern "stdcall" fn get_brush_org(_context: u32, to: Address) -> i32 {
+    success(to.write_numbers(&[0, 0]).map_err(Error::from))
 }
 
 /// Pictures are always stretched by leaving points out. Returns the mode that was in use: that one.

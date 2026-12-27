@@ -13,6 +13,8 @@ unsafe extern "stdcall" {
     fn GetDC(window: u32) -> u32;
     fn GetKeyboardState(to: *mut [u8; 256]) -> i32;
     fn InvertRect(context: u32, rect: *const [i32; 4]) -> i32;
+    fn GetAsyncKeyState(code: i32) -> i16;
+    fn keybd_event(code: u8, scan: u8, flags: u32, own: u32);
     fn SendInput(count: u32, from: *const [u32; 7], size: u32) -> u32;
     fn SetKeyboardState(from: *const [u8; 256]) -> i32;
     fn SetWindowPos(window: u32, after: u32, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
@@ -78,6 +80,10 @@ unsafe fn keys_and_files() {
         // The key A, down and up.
         let actions = [[1, 0x1E_0041, 0, 0, 0, 0, 0], [1, 0x1E_0041, 2, 0, 0, 0, 0]];
         check("keys are pressed", SendInput(2, actions.as_ptr(), 28) == 2);
+        keybd_event(0x42, 0x30, 0, 0);
+        check("one key is down", GetAsyncKeyState(0x42) < 0);
+        keybd_event(0x42, 0x30, 2, 0);
+        check("and up", GetAsyncKeyState(0x42) == 0);
 
         check("folder", CreateDirectoryA(c"old".as_ptr(), 0) == 1);
         check("moved", MoveFileA(c"old".as_ptr(), c"new".as_ptr()) == 1);

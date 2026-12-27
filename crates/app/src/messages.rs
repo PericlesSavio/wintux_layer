@@ -306,6 +306,20 @@ impl Windows {
         Some(self.children(window.parent).into_iter().rfind(|&other| other < handle))
     }
 
+    /// The visible window at a point of the screen: the one in front, and of those inside it, the deepest.
+    pub fn at(&self, (x, y): (i32, i32)) -> Option<u32> {
+        let has_point = |handle: u32| {
+            let is_visible = self.windows.get(&handle).is_some_and(|window| window.style & WS_VISIBLE != 0);
+            let place = self.place(handle).filter(|_| is_visible);
+            place.is_some_and(|[left, top, right, bottom]| (left..right).contains(&x) && (top..bottom).contains(&y))
+        };
+        let mut found = self.of_screen().into_iter().rev().find(|&handle| has_point(handle))?;
+        while let Some(inside) = self.children(found).into_iter().rev().find(|&handle| has_point(handle)) {
+            found = inside;
+        }
+        Some(found)
+    }
+
     /// The windows of the screen that a thread made.
     pub fn of_thread(&self, thread: u32) -> Vec<u32> {
         let is_it = |window: &Window| window.thread == thread && window.style & WS_CHILD == 0;
@@ -324,12 +338,30 @@ impl Windows {
         visible.map(|(&handle, _)| handle).collect()
     }
 
-    /// Where the only window on the screen is, when there is one alone.
+    /// Where the only window on the screen is, when there is one alone. The ones without a size, as Delphi makes for
+    /// each program, are not seen.
     pub fn only_place(&self) -> Option<[i32; 4]> {
-        let is_shown = |window: &Window| window.style & (WS_CHILD | WS_VISIBLE) == WS_VISIBLE;
+        let is_shown = |window: &Window| {
+            window.style & (WS_CHILD | WS_VISIBLE) == WS_VISIBLE && window.width > 0 && window.height > 0
+        };
         let mut shown = self.windows.iter().filter(|(_, window)| is_shown(window));
         let (&handle, _) = shown.next()?;
-        if shown.next().is_some() { None } else { self.place(handle) }
+        let [left, top, right, bottom] = self.place(handle).filter(|_| shown.next().is_none())?;
+        let edges = self.empty_edges(handle, [left, top, right, bottom]);
+        Some([left, top, right - edges, bottom - edges])
+    }
+
+    /// The edges of the windows inside another one are not drawn, as no frame is. When one of them fills its window,
+    /// the room that the program left for its edges stays empty, at the right and at the bottom: this is its size.
+    fn empty_edges(&self, handle: u32, place: [i32; 4]) -> i32 {
+        const WS_EX_CLIENTEDGE: u32 = 0x200;
+        const TWO_EDGES: i32 = 4;
+        let has_edges = |inside: u32| {
+            let window = self.windows.get(&inside);
+            window.is_some_and(|window| window.extended_style & WS_EX_CLIENTEDGE != 0)
+                && self.place(inside) == Some(place)
+        };
+        if self.children(handle).into_iter().any(has_edges) { TWO_EDGES } else { 0 }
     }
 
     /// The first window of the screen with a class and a title, each of them only when it is given.
@@ -867,6 +899,23 @@ mod tests {
             parent: 0,
             class: String::new(),
         }
+    }
+
+    #[test]
+    fn only_window_is_known_without_its_empty_edges() {
+        const VISIBLE_INSIDE: u32 = WS_CHILD | WS_VISIBLE;
+        let mut windows = Windows::default();
+        let main = windows.add(Window { style: WS_VISIBLE, width: 644, height: 484, ..window() });
+        windows.add(Window { style: WS_VISIBLE, width: 0, height: 0, ..window() });
+        let small = Window { style: VISIBLE_INSIDE, extended_style: 0x200, parent: main, ..window() };
+        let inside = windows.add(small);
+        assert_eq!(windows.only_place(), Some([0, 0, 644, 484]));
+        // It fills the main one, and has edges.
+        let inside = windows.get(inside).unwrap();
+        (inside.width, inside.height) = (644, 484);
+        assert_eq!(windows.only_place(), Some([0, 0, 640, 480]));
+        windows.add(Window { style: WS_VISIBLE, ..window() });
+        assert_eq!(windows.only_place(), None);
     }
 
     #[test]

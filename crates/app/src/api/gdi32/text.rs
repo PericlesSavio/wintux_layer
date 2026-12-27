@@ -202,9 +202,15 @@ pub fn metrics(font: &Font) -> Vec<u8> {
     const FIXED_PITCH: u8 = 0x30;
     /// `FF_SWISS`, with the bits of a variable pitch, of a vector font and of TrueType.
     const TRUETYPE: u8 = 0x27;
+    /// The bit of a variable pitch alone.
+    const VARIABLE_PITCH: u8 = 0x01;
     let ((ascent, descent), (average, widest)) = (font.ascent_and_descent(), font.widths());
     let weight = if font.is_bold { BOLD } else { NORMAL };
-    let pitch = if font.is_truetype() { TRUETYPE } else { FIXED_PITCH };
+    let pitch = match (font.is_truetype(), font.has_one_width()) {
+        (true, _) => TRUETYPE,
+        (_, true) => FIXED_PITCH,
+        _ => VARIABLE_PITCH,
+    };
     let aspect = DOTS_PER_INCH;
     let numbers = [font.height, ascent, descent, font.leading(), 0, average, widest, weight, 0, aspect, aspect];
     let bytes = [b' ', 0xFF, b'?', b' ', 0, 0, 0, pitch, 0, 0, 0, 0];
@@ -349,29 +355,29 @@ pub fn draw_box(context: u32, font: u32, size: [i32; 2], text: &[u8], has_caret:
     draw(&chosen, |canvas| canvas.invert([layout.caret, layout.y, layout.caret + 1, layout.y + height]))
 }
 
-/// Draws a text in a rectangle, as `DrawText`, or only measures it. Returns the rectangle that the text takes.
-pub fn draw_text(context: u32, text: &[u8], rect: [i32; 4], flags: u32) -> Result<[i32; 4], Error> {
+/// Draws a text in a rectangle, as `DrawText`, or only measures it. Returns the rectangle that the text takes,
+/// and how much of the text is in it.
+pub fn draw_text(context: u32, text: &[u8], rect: [i32; 4], flags: u32) -> Result<([i32; 4], usize), Error> {
     const NO_CLIP: u32 = 0x100;
     const CALCULATE: u32 = 0x400;
     let (font, extra) = font_of(context)?;
     let height = i32::try_from(font.height).unwrap_or(0);
     let placed = text_box::place(text, flags, rect, |line| width_of(&font, extra, line), height);
     if flags & CALCULATE != 0 {
-        return Ok(placed.taken);
+        return Ok((placed.taken, placed.used));
     }
     let clip = {
         let mut gdi = state::get().gdi();
         let chosen = gdi.context(context)?;
         let old = chosen.clip;
         if flags & NO_CLIP == 0 {
-            let [left, top, right, bottom] = old.unwrap_or([i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
-            chosen.clip = Some([left.max(rect[0]), top.max(rect[1]), right.min(rect[2]), bottom.min(rect[3])]);
+            chosen.cut(rect);
         }
         old
     };
     let drawn = placed.lines.iter().try_for_each(|(x, y, line)| draw_line(context, *x, *y, line));
     state::get().gdi().context(context)?.clip = clip;
-    drawn.map(|()| placed.taken)
+    drawn.map(|()| (placed.taken, placed.used))
 }
 
 /// Draws a line of text from its top left corner, with the colors of the context.

@@ -257,3 +257,18 @@ pub extern "stdcall" fn mmio_set_info(file: u32, info: Address, _flags: u32) -> 
     open.position = position;
     0
 }
+
+/// The number of four letters that marks a part of a file. A shorter text is completed with spaces.
+pub extern "stdcall" fn mmio_string_to_code(text: Address, flags: u32) -> u32 {
+    const TO_UPPER: u32 = 0x10;
+    let mut code = [b' '; 4];
+    for (place, letter) in (0..).zip(&mut code) {
+        let mut byte = [0];
+        let is_read = text.after(place).is_ok_and(|from| from.read(&mut byte).is_ok());
+        if !is_read || byte == [0] {
+            break;
+        }
+        *letter = if flags & TO_UPPER == 0 { byte[0] } else { byte[0].to_ascii_uppercase() };
+    }
+    u32::from_le_bytes(code)
+}

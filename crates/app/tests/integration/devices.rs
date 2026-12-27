@@ -327,6 +327,11 @@ fn old_library_of_c_has_what_the_later_one_has() {
 }
 
 #[test]
+fn c_library_has_what_mingw_needs() {
+    run(&[], &compile_exe("mingw", &empty_folder("devices_mingw")));
+}
+
+#[test]
 fn small_functions_and_variables_of_each_thread_work() {
     run(&[], &compile_exe("small_ways", &empty_folder("devices_small_ways")));
 }
@@ -534,6 +539,13 @@ fn program_uses_what_it_carries_and_its_window() {
     let (answer, report) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(answer == "ok", "{answer} {report}");
     assert!(report.contains("  resource Number(203) of the kind Text(\"CODE\")\n"), "{report}");
+}
+
+#[test]
+fn programs_made_with_delphi_find_what_they_need() {
+    let folder = empty_folder("devices_delphi");
+    let picture = folder.join("picture.png");
+    run(&["--capture", "15", picture.to_str().unwrap()], &compile_exe("delphi", &folder));
 }
 
 #[test]

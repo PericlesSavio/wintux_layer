@@ -12,7 +12,7 @@ const SCREEN_SURFACE: u32 = 0;
 pub fn open_screen() {
     let mode = {
         let display = state::get().display();
-        if !display.draws.is_empty() || display.surfaces.contains_key(&SCREEN_SURFACE) {
+        if display.is_of_direct_draw() || display.surfaces.contains_key(&SCREEN_SURFACE) {
             return;
         }
         display.mode

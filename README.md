@@ -7,7 +7,7 @@ Layer implements only its calls to Windows. It is not an emulator, and not a rep
 
 ## Compatibility
 
-**37 games are playable: see the
+**39 games are playable: see the
 [compatibility list](https://github.com/PericlesSavio/wintux_layer/blob/main/docs/COMPATIBILITY.md)**, with what each one
 needs and what is missing. Other games are likely to stop at something that is not implemented yet.
 
@@ -108,10 +108,11 @@ itself.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). The letters of the menu are from [Spleen](https://github.com/fcambus/spleen),
-by Frederic Cambus, with [its own license](assets/fonts/spleen-LICENSE.txt). The TrueType fonts that games ask for, and
-do not bring, are drawn with [Liberation Sans](https://github.com/liberationfonts/liberation-fonts), under the [SIL Open
-Font License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media Video 9, of VP3 and of Indeo 3 are from
+GPL-3.0-or-later. See [LICENSE](LICENSE). The letters of the menu, and the smallest ones of games, are from
+[Spleen](https://github.com/fcambus/spleen), by Frederic Cambus, with [its own
+license](assets/fonts/spleen-LICENSE.txt). The TrueType fonts that games ask for, and do not bring, are drawn with
+[Liberation Sans](https://github.com/liberationfonts/liberation-fonts), under the [SIL Open Font
+License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media Video 9, of VP3 and of Indeo 3 are from
 [FFmpeg](https://ffmpeg.org), under the LGPL, version 2.1 or later.
 
 Copyright (C) 2026 Péricles S.

@@ -52,6 +52,7 @@ pub fn exports() -> Vec<Export> {
         export("GetNearestPaletteIndex", 8, get_nearest_palette_index as extern "stdcall" fn(_, _) -> _),
         export("GetPaletteEntries", 16, get_palette_entries as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetStockObject", 4, get_stock_object as extern "stdcall" fn(_) -> _),
+        export("CreateHalftonePalette", 4, create_halftone_palette as extern "stdcall" fn(_) -> _),
         export("GetSystemPaletteEntries", 16, get_system_palette_entries as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetSystemPaletteUse", 4, get_system_palette_use as extern "stdcall" fn(_) -> _),
         export("RealizePalette", 4, realize_palette as extern "stdcall" fn(_) -> _),
@@ -180,6 +181,14 @@ impl Gdi {
         self.contexts.get_mut(&handle).ok_or(Error::INVALID_HANDLE)
     }
 
+    /// A font of the program, or one of those that always exist.
+    fn any_font(&self, handle: u32) -> Option<Font> {
+        match self.objects.get(&handle) {
+            Some(Object::Font(font)) => Some(*font),
+            _ => (STOCK + 10..=STOCK + 17).contains(&handle).then(Font::default).filter(|_| handle != STOCK_PALETTE),
+        }
+    }
+
     /// The font of a context.
     fn font(&mut self, context: u32) -> Result<Font, Error> {
         let font = self.context(context)?.font;
@@ -252,6 +261,16 @@ pub struct Context {
 }
 
 impl Context {
+    /// Leaves, of where drawing goes, only what is also in this rectangle, which the viewport moves. Returns it.
+    fn cut(&mut self, rect: [i32; 4]) -> [i32; 4] {
+        let ((view_x, view_y), (x, y)) = (self.viewport, self.logical);
+        let rect = moved(rect, (view_x.saturating_sub(x), view_y.saturating_sub(y)));
+        let old = self.clip.unwrap_or([i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
+        let new = [old[0].max(rect[0]), old[1].max(rect[1]), old[2].min(rect[2]), old[3].min(rect[3])];
+        self.clip = Some(new);
+        new
+    }
+
     fn new(surface: Option<u32>) -> Self {
         Self {
             surface,
@@ -779,21 +798,39 @@ const SYSTEM_COLORS: [[u8; 3]; 20] = [
     [255, 255, 255],
 ];
 
+const PALETTE_SIZE: usize = 256;
+
+/// A palette with the colors of Windows at its ends, and others between them, as red, green, blue and flags.
+fn with_system_colors(mut colors: [[u8; 4]; PALETTE_SIZE]) -> [[u8; 4]; PALETTE_SIZE] {
+    const HALF: usize = 10;
+    for (index, [red, green, blue]) in SYSTEM_COLORS.into_iter().enumerate() {
+        let place = if index < HALF { index } else { PALETTE_SIZE - 2 * HALF + index };
+        colors[place] = [red, green, blue, 0];
+    }
+    colors
+}
+
 /// Returns how many colors were written or, without a place to write, how many there are.
 extern "stdcall" fn get_system_palette_entries(_context: u32, first: u32, count: u32, to: Address) -> u32 {
     const COUNT: u32 = 256;
-    const HALF: usize = 10;
     if to == Address(0) {
         return COUNT;
     }
-    let mut entries = [[0; 4]; COUNT as usize];
-    for (index, [red, green, blue]) in SYSTEM_COLORS.into_iter().enumerate() {
-        let place = if index < HALF { index } else { COUNT as usize - 2 * HALF + index };
-        entries[place] = [red, green, blue, 0];
-    }
+    let entries = with_system_colors([[0; 4]; PALETTE_SIZE]);
     let end = first.saturating_add(count).min(COUNT);
     let Some(chosen) = entries.get(first as usize..end as usize) else { return 0 };
     if to.write(chosen.as_flattened()).is_ok() { end - first } else { 0 }
+}
+
+/// A palette to show pictures of any colors: 8 levels of red and of green, and 4 of blue.
+extern "stdcall" fn create_halftone_palette(_context: u32) -> u32 {
+    let level = |value: usize, step: usize| u8::try_from(value * step).unwrap_or(u8::MAX);
+    let colors =
+        std::array::from_fn(|index| [level(index & 7, 0x20), level(index >> 3 & 7, 0x20), level(index >> 6, 0x40), 0]);
+    let mut gdi = state::get().gdi();
+    let palette = gdi.new_handle();
+    gdi.palettes.insert(palette, with_system_colors(colors).to_vec());
+    palette
 }
 
 /// The same change as `SetPaletteEntries`: what was drawn already keeps its colors.

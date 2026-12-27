@@ -28,6 +28,7 @@ pub fn exports() -> Vec<Export> {
         export("GetEnvironmentStringsW", 0, wide_with_0 as extern "stdcall" fn() -> _),
         export("GetOEMCP", 0, get_oem_cp as extern "stdcall" fn() -> _),
         export("GetStringTypeA", 20, get_string_type as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("GetStringTypeExA", 20, get_string_type as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("GetStringTypeW", 16, wide_with_4 as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetSystemDefaultLangID", 0, get_system_default_lang_id as extern "stdcall" fn() -> _),
         export("GetThreadLocale", 0, get_user_default_lcid as extern "stdcall" fn() -> _),

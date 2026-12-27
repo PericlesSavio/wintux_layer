@@ -2,8 +2,8 @@
 
 use wintux_core::gdi::ColorRef;
 
-use super::{Object, draw, moved, with_context};
-use crate::api::error::{Error, success, value_or};
+use super::{Object, create_pen, draw, moved, with_context};
+use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export};
 use crate::guest::Address;
 use crate::state;
@@ -13,12 +13,17 @@ pub fn exports() -> Vec<Export> {
         export("CreateHatchBrush", 8, create_hatch_brush as extern "stdcall" fn(_, _) -> _),
         export("CreatePatternBrush", 4, create_pattern_brush as extern "stdcall" fn(_) -> _),
         export("CreateBrushIndirect", 4, create_brush_indirect as extern "stdcall" fn(_) -> _),
+        export("CreatePenIndirect", 4, create_pen_indirect as extern "stdcall" fn(_) -> _),
         export("CreateSolidBrush", 4, create_solid_brush as extern "stdcall" fn(_) -> _),
         export("GetClipBox", 8, get_clip_box as extern "stdcall" fn(_, _) -> _),
+        export("GetDCOrgEx", 8, get_context_org as extern "stdcall" fn(_, _) -> _),
         export("GetPixel", 12, get_pixel as extern "stdcall" fn(_, _, _) -> _),
         export("IntersectClipRect", 20, intersect_clip_rect as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("RectVisible", 8, is_rect_visible as extern "stdcall" fn(_, _) -> _),
+        export("UnrealizeObject", 4, unrealize_object as extern "stdcall" fn(_) -> _),
         export("SetPixelV", 16, set_pixel_only as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetPixel", 16, set_pixel as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetWindowOrgEx", 8, get_window_org as extern "stdcall" fn(_, _) -> _),
         export("SetWindowOrgEx", 16, set_window_org as extern "stdcall" fn(_, _, _, _) -> _),
     ]
 }
@@ -39,6 +44,19 @@ extern "stdcall" fn create_brush_indirect(from: Address) -> u32 {
         Ok([_, _, picture]) => create_pattern_brush(picture),
         Err(_) => value_or(0, Err(Error::NOACCESS)),
     }
+}
+
+/// `LOGPEN`: its style, its width as a point, of which the second number has no use, and its color.
+extern "stdcall" fn create_pen_indirect(from: Address) -> u32 {
+    match from.read_numbers() {
+        Ok([style, width, _, color]) => create_pen(style, width, color),
+        Err(_) => value_or(0, Err(Error::NOACCESS)),
+    }
+}
+
+/// Where the brush starts is always the same place, and the colors of a palette are found again by themselves.
+extern "stdcall" fn unrealize_object(_object: u32) -> i32 {
+    TRUE
 }
 
 /// Its lines are not drawn: it paints all with their color.
@@ -105,6 +123,11 @@ extern "stdcall" fn set_window_org(context: u32, x: i32, y: i32, old: Address) -
     }))
 }
 
+extern "stdcall" fn get_window_org(context: u32, to: Address) -> i32 {
+    let origin = with_context(context, |context| context.logical);
+    success(origin.and_then(|(x, y)| Ok(to.write_numbers(&[x, y].map(i32::cast_unsigned))?)))
+}
+
 const ERROR: u32 = 0;
 const NULL_REGION: u32 = 1;
 const SIMPLE_REGION: u32 = 2;
@@ -127,14 +150,31 @@ extern "stdcall" fn get_clip_box(context: u32, to: Address) -> u32 {
     value_or(ERROR, find())
 }
 
+/// Whether some part of a rectangle is where drawing goes.
+extern "stdcall" fn is_rect_visible(context: u32, rect: Address) -> i32 {
+    let find = || {
+        let rect = rect.read_numbers()?.map(u32::cast_signed);
+        let context = state::get().gdi().context(context)?.clone();
+        let mut is_visible = FALSE;
+        draw(&context, |canvas| {
+            is_visible = canvas.inside(rect).is_some().into();
+            Ok(())
+        })?;
+        Ok(is_visible)
+    };
+    value_or(FALSE, find())
+}
+
+/// Where the corner of a context is on the screen: the one of its window, if it is of one.
+extern "stdcall" fn get_context_org(context: u32, to: Address) -> i32 {
+    let corner = with_context(context, |context| context.window.map_or([0; 2], |[left, top, ..]| [left, top]));
+    success(corner.and_then(|corner| Ok(to.write_numbers(&corner.map(i32::cast_unsigned))?)))
+}
+
 /// Leaves, of where drawing goes, only what is also in this rectangle.
 pub extern "stdcall" fn intersect_clip_rect(context: u32, left: i32, top: i32, right: i32, bottom: i32) -> u32 {
     let cut = with_context(context, |context| {
-        let ((view_x, view_y), (x, y)) = (context.viewport, context.logical);
-        let rect = moved([left, top, right, bottom], (view_x.saturating_sub(x), view_y.saturating_sub(y)));
-        let old = context.clip.unwrap_or([i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
-        let new = [old[0].max(rect[0]), old[1].max(rect[1]), old[2].min(rect[2]), old[3].min(rect[3])];
-        context.clip = Some(new);
+        let new = context.cut([left, top, right, bottom]);
         if new[0] >= new[2] || new[1] >= new[3] { NULL_REGION } else { SIMPLE_REGION }
     });
     value_or(ERROR, cut.map_err(|_| Error::INVALID_HANDLE))

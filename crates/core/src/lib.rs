@@ -15,6 +15,7 @@ pub mod dialog;
 pub mod edit;
 pub mod exception;
 pub mod film;
+pub mod fnt;
 pub mod folders;
 pub mod font;
 pub mod format;

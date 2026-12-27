@@ -4,7 +4,7 @@ use std::arch::naked_asm;
 
 use wintux_core::format::{self, Values};
 
-use crate::api::error::value_or;
+use crate::api::error::{Error, value_or};
 use crate::api::kernel32::{lowercase, uppercase};
 use crate::api::{Export, export, export_c, gdi32};
 use crate::guest::Address;
@@ -30,32 +30,55 @@ pub fn exports() -> Vec<Export> {
 /// Writes a text in a rectangle. Returns its height, or zero. With `DT_CALCRECT` only measures it, and writes the
 /// rectangle that it takes.
 extern "stdcall" fn draw_text(context: u32, text: Address, count: i32, rect: Address, flags: u32) -> i32 {
-    const CALCULATE: u32 = 0x400;
-    let draw = || {
-        let text = match u32::try_from(count) {
-            Ok(count) => {
-                let mut bytes = vec![0; count.min(MAX_TEXT) as usize];
-                text.read(&mut bytes)?;
-                bytes
-            }
-            Err(_) => text.read_text(MAX_TEXT)?.unwrap_or_default(),
-        };
-        let place: [u32; 4] = rect.read_numbers()?;
-        let [left, top, right, bottom] = gdi32::draw_text(context, &text, place.map(u32::cast_signed), flags)?;
-        if flags & CALCULATE != 0 {
-            rect.write_numbers(&[left, top, right, bottom].map(i32::cast_unsigned))?;
-        }
-        Ok((bottom - top).cast_unsigned())
-    };
-    value_or(0, draw()).cast_signed()
+    value_or((0, 0), write_in_rect(context, text, count, rect, flags)).0
 }
 
-/// The same, with margins and tabs that no game has asked for.
-extern "stdcall" fn draw_text_ex(context: u32, text: Address, count: i32, rect: Address, flags: u32, more: u32) -> i32 {
-    if more != 0 {
-        state::get().report.add_not_found("user32.dll: DrawTextExA with DRAWTEXTPARAMS".to_owned());
+/// Returns the height of the text, and how much of it was written.
+fn write_in_rect(context: u32, text: Address, count: i32, rect: Address, flags: u32) -> Result<(i32, usize), Error> {
+    const CALCULATE: u32 = 0x400;
+    let text = match u32::try_from(count) {
+        Ok(count) => {
+            let mut bytes = vec![0; count.min(MAX_TEXT) as usize];
+            text.read(&mut bytes)?;
+            bytes
+        }
+        Err(_) => text.read_text(MAX_TEXT)?.unwrap_or_default(),
+    };
+    let place: [u32; 4] = rect.read_numbers()?;
+    let ([left, top, right, bottom], used) = gdi32::draw_text(context, &text, place.map(u32::cast_signed), flags)?;
+    if flags & CALCULATE != 0 {
+        rect.write_numbers(&[left, top, right, bottom].map(i32::cast_unsigned))?;
     }
-    draw_text(context, text, count, rect, flags)
+    Ok((bottom - top, used))
+}
+
+/// The same, with a `DRAWTEXTPARAMS`: its size, the size of the tabs, the two margins, and the place for how much of
+/// the text was written. With it, Revenant shows a long description in parts.
+extern "stdcall" fn draw_text_ex(
+    context: u32,
+    text: Address,
+    count: i32,
+    rect: Address,
+    flags: u32,
+    more: Address,
+) -> i32 {
+    const SIZE: u32 = 20;
+    let draw = || {
+        if more == Address(0) {
+            return write_in_rect(context, text, count, rect, flags);
+        }
+        let [size, tab, margins @ ..] = more.read_numbers::<4>()?;
+        if size != SIZE {
+            return Err(Error::INVALID_PARAMETER);
+        }
+        if tab != 0 || margins != [0; 2] {
+            state::get().report.add_not_found("user32.dll: DrawTextExA with tabs or margins".to_owned());
+        }
+        let written = write_in_rect(context, text, count, rect, flags)?;
+        more.after(SIZE - 4)?.write_u32(u32::try_from(written.1).unwrap_or(0))?;
+        Ok(written)
+    };
+    value_or((0, 0), draw()).0
 }
 
 /// The next character, in a code page of one byte each: the same place at the end of the text.

@@ -1,8 +1,5 @@
 //! Small functions with little to do here: bars, carets and help belong to the desktop, or do not exist.
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
-
 use wintux_core::{resources, text};
 
 use super::resources::find_named;
@@ -21,8 +18,6 @@ pub fn exports() -> Vec<Export> {
         export("HideCaret", 4, hide_caret as extern "stdcall" fn(_) -> _),
         export("LoadBitmapA", 8, load_bitmap as extern "stdcall" fn(_, _) -> _),
         export("OemToCharA", 8, oem_to_char as extern "stdcall" fn(_, _) -> _),
-        export("SetScrollPos", 16, set_scroll_position as extern "stdcall" fn(_, _, _, _) -> _),
-        export("SetScrollRange", 20, set_scroll_range as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("ShowCaret", 4, show_caret as extern "stdcall" fn(_) -> _),
         export("TranslateMDISysAccel", 8, translate_inside_keys as extern "stdcall" fn(_, _) -> _),
         export("WinHelpA", 16, win_help as extern "stdcall" fn(_, _, _, _) -> _),
@@ -126,21 +121,6 @@ extern "stdcall" fn oem_to_char(from: Address, to: Address) -> i32 {
         Ok(to.write(&line)?)
     };
     success(convert())
-}
-
-/// Where the bars of the windows are, by window and kind. They are not drawn.
-static BARS: Mutex<BTreeMap<(u32, u32), i32>> = Mutex::new(BTreeMap::new());
-
-/// Returns where the bar was.
-extern "stdcall" fn set_scroll_position(window: u32, bar: u32, position: i32, _is_drawn: i32) -> i32 {
-    match exists(window) {
-        Ok(()) => BARS.lock().unwrap_or_else(PoisonError::into_inner).insert((window, bar), position).unwrap_or(0),
-        Err(error) => success(Err(error)),
-    }
-}
-
-extern "stdcall" fn set_scroll_range(window: u32, _bar: u32, _first: i32, _last: i32, _is_drawn: i32) -> i32 {
-    success(exists(window))
 }
 
 /// The keys that change between the windows inside another one, or close them, do nothing here.

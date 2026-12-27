@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 use wintux_core::film::Film;
 use wintux_core::mp3::Decoder;
 use wintux_core::path::WindowsPath;
-use wintux_core::sound::SILENCE;
+use wintux_core::sound::{SILENCE, Speed};
 
 use crate::api::com::{Failure, code, count, free, new_object, refuse_interface, unsupported};
 use crate::api::kernel32::files::locate_existing;
 use crate::api::{Interface, export};
 use crate::graph::{Graph, Music};
 use crate::guest::Address;
+use crate::music::Notice;
 use crate::{sound, state, thread};
 
 /// `CLSID_FilterGraph`, as it is in memory.
@@ -47,6 +48,7 @@ fn interface(id: [u8; 16]) -> Option<&'static Interface> {
         // `IFilterGraph` is the start of `IGraphBuilder`.
         0x56A8_689F | 0x56A8_68A9 => Some(&BUILDER),
         0x56A8_68B1 => Some(&CONTROL),
+        0x56A8_68B2 => Some(&POSITION),
         0x56A8_68B3 => Some(&AUDIO),
         0x56A8_68B4 => Some(&WINDOW),
         0x56A8_68B5 => Some(&VIDEO),
@@ -265,12 +267,70 @@ extern "stdcall" fn set_positions(object: u32, now: Address, now_kind: u32, _end
         if place != [0; 8] {
             return Err(unsupported("DirectShow, to play from the middle"));
         }
-        with_graph(object, |graph| {
-            graph.music.as_mut().ok_or(Failure::UNSUPPORTED)?.rewind();
-            Ok(())
-        })
+        rewind(object)
     };
     code(set())
+}
+
+const POSITION: Interface = Interface {
+    name: "IMediaPosition",
+    order: &[
+        "QueryInterface",
+        "AddRef",
+        "Release",
+        "GetTypeInfoCount",
+        "GetTypeInfo",
+        "GetIDsOfNames",
+        "Invoke",
+        "get_Duration",
+        "put_CurrentPosition",
+        "get_CurrentPosition",
+        "get_StopTime",
+        "put_StopTime",
+        "get_PrerollTime",
+        "put_PrerollTime",
+        "put_Rate",
+        "get_Rate",
+        "CanSeekForward",
+        "CanSeekBackward",
+    ],
+    methods: || {
+        vec![
+            export("QueryInterface", 12, query_interface as extern "stdcall" fn(_, _, _) -> _),
+            export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
+            export("Release", 4, release as extern "stdcall" fn(_) -> _),
+            export("put_CurrentPosition", 12, put_position as extern "stdcall" fn(_, _) -> _),
+            export("put_Rate", 12, put_rate as extern "stdcall" fn(_, _) -> _),
+            export("get_Rate", 8, get_rate as extern "stdcall" fn(_, _) -> _),
+        ]
+    },
+};
+
+/// Goes back to the start, the only place known.
+fn rewind(object: u32) -> Result<(), Failure> {
+    with_graph(object, |graph| {
+        graph.music.as_mut().ok_or(Failure::UNSUPPORTED)?.rewind();
+        Ok(())
+    })
+}
+
+/// In seconds.
+extern "stdcall" fn put_position(object: u32, seconds: f64) -> u32 {
+    let is_start = seconds.abs() < f64::EPSILON;
+    code(if is_start { rewind(object) } else { Err(unsupported("DirectShow, to play from the middle")) })
+}
+
+/// How fast the music plays: 1 is as usual.
+extern "stdcall" fn put_rate(object: u32, rate: f64) -> u32 {
+    code(with_graph(object, |graph| {
+        let speed = Speed::new(rate).ok_or(Failure::INVALID_PARAMETERS)?;
+        graph.speed = ((rate - 1.0).abs() > f64::EPSILON).then_some(speed);
+        Ok(())
+    }))
+}
+
+extern "stdcall" fn get_rate(object: u32, to: Address) -> u32 {
+    code(with_graph(object, |graph| Ok(to.write(&graph.speed.as_ref().map_or(1.0, Speed::rate).to_le_bytes())?)))
 }
 
 const AUDIO: Interface = Interface {
@@ -358,6 +418,7 @@ const EVENTS: Interface = Interface {
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
             export("GetEvent", 20, get_event as extern "stdcall" fn(_, _, _, _, _) -> _),
             export("FreeEventParams", 16, free_event as extern "stdcall" fn(_, _, _, _) -> _),
+            export("SetNotifyWindow", 16, set_notify_window as extern "stdcall" fn(_, _, _, _) -> _),
         ]
     },
 };
@@ -389,6 +450,14 @@ extern "stdcall" fn get_event(object: u32, event: Address, first: Address, secon
 /// The events have nothing to free.
 extern "stdcall" fn free_event(_object: u32, _event: u32, _first: u32, _second: u32) -> u32 {
     0
+}
+
+/// The window hears of each event by a message, which carries a number of the game. Without a window, no more.
+extern "stdcall" fn set_notify_window(object: u32, window: u32, number: u32, second: u32) -> u32 {
+    code(with_graph(object, |graph| {
+        graph.notice = (window != 0).then_some(Notice { window, number, first: 0, second });
+        Ok(())
+    }))
 }
 
 /// The window of a film, which is shown over the screen while it plays.

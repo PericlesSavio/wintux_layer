@@ -247,3 +247,13 @@ pub extern "stdcall" fn midi_out_details(device: u32, to: Address, size: u32) ->
     let size = usize::try_from(size).unwrap_or(SIZE).min(SIZE);
     if to.write(&details[..size]).is_ok() { 0 } else { INVALID_PARAMETER }
 }
+
+/// Only says which number the error has: the texts of Windows are not known here.
+pub extern "stdcall" fn midi_out_error_text(error: u32, to: Address, size: u32) -> u32 {
+    const INVALID_PARAMETER: u32 = 11;
+    let mut text = format!("MIDI error {error}").into_bytes();
+    let Some(room) = (size as usize).checked_sub(1) else { return INVALID_PARAMETER };
+    text.truncate(room);
+    text.push(0);
+    if to.write(&text).is_ok() { 0 } else { INVALID_PARAMETER }
+}

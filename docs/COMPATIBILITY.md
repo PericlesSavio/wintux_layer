@@ -1,53 +1,93 @@
 # Compatibility
 
-Windows games tested with WinTux Layer. Last updated: 2026-12-26. The names lead to the page of each game on MobyGames
-or, when it is not there, on another site; some names and years there are different.
+Windows games tested with WinTux Layer, and some that were not worked on yet. Last updated: 2026-12-27. The names lead
+to the page of each game on MobyGames or, when it is not there, on another site; some names and years there are
+different.
 
-| Game | Year | Version | Status | Test | Date | Graphics | Sound | Input | Saves |
-|---|---|---|---|---|---|---|---|---|---|
-| [Age of Empires](https://www.mobygames.com/game/384/age-of-empires/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes |
-| [Age of Empires: The Rise of Rome](https://www.mobygames.com/game/1249/age-of-empires-the-rise-of-rome/) | 1998 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes |
-| [Akuma: Demon Spawn](https://www.mobygames.com/game/2865/akuma-demon-spawn/) | 1999 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes |
-| [Ancient Evil](https://www.mobygames.com/game/5044/ancient-evil/) | 1998 | 0.3.0 | Playable, minor bugs | Quick | 2026-12-23 | DirectDraw, 640x480, `Rpg.exe` | DirectSound, CD music | Keyboard and mouse | Yes |
-| [Arcturus: The Curse and Loss of Divinity](https://www.mobygames.com/game/56846/arcturus-the-curse-and-loss-of-divinity/) | 2000 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw and Direct3D (DirectX 6), 640x480, 16 bits | DirectSound | Keyboard and mouse | Not tested |
-| [Atria II: The Resurrection](https://lutris.net/games/atria-ii-the-ressurection/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480, Indeo 3 videos | DirectSound, CD music | Keyboard | Not tested |
-| [BHunter](https://www.mobygames.com/game/26238/bhunter/) | 1999 | 0.1.0 | Playable, minor bugs | Quick | 2026-12-21 | DirectDraw, 640x480, 16 bits, software 3D | DirectSound, CD music | DirectInput keyboard and mouse | Not tested |
-| [Broken Sword](https://www.mobygames.com/game/499/circle-of-blood/) | 1996 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 640x480, 8 bits, Smacker videos | DirectSound | Mouse | Yes |
-| [Dark Colony](https://www.mobygames.com/game/2737/dark-colony/) | 1997 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 16 bits, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes |
-| [Enemy Infestation](https://www.mobygames.com/game/17023/enemy-infestation/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 800x600, Smacker videos | DirectSound | Keyboard and mouse | Yes |
-| [Eryner](https://lutris.net/games/eryner/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480, Indeo 3 video | DirectSound, CD music | Keyboard and mouse | Yes |
-| [Eternal Daughter](https://www.mobygames.com/game/29542/eternal-daughter/) | 2002 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x240 | DirectSound, MIDI music | Keyboard | Not tested |
-| [Hazard](https://www.mobygames.com/game/36971/hazard/) | 1998 | 0.4.2 | Playable, no bugs found | Quick | 2026-12-26 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Not tested |
-| [Hexplore](https://www.mobygames.com/game/3304/hexplore/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes |
-| [Icarus: Sanctuary of the Gods](https://www.mobygames.com/game/3278/icarus-sanctuary-of-the-gods/) | 1998 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 640x480, 16 bits, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes |
-| [Icewind Dale](https://www.mobygames.com/game/1898/icewind-dale/) | 2000 | 0.4.2 | Playable, no bugs found | Quick | 2026-12-26 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes |
-| [King's Quest: Mask of Eternity](https://www.mobygames.com/game/136/kings-quest-mask-of-eternity/) | 1998 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 8 bits, software 3D | DirectSound | Keyboard and mouse | Yes |
-| [Legend of the Ancient Dragon](https://www.mobygames.com/game/3768/legend-of-the-ancient-dragon/) | 1997 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x200 | DirectSound | Keyboard | Not tested |
-| [Magic & Mayhem](https://www.mobygames.com/game/557/magic-mayhem/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes |
-| [MetalHeart: Replicants Rampage](https://www.mobygames.com/game/21886/metalheart-replicants-rampage/) | 2005 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | Direct3D 8, 1024x768, 32 bits, Windows Media Video 9 videos | DirectSound | DirectInput keyboard and mouse | Yes |
-| [NightStone](https://www.mobygames.com/game/7057/nightstone/) | 2002 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes |
-| [Noitu Love](https://www.mobygames.com/game/33304/noitu-love/) | 2006 | 0.3.0 | Playable, minor bugs | Quick | 2026-12-23 | GDI, 320x224 | DirectSound | Keyboard | Not tested |
-| [Nox](https://www.mobygames.com/game/865/nox/) | 2000 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes |
-| [Outlive](https://www.mobygames.com/game/4352/outlive/) | 1999 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480 | DirectSound | DirectInput keyboard and mouse | Yes |
-| [Railroad Tycoon II](https://www.mobygames.com/game/238/railroad-tycoon-ii/) | 1998 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 1024x768, 8 bits, Smacker videos | DirectSound | Keyboard and mouse | Yes |
-| [Restricted Area](https://www.mobygames.com/game/15479/restricted-area/) (ReBuild 1.13) | 2004 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 1024x768, 32 bits, VP3 videos | DirectSound (FMOD) | Keyboard and mouse | Yes |
-| [Revenant](https://www.mobygames.com/game/1099/revenant/) (GOG) | 1999 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 16 bits, software 3D, Smacker videos | DirectSound (Miles), music in Ogg Vorbis | Keyboard and mouse | Yes |
-| [Rising Lands](https://www.mobygames.com/game/12269/rising-lands/) | 1997 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 800x600, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes |
-| [StarCraft](https://www.mobygames.com/game/378/starcraft/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes |
-| [Starships Unlimited v3](https://www.matrixgames.com/game/starships-unlimited-v3) | 2005 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 800x600, 16 bits | DirectSound, music in Ogg Vorbis | Keyboard and mouse | Yes |
-| [Syndicate 2049](https://kliktopia.org/details/Syndicate%202049%20-%202002%20Release%20%28HT%20Software%29.html) | 2002 | 0.3.0 | Playable, minor bugs | Complete | 2026-12-23 | DirectDraw, 320x240, 16 bits | DirectSound | Keyboard and mouse | None |
-| [Take No Prisoners](https://www.mobygames.com/game/2548/take-no-prisoners/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 8 bits, AVI videos | DirectSound, CD and MIDI music | DirectInput keyboard, mouse | Yes |
-| [The Broken Land](https://www.mobygames.com/game/16208/the-broken-land/) | 2000 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480, AVI videos | DirectSound, CD music | Keyboard and mouse | Not tested |
-| [The Reap](https://www.mobygames.com/game/6234/the-reap/) | 1997 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x200, 16 bits | DirectSound (MIDAS) | Keyboard and mouse | None |
-| [Total Annihilation](https://www.mobygames.com/game/904/total-annihilation/) | 1997 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 8 bits, Smacker videos | DirectSound, CD music | Keyboard and mouse | Yes |
-| [Valhalla Chronicles](https://www.mobygames.com/game/35518/valhalla-chronicles/) | 2003 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 800x600, 16 bits | DirectSound, music in MP3 (DirectShow) | Keyboard and mouse | Yes |
-| [Warrior Dragon](https://www.mobygames.com/game/25267/warrior-dragon/) | 2000 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 320x200, 8 bits | DirectSound | DirectInput keyboard | Yes |
+| Game | Year | Version | Status | Test | Date | Graphics | Sound | Input | Saves | Functions | Missing |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| [Age of Empires](https://www.mobygames.com/game/384/age-of-empires/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes | 253 | 3 |
+| [Age of Empires: The Rise of Rome](https://www.mobygames.com/game/1249/age-of-empires-the-rise-of-rome/) | 1998 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes | 241 | 0 |
+| [Akuma: Demon Spawn](https://www.mobygames.com/game/2865/akuma-demon-spawn/) | 1999 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes | 139 | 0 |
+| [Alter A.I.L.A.](https://tropedia.fandom.com/wiki/Alter_AILA) (RPG Maker 2003) | 2007 | 0.4.3 | Playable, no bugs found | Quick | 2026-12-27 | DirectDraw 2, 320x240, 16 bits | DirectSound, MIDI music | Keyboard | Yes | 417 | 78 |
+| [Anachronox](https://www.mobygames.com/game/4499/anachronox/) | 2001 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Ancient Evil](https://www.mobygames.com/game/5044/ancient-evil/) | 1998 | 0.3.0 | Playable, minor bugs | Quick | 2026-12-23 | DirectDraw, 640x480, `Rpg.exe` | DirectSound, CD music | Keyboard and mouse | Yes | 137 | 0 |
+| [Anito: Defend a Land Enraged](https://www.mobygames.com/game/19928/anito-defend-a-land-enraged/) | 2003 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Arcanum: Of Steamworks & Magick Obscura](https://www.mobygames.com/game/4498/arcanum-of-steamworks-magick-obscura/) | 2001 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Arcturus: The Curse and Loss of Divinity](https://www.mobygames.com/game/56846/arcturus-the-curse-and-loss-of-divinity/) | 2000 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw and Direct3D (DirectX 6), 640x480, 16 bits | DirectSound | Keyboard and mouse | Not tested | 160 | 0 |
+| [Arx Fatalis](https://www.mobygames.com/game/7189/arx-fatalis/) | 2002 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Atria II: The Resurrection](https://lutris.net/games/atria-ii-the-ressurection/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480, Indeo 3 videos | DirectSound, CD music | Keyboard | Not tested | 100 | 0 |
+| [BHunter](https://www.mobygames.com/game/26238/bhunter/) | 1999 | 0.1.0 | Playable, minor bugs | Quick | 2026-12-21 | DirectDraw, 640x480, 16 bits, software 3D | DirectSound, CD music | DirectInput keyboard and mouse | Not tested | 108 | 0 |
+| [Broken Sword](https://www.mobygames.com/game/499/circle-of-blood/) | 1996 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 640x480, 8 bits, Smacker videos | DirectSound | Mouse | Yes | 119 | 0 |
+| [Dark Colony](https://www.mobygames.com/game/2737/dark-colony/) | 1997 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 16 bits, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes | 155 | 0 |
+| [Dark Reign: The Future of War](https://www.mobygames.com/game/1535/dark-reign-the-future-of-war/) | 1997 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Diablo](https://www.mobygames.com/game/339/diablo/) | 1996 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Diablo II](https://www.mobygames.com/game/1878/diablo-ii/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Dungeon Siege](https://www.mobygames.com/game/6088/dungeon-siege/) | 2002 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Dungeon Siege: Legends of Aranna](https://www.mobygames.com/game/10990/dungeon-siege-legends-of-aranna/) | 2003 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Dungeon Siege II](https://www.mobygames.com/game/19117/dungeon-siege-ii/) | 2005 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Dungeon Siege II: Broken World](https://www.mobygames.com/game/23914/dungeon-siege-ii-broken-world/) | 2006 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Dungeon Siege III](https://www.mobygames.com/game/52197/dungeon-siege-iii/) | 2011 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Earth 2150](https://www.mobygames.com/game/383/earth-2150/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Earth 2160](https://www.mobygames.com/game/18726/earth-2160/) | 2005 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Enemy Infestation](https://www.mobygames.com/game/17023/enemy-infestation/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 800x600, Smacker videos | DirectSound | Keyboard and mouse | Yes | 194 | 0 |
+| [Eryner](https://lutris.net/games/eryner/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480, Indeo 3 video | DirectSound, CD music | Keyboard and mouse | Yes | 133 | 0 |
+| [Eternal Daughter](https://www.mobygames.com/game/29542/eternal-daughter/) | 2002 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x240 | DirectSound, MIDI music | Keyboard | Not tested | 324 | 0 |
+| [Fallout](https://www.mobygames.com/game/223/fallout/) | 1997 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Fallout 2](https://www.mobygames.com/game/239/fallout-2/) | 1998 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Freedom Force](https://www.mobygames.com/game/6047/freedom-force/) | 2002 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Hazard](https://www.mobygames.com/game/36971/hazard/) | 1998 | 0.4.2 | Playable, no bugs found | Quick | 2026-12-26 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Not tested | Packed | Packed |
+| [Hexplore](https://www.mobygames.com/game/3304/hexplore/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes | 154 | 0 |
+| [Icarus: Sanctuary of the Gods](https://www.mobygames.com/game/3278/icarus-sanctuary-of-the-gods/) | 1998 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 640x480, 16 bits, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes | 136 | 0 |
+| [Icewind Dale](https://www.mobygames.com/game/1898/icewind-dale/) | 2000 | 0.4.2 | Playable, no bugs found | Quick | 2026-12-26 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes | 343 | 29 |
+| [King's Quest: Mask of Eternity](https://www.mobygames.com/game/136/kings-quest-mask-of-eternity/) | 1998 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 8 bits, software 3D | DirectSound | Keyboard and mouse | Yes | 255 | 3 |
+| [KKND: Krush Kill 'N Destroy Xtreme](https://www.mobygames.com/game/8336/kknd-krush-kill-n-destroy-xtreme/) | 1997 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Kult: Heretic Kingdoms](https://www.mobygames.com/game/15291/heretic-kingdoms-the-inquisition/) | 2004 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Legend of the Ancient Dragon](https://www.mobygames.com/game/3768/legend-of-the-ancient-dragon/) | 1997 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x200 | DirectSound | Keyboard | Not tested | 94 | 0 |
+| [Lionheart: Legacy of the Crusader](https://www.mobygames.com/game/8635/lionheart-legacy-of-the-crusader/) | 2003 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Magic & Mayhem](https://www.mobygames.com/game/557/magic-mayhem/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes | 166 | 0 |
+| [MetalHeart: Replicants Rampage](https://www.mobygames.com/game/21886/metalheart-replicants-rampage/) | 2005 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | Direct3D 8, 1024x768, 32 bits, Windows Media Video 9 videos | DirectSound | DirectInput keyboard and mouse | Yes | 291 | 0 |
+| [NightStone](https://www.mobygames.com/game/7057/nightstone/) | 2002 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes | 146 | 0 |
+| [Noitu Love](https://www.mobygames.com/game/33304/noitu-love/) | 2006 | 0.3.0 | Playable, minor bugs | Quick | 2026-12-23 | GDI, 320x224 | DirectSound | Keyboard | Not tested | 334 | 0 |
+| [Nox](https://www.mobygames.com/game/865/nox/) | 2000 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes | 281 | 0 |
+| [Omikron: The Nomad Soul](https://www.mobygames.com/game/1431/omikron-the-nomad-soul/) | 1999 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Outlive](https://www.mobygames.com/game/4352/outlive/) | 1999 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480 | DirectSound | DirectInput keyboard and mouse | Yes | 170 | 0 |
+| [Prince of Qin](https://www.mobygames.com/game/8958/prince-of-qin/) | 2002 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Railroad Tycoon II](https://www.mobygames.com/game/238/railroad-tycoon-ii/) | 1998 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 1024x768, 8 bits, Smacker videos | DirectSound | Keyboard and mouse | Yes | 183 | 0 |
+| [Restricted Area](https://www.mobygames.com/game/15479/restricted-area/) (ReBuild 1.13) | 2004 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 1024x768, 32 bits, VP3 videos | DirectSound (FMOD) | Keyboard and mouse | Yes | 195 | 0 |
+| [Revenant](https://www.mobygames.com/game/1099/revenant/) (GOG) | 1999 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 16 bits, software 3D, Smacker videos | DirectSound (Miles), music in Ogg Vorbis | Keyboard and mouse | Yes | 459 | 94 |
+| [Rising Lands](https://www.mobygames.com/game/12269/rising-lands/) | 1997 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 800x600, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes | 106 | 0 |
+| [Space Funeral](https://thecatamites.itch.io/space-funeral) (RPG Maker 2003) | 2010 | 0.4.3 | Playable, no bugs found | Quick | 2026-12-27 | Windows (GDI), 640x480 in a window | DirectSound, music in MP3 (DirectShow) and MIDI | Keyboard | Yes | 417 | 78 |
+| [SpellForce: The Order of Dawn](https://www.mobygames.com/game/11742/spellforce-the-order-of-dawn/) | 2003 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [StarCraft](https://www.mobygames.com/game/378/starcraft/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes | 286 | 13 |
+| [Starships Unlimited v3](https://www.matrixgames.com/game/starships-unlimited-v3) | 2005 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 800x600, 16 bits | DirectSound, music in Ogg Vorbis | Keyboard and mouse | Yes | 138 | 0 |
+| [Syndicate 2049](https://kliktopia.org/details/Syndicate%202049%20-%202002%20Release%20%28HT%20Software%29.html) | 2002 | 0.3.0 | Playable, minor bugs | Complete | 2026-12-23 | DirectDraw, 320x240, 16 bits | DirectSound | Keyboard and mouse | None | 334 | 0 |
+| [System Shock 2](https://www.mobygames.com/game/590/system-shock-2/) | 1999 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Take No Prisoners](https://www.mobygames.com/game/2548/take-no-prisoners/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 8 bits, AVI videos | DirectSound, CD and MIDI music | DirectInput keyboard, mouse | Yes | 202 | 5 |
+| [The Broken Land](https://www.mobygames.com/game/16208/the-broken-land/) | 2000 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480, AVI videos | DirectSound, CD music | Keyboard and mouse | Not tested | 130 | 0 |
+| [The Elder Scrolls III: Morrowind](https://www.mobygames.com/game/6280/the-elder-scrolls-iii-morrowind/) | 2002 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [The Reap](https://www.mobygames.com/game/6234/the-reap/) | 1997 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x200, 16 bits | DirectSound (MIDAS) | Keyboard and mouse | None | 230 | 0 |
+| [The Temple of Elemental Evil](https://www.mobygames.com/game/10490/the-temple-of-elemental-evil-a-classic-greyhawk-adventure/) | 2003 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Total Annihilation](https://www.mobygames.com/game/904/total-annihilation/) | 1997 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 8 bits, Smacker videos | DirectSound, CD music | Keyboard and mouse | Yes | 245 | 0 |
+| [Valhalla Chronicles](https://www.mobygames.com/game/35518/valhalla-chronicles/) | 2003 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 800x600, 16 bits | DirectSound, music in MP3 (DirectShow) | Keyboard and mouse | Yes | 123 | 0 |
+| [Vampire: The Masquerade - Bloodlines](https://www.mobygames.com/game/15663/vampire-the-masquerade-bloodlines/) | 2004 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Vampire: The Masquerade - Redemption](https://www.mobygames.com/game/1709/vampire-the-masquerade-redemption/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Warrior Dragon](https://www.mobygames.com/game/25267/warrior-dragon/) | 2000 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 320x200, 8 bits | DirectSound | DirectInput keyboard | Yes | 120 | 0 |
+| [Wizardry 8](https://www.mobygames.com/game/5580/wizardry-8/) | 2001 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Wizards & Warriors](https://www.mobygames.com/game/2828/wizards-warriors/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
 
 **Version**: the one of WinTux Layer in which the game was tested. **Status**: *minor bugs*, something is wrong while it
-is played; what is only missing, such as a film, does not count, and is in the notes and in [Concessions](#concessions).
+is played; what is only missing, such as a film, does not count, and is in the notes and in [Concessions](#concessions);
+*Not supported yet*, the game was neither worked on nor tested, so its other columns are empty.
 There is no network yet: the games are played alone. **Saves**: *Yes*, saving and loading were tested; *None*, the game
 does not save. **Test**: *Quick*, a short session, so later parts of the game may still have defects; *Complete*, played
 to its end.
+
+**Functions**: how many functions of Windows the program and the DLLs in its folder name, as `wintux --check` counts
+them, in the version 0.4.3. **Missing**: how many of them WinTux Layer does not have yet. None was called while the game
+was tested: if one is, the game stops, and its report tells the name. Most of the ones of Revenant are named only by
+`_inmm.dll`, a DLL that comes with its music. The number does not have what a program asks for only while it runs, nor
+what is inside of DirectX. *Packed*: the program hides what it needs, and it cannot be counted.
 
 ## Notes on the games
 
@@ -58,6 +98,9 @@ to its end.
   its own disc. The same notes apply, and it was tested in the same way.
 - **Akuma: Demon Spawn**: only its start was tested. It runs without its disc, but with no music, which is in the audio
   tracks of the disc, as a `.cue` with its `.bin`. Its films are not shown.
+- **Alter A.I.L.A.**: only its start and one battle were tested, with `RPG_RT.exe` of the version 1.0 of March 2010, in
+  English. F4 changes between the full screen and a window, and F5 the size of the window. Other games made with RPG
+  Maker 2003 may need more: their `RPG_RT.exe` is not always the same.
 - **Ancient Evil**: only its start was tested. It closes without its disc. As a `.cue` with its `.bin`, the disc has the
   music too; without it, the folder of the game serves as one, with no music: `wintux --cd FOLDER FOLDER/Rpg.exe`.
   `rpg3dfx.exe` needs Glide, which WinTux Layer does not have. Minor bugs: small defects in the graphics, not studied
@@ -112,6 +155,10 @@ to its end.
 - **Rising Lands**: only its start was tested. It runs without its disc, but with no films and no music, which is in the
   audio tracks of the disc, as a `.cue` with its `.bin`. The game knows its disc by the name, which starts with
   `RISING`. Esc skips its films.
+- **Space Funeral**: only its start was tested: its first room, saving and loading. Its `RPG_RT.exe` is a later one than
+  the one of Alter A.I.L.A., modified to use `ultimate_rt_eb.dll`. With this DLL and `Harmony.dll`, which it opens only
+  while it runs, it names 539 functions, of which 105 are missing. It starts in a window, and F4 changes to the full
+  screen.
 - **StarCraft**: needs its disc. The campaign editor does not open; multiplayer was not tested.
 - **Syndicate 2049**: the game itself was never finished, and ends early. Its *Load game* does nothing, and no save was
   written while it was played to its end. Minor bug: in a window, its pointer is not where the one of the system is. The
@@ -152,8 +199,8 @@ Still to be tested:
 - **Saving**: Arcturus, Atria II, BHunter, Eternal Daughter, Hazard, Legend of the Ancient Dragon, Noitu Love and The
   Broken Land.
 - **The second disc**: Broken Sword. **The change of disc**: Total Annihilation.
-- **Battles**: Arcturus, Icewind Dale, King's Quest: Mask of Eternity, MetalHeart, Restricted Area, Starships
-  Unlimited, Total Annihilation and Valhalla Chronicles.
+- **Battles**: Arcturus, Icewind Dale, King's Quest: Mask of Eternity, MetalHeart, Restricted Area, Space Funeral,
+  Starships Unlimited, Total Annihilation and Valhalla Chronicles.
 - **The missions of Battle Tactics**: Total Annihilation.
 - **The mouse**: Take No Prisoners. **The passwords**: The Reap. **The music of the disc**: Enemy Infestation.
 

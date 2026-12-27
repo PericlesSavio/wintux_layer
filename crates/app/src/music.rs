@@ -9,7 +9,6 @@ use wintux_core::sound::CHANNELS;
 
 use crate::clock;
 use crate::file::Image;
-use crate::graph;
 use crate::messages::Message;
 use crate::state;
 
@@ -135,18 +134,35 @@ pub fn next(frames: usize) -> Vec<[f32; CHANNELS]> {
     drop(sequencer);
     // The windows are told with the graphs free.
     let told = state::get().graphs().mix(frames, &mut music);
-    for window in told {
-        tell_from(window, SUCCESSFUL, graph::DEVICE);
-    }
+    told.into_iter().for_each(Notice::post);
     music
 }
 
 /// Posts to the window that the music of a device ended, and how.
 pub fn tell_from(window: u32, how: u32, device: u32) {
-    let mut windows = state::get().windows();
-    let Some(owner) = windows.get(window).map(|window| window.thread) else { return };
-    let pointer = windows.pointer;
-    let message =
-        Message { window, number: MM_MCINOTIFY, first: how, second: device, time: clock::milliseconds(), pointer };
-    windows.post(owner, message);
+    Notice::of_device(window, how, device).post();
+}
+
+/// What a window is told when the music ends.
+#[derive(Clone, Copy)]
+pub struct Notice {
+    pub window: u32,
+    pub number: u32,
+    pub first: u32,
+    pub second: u32,
+}
+
+impl Notice {
+    /// That the music of a device of MCI ended, and how.
+    pub const fn of_device(window: u32, how: u32, device: u32) -> Self {
+        Self { window, number: MM_MCINOTIFY, first: how, second: device }
+    }
+
+    pub fn post(self) {
+        let Self { window, number, first, second } = self;
+        let mut windows = state::get().windows();
+        let Some(owner) = windows.get(window).map(|window| window.thread) else { return };
+        let pointer = windows.pointer;
+        windows.post(owner, Message { window, number, first, second, time: clock::milliseconds(), pointer });
+    }
 }

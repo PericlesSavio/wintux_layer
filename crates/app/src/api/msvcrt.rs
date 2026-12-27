@@ -1,6 +1,8 @@
 //! `msvcrt.dll`: the C library of Windows 98, which programs made with Visual C++ 6 use. What it shares with the later
 //! ones is in `msvcr120.rs`. It uses the "C" locale, where only the letters of English have two cases.
 
+mod mingw;
+
 use std::cmp::Ordering as Order;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -99,6 +101,7 @@ pub fn exports() -> Vec<Export> {
         export_c("toupper", toupper as extern "C" fn(_) -> _),
     ];
     all.extend(numbers());
+    all.extend(mingw::exports());
     all
 }
 
@@ -527,8 +530,12 @@ extern "C" fn wcslen(text: Address) -> u32 {
 }
 
 extern "C" fn itoa(value: i32, to: Address, base: u32) -> Address {
-    let bits = value.cast_unsigned();
-    let (mut rest, is_negative) = if base == 10 { (value.unsigned_abs(), value < 0) } else { (bits, false) };
+    let (rest, is_negative) =
+        if base == 10 { (value.unsigned_abs(), value < 0) } else { (value.cast_unsigned(), false) };
+    write_digits(rest, is_negative, to, base)
+}
+
+fn write_digits(mut rest: u32, is_negative: bool, to: Address, base: u32) -> Address {
     let mut digits = Vec::new();
     while (2..=36).contains(&base) && (rest > 0 || digits.is_empty()) {
         digits.extend(char::from_digit(rest % base, base).map(|digit| digit as u8));

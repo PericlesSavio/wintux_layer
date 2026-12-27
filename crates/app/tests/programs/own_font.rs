@@ -11,11 +11,13 @@ use windows::*;
 
 #[link(name = "gdi32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn AddFontMemResourceEx(data: *const u8, size: u32, reserved: u32, count: *mut u32) -> u32;
     fn AddFontResourceA(path: *const u8) -> i32;
     fn CreateCompatibleDC(like: u32) -> u32;
     fn CreateFontIndirectA(font: *const LogFont) -> u32;
     fn EnumFontFamiliesA(context: u32, name: *const i8, function: Callback, value: u32) -> i32;
     fn GetTextMetricsA(context: u32, metrics: *mut [i32; 14]) -> i32;
+    fn RemoveFontMemResourceEx(font: u32) -> i32;
     fn RemoveFontResourceA(path: *const u8) -> i32;
     fn SelectObject(context: u32, object: u32) -> u32;
 }
@@ -120,6 +122,20 @@ unsafe fn fonts() {
         check("metrics", GetTextMetricsA(context, &mut metrics) == 1 && metrics[..4] == [15, 12, 3, 2]);
         check("remove", RemoveFontResourceA(c"fonts\\OWN.ttf".as_ptr().cast()) == 1);
         check("removed", EnumFontFamiliesA(context, name, count, 0) != 500 && RemoveFontResourceA(to) == 0);
+
+        // The same font, now from the memory of the program.
+        let file = CreateFileA(to.cast(), 0x8000_0000, 1, 0, 3, 0, 0);
+        let memory = CreateFileMappingA(file, 0, 2, 0, 0, 0);
+        let data = MapViewOfFile(memory, 4, 0, 0, 0) as *const u8;
+        let mut added = 0;
+        let font = AddFontMemResourceEx(data, GetFileSize(file, null_mut()), 0, &mut added);
+        check("from the memory", font != 0 && added == 1);
+        SelectObject(context, CreateFontIndirectA(&wanted));
+        metrics = [0; 14];
+        check("same metrics", GetTextMetricsA(context, &mut metrics) == 1 && metrics[..4] == [15, 12, 3, 2]);
+        check("away", RemoveFontMemResourceEx(font) == 1 && RemoveFontMemResourceEx(0) == 0);
+        check("no font in it", AddFontMemResourceEx(data, 0, 0, &mut added) == 0);
+        check("bad memory", AddFontMemResourceEx(name.cast(), 8, 0, &mut added) == 0);
     }
 }
 

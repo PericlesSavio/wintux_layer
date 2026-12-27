@@ -245,7 +245,7 @@ pub fn new_draw(id: Address, to: Address) -> Result<(), Failure> {
 }
 
 extern "stdcall" fn direct_draw_create_ex(_driver: Address, to: Address, id: Address, _outer: u32) -> u32 {
-    gdi32::close_screen();
+    start_draw();
     code(new_draw(id, to))
 }
 
@@ -478,7 +478,7 @@ const CLIPPER: Interface = Interface {
 
 /// The driver to use makes no difference: there is one screen.
 extern "stdcall" fn direct_draw_create(_driver: Address, to: Address, _outer: u32) -> u32 {
-    gdi32::close_screen();
+    start_draw();
     code(new_object(&DRAW).and_then(|object| {
         state::get().display().draws.insert(object, 1);
         Ok(to.write_u32(object)?)
@@ -502,10 +502,35 @@ extern "stdcall" fn draw_release(draw: u32) -> u32 {
     left
 }
 
+/// A new object of DirectDraw has the screen from the start.
+fn start_draw() {
+    state::get().display().is_left_to_windows = false;
+    gdi32::close_screen();
+}
+
+/// The screen is of DirectDraw again, if it was left to the windows.
+fn take_screen() {
+    if std::mem::take(&mut state::get().display().is_left_to_windows) {
+        gdi32::close_screen();
+    }
+}
+
 const FULL_SCREEN: u32 = 0x01;
 
 extern "stdcall" fn set_cooperative_level(_draw: u32, window: u32, flags: u32) -> u32 {
-    state::get().display().window = if flags & FULL_SCREEN == 0 { 0 } else { window };
+    let is_full = flags & FULL_SCREEN != 0;
+    let is_left = {
+        let mut display = state::get().display();
+        display.window = if is_full { window } else { 0 };
+        let has_screen = display.surfaces.values().any(|surface| surface.is_primary);
+        !is_full && !has_screen && !display.is_left_to_windows
+    };
+    if is_full {
+        take_screen();
+    } else if is_left {
+        state::get().display().is_left_to_windows = true;
+        user32::paint_all();
+    }
     0
 }
 
@@ -758,6 +783,9 @@ fn new_surface(description: &Description) -> Result<u32, Failure> {
     }
     if std::mem::take(&mut state::get().display().is_screen_left) {
         state::get().display().surfaces.values_mut().for_each(|surface| surface.is_primary = false);
+    }
+    if asked & PRIMARY != 0 {
+        take_screen();
     }
     let (mode, has_primary) = {
         let display = state::get().display();

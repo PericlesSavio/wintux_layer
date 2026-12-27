@@ -22,16 +22,20 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("AppendMenuA", 16, append_menu as extern "stdcall" fn(_, _, _, _) -> _),
         export("CheckMenuItem", 12, check_menu_item as extern "stdcall" fn(_, _, _) -> _),
+        export("CreateMenu", 0, create_popup_menu as extern "stdcall" fn() -> _),
         export("CreatePopupMenu", 0, create_popup_menu as extern "stdcall" fn() -> _),
         export("DrawMenuBar", 4, draw_menu_bar as extern "stdcall" fn(_) -> _),
         export("EnableMenuItem", 12, enable_menu_item as extern "stdcall" fn(_, _, _) -> _),
         export("DeleteMenu", 12, delete_menu as extern "stdcall" fn(_, _, _) -> _),
         export("DestroyMenu", 4, destroy_menu as extern "stdcall" fn(_) -> _),
+        export("InsertMenuA", 20, insert_menu as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("RemoveMenu", 12, remove_menu as extern "stdcall" fn(_, _, _) -> _),
         export("GetMenu", 4, get_menu as extern "stdcall" fn(_) -> _),
         export("GetMenuItemCount", 4, get_menu_item_count as extern "stdcall" fn(_) -> _),
         export("GetMenuItemID", 8, get_menu_item_id as extern "stdcall" fn(_, _) -> _),
         export("GetMenuState", 12, get_menu_state as extern "stdcall" fn(_, _, _) -> _),
         export("GetMenuStringA", 20, get_menu_string as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("GetSystemMenu", 8, get_system_menu as extern "stdcall" fn(_, _) -> _),
         export("GetSubMenu", 8, get_sub_menu as extern "stdcall" fn(_, _) -> _),
         export("LoadMenuIndirectA", 4, load_menu_indirect as extern "stdcall" fn(_) -> _),
         export("LoadMenuA", 8, load_menu as extern "stdcall" fn(_, _) -> _),
@@ -82,11 +86,13 @@ impl Entry {
 /// The entries of each menu, by its handle.
 struct Menus {
     all: BTreeMap<u32, Vec<Entry>>,
+    /// The ones of the frames of the windows, by window.
+    of_frames: BTreeMap<u32, u32>,
     next: u32,
 }
 
 /// Unlike the other handles.
-static MENUS: Mutex<Menus> = Mutex::new(Menus { all: BTreeMap::new(), next: 0x7E00_0000 });
+static MENUS: Mutex<Menus> = Mutex::new(Menus { all: BTreeMap::new(), of_frames: BTreeMap::new(), next: 0x7E00_0000 });
 
 fn menus() -> MutexGuard<'static, Menus> {
     MENUS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -202,6 +208,42 @@ extern "stdcall" fn get_menu(_window: u32) -> u32 {
     0
 }
 
+/// The menu of the frame of a window, which is never seen, as the frame is of the desktop: a program takes from it the
+/// commands that it does not want. It may ask for it to be as at first, and then it gets none.
+extern "stdcall" fn get_system_menu(window: u32, is_reset: i32) -> u32 {
+    // To restore, move, resize, make an icon of, make as large as the screen and close, with a line before the last.
+    const COMMANDS: [(&str, u32); 7] = [
+        ("&Restore", 0xF120),
+        ("&Move", 0xF010),
+        ("&Size", 0xF000),
+        ("Mi&nimize", 0xF020),
+        ("Ma&ximize", 0xF030),
+        ("", 0),
+        ("&Close\tAlt+F4", 0xF060),
+    ];
+    if let Err(error) = exists(window) {
+        return value_or(0, Err(error));
+    }
+    let mut menus = menus();
+    if is_reset != FALSE {
+        if let Some(menu) = menus.of_frames.remove(&window) {
+            menus.remove(menu);
+        }
+        return 0;
+    }
+    if let Some(&menu) = menus.of_frames.get(&window) {
+        return menu;
+    }
+    let entry = |&(text, id): &(&str, u32)| Entry {
+        text: text.to_owned(),
+        state: if text.is_empty() { SEPARATOR } else { 0 },
+        id,
+    };
+    let menu = menus.add(COMMANDS.iter().map(entry).collect());
+    menus.of_frames.insert(window, menu);
+    menu
+}
+
 extern "stdcall" fn get_menu_item_count(menu: u32) -> i32 {
     const FAILED: i32 = -1;
     menus().all.get(&menu).and_then(|entries| i32::try_from(entries.len()).ok()).unwrap_or(FAILED)
@@ -273,6 +315,28 @@ extern "stdcall" fn delete_menu(menu: u32, item: u32, flags: u32) -> i32 {
         menus.remove(inside);
     }
     TRUE
+}
+
+/// Takes an entry out, without the menu that it opens, which the program still has.
+extern "stdcall" fn remove_menu(menu: u32, item: u32, flags: u32) -> i32 {
+    let mut menus = menus();
+    let Some((menu, place)) = menus.find(menu, item, flags) else { return FALSE };
+    menus.all.get_mut(&menu).map(|entries| entries.remove(place));
+    TRUE
+}
+
+/// Adds an entry before another one or, when there is no such one, at the end.
+extern "stdcall" fn insert_menu(menu: u32, item: u32, flags: u32, id: u32, text: Address) -> i32 {
+    let insert = || {
+        let entry = Entry::new(flags, id, text, "")?;
+        let mut menus = menus();
+        let place = menus.find(menu, item, flags);
+        let menu = place.map_or(menu, |(menu, _)| menu);
+        let entries = menus.all.get_mut(&menu).ok_or(Error::INVALID_HANDLE)?;
+        entries.insert(place.map_or(entries.len(), |(_, place)| place), entry);
+        Ok(())
+    };
+    success(insert())
 }
 
 /// Changes some flags of an entry, and returns how they were, or `u32::MAX` when there is no such entry.

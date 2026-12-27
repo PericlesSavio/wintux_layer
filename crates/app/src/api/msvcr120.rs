@@ -163,7 +163,7 @@ fn locks() -> MutexGuard<'static, Locks> {
     LOCKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-extern "C" fn lock(number: u32) {
+pub(super) extern "C" fn lock(number: u32) {
     let me = linux::thread_number();
     let mut locks = locks();
     loop {
@@ -184,7 +184,7 @@ extern "C" fn lock(number: u32) {
     }
 }
 
-extern "C" fn unlock(number: u32) {
+pub(super) extern "C" fn unlock(number: u32) {
     let mut locks = locks();
     if let Some((_, count)) = locks.taken.get_mut(&number) {
         *count -= 1;

@@ -18,9 +18,12 @@ pub struct Display {
     pub mode: Mode,
     /// The window that covers the screen.
     pub window: u32,
-    /// How many times each `IDirectDraw` is in use.
+    /// The game chose to be in a window, and not in the full screen: until it makes a screen with DirectDraw, its
+    /// windows are drawn as if it did not use it.
+    pub is_left_to_windows: bool,
     /// Every object of DirectDraw was released, but not the screen: another one can be made.
     pub is_screen_left: bool,
+    /// How many times each `IDirectDraw` is in use.
     pub draws: BTreeMap<u32, u32>,
     pub surfaces: BTreeMap<u32, Surface>,
     pub palettes: BTreeMap<u32, GamePalette>,
@@ -174,6 +177,11 @@ impl Surface {
 }
 
 impl Display {
+    /// Whether the screen is the one of DirectDraw, and not of the windows.
+    pub fn is_of_direct_draw(&self) -> bool {
+        !self.draws.is_empty() && !self.is_left_to_windows
+    }
+
     /// What is on the screen now, or was there last. `None` when nothing was ever shown.
     pub fn picture(&self) -> Option<Picture> {
         let Some(surface) = self.surfaces.values().find(|surface| surface.is_primary) else { return self.last.clone() };
@@ -189,7 +197,7 @@ impl Display {
     pub fn view(&self, windows: &Windows) -> Option<Area> {
         // Smaller ones are messages, or windows that are still opening.
         const SMALLEST: (u32, u32) = (160, 120);
-        if !self.draws.is_empty() {
+        if self.is_of_direct_draw() {
             return None;
         }
         let screen = self.surfaces.values().find(|surface| surface.is_primary)?;

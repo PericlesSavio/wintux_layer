@@ -16,6 +16,7 @@ pub fn exports() -> Vec<Export> {
         export("FreeLibrary", 4, free_library as extern "stdcall" fn(_) -> _),
         export("GetModuleHandleA", 4, get_module_handle as extern "stdcall" fn(_) -> _),
         export("GetProcAddress", 8, get_proc_address as extern "stdcall" fn(_, _) -> _),
+        export("LoadLibraryExA", 12, load_library_ex as extern "stdcall" fn(_, _, _) -> _),
         export("LoadLibraryA", 4, load_library as extern "stdcall" fn(_) -> _),
     ]
 }
@@ -33,6 +34,11 @@ pub extern "stdcall" fn load_library(name: Address) -> u32 {
             })
         }),
     )
+}
+
+/// The flags say to only read the DLL, or where to look for the others that it needs: it is loaded as any other.
+extern "stdcall" fn load_library_ex(name: Address, _file: u32, _flags: u32) -> u32 {
+    load_library(name)
 }
 
 extern "stdcall" fn free_library(module: u32) -> i32 {

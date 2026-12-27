@@ -13,8 +13,10 @@ use crate::{state, thread};
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("AddFontMemResourceEx", 16, add_font_memory as extern "stdcall" fn(_, _, _, _) -> _),
         export("AddFontResourceA", 4, add_font_resource as extern "stdcall" fn(_) -> _),
         export("EnumFontFamiliesA", 16, enum_font_families as extern "stdcall" fn(_, _, _, _) -> _),
+        export("RemoveFontMemResourceEx", 4, remove_font_memory as extern "stdcall" fn(_) -> _),
         export("RemoveFontResourceA", 4, remove_font_resource as extern "stdcall" fn(_) -> _),
     ]
 }
@@ -25,13 +27,40 @@ extern "stdcall" fn add_font_resource(path: Address) -> u32 {
         let path = read_path(path)?;
         let data = locate_existing(&path)?.read()?;
         let Some(place) = font::add_file(data) else {
-            state::get().report.add_not_found(format!("a font that is not TrueType: {path}"));
+            state::get().report.add_not_found(format!("a font that cannot be read: {path}"));
             return Err(Error::INVALID_PARAMETER);
         };
         state::get().gdi().font_files.push((path, place));
         Ok(1)
     };
     value_or(0, add())
+}
+
+/// The handles of the fonts of the memory of the program, less their places in the list.
+const FIRST_IN_MEMORY: usize = 1;
+
+/// Adds a font that is in the memory of the program. Returns its handle, and writes how many fonts there were.
+extern "stdcall" fn add_font_memory(data: Address, size: u32, _reserved: u32, count: Address) -> u32 {
+    const LARGEST: u32 = 64 << 20;
+    let add = || {
+        if size == 0 || size > LARGEST {
+            return Err(Error::INVALID_PARAMETER);
+        }
+        let mut font = vec![0; size as usize];
+        data.read(&mut font)?;
+        let Some(place) = font::add_file(font) else {
+            state::get().report.add_not_found("a font in the memory of the program that cannot be read".to_owned());
+            return Err(Error::INVALID_PARAMETER);
+        };
+        count.write_u32(1)?;
+        Ok(u32::try_from(place + FIRST_IN_MEMORY).unwrap_or(0))
+    };
+    value_or(0, add())
+}
+
+extern "stdcall" fn remove_font_memory(font: u32) -> i32 {
+    let place = (font as usize).checked_sub(FIRST_IN_MEMORY);
+    success(place.map(font::remove_file).ok_or(Error::INVALID_HANDLE))
 }
 
 extern "stdcall" fn remove_font_resource(path: Address) -> i32 {

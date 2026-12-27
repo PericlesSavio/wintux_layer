@@ -36,6 +36,8 @@ pub fn exports() -> Vec<Export> {
         export("RedrawWindow", 16, redraw_window as extern "stdcall" fn(_, _, _, _) -> _),
         export("RemovePropA", 8, remove_prop as extern "stdcall" fn(_, _) -> _),
         export("SetForegroundWindow", 4, set_foreground_window as extern "stdcall" fn(_) -> _),
+        export("WindowFromPoint", 8, window_from_point as extern "stdcall" fn(_, _) -> _),
+        export("ShowOwnedPopups", 8, show_owned_popups as extern "stdcall" fn(_, _) -> _),
         export("SetPropA", 12, set_prop as extern "stdcall" fn(_, _, _) -> _),
         export("SetWindowPlacement", 8, set_window_placement as extern "stdcall" fn(_, _) -> _),
         export("SetWindowsHookExA", 16, set_windows_hook as extern "stdcall" fn(_, _, _, _) -> _),
@@ -318,4 +320,13 @@ pub fn tell_hook_of_new(window: u32, details: u32) -> Result<bool, Error> {
     let answer = call_game(function, [CREATING, window, place]);
     state::get().heaps().give_back(place);
     Ok(answer == 0)
+}
+
+/// Which windows belong to another one is not kept: they stay as they are.
+extern "stdcall" fn show_owned_popups(window: u32, _is_shown: i32) -> i32 {
+    success(exists(window))
+}
+
+extern "stdcall" fn window_from_point(x: i32, y: i32) -> u32 {
+    state::get().windows().at((x, y)).unwrap_or(0)
 }

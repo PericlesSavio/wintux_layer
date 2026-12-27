@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.3 - 2026-12-27
+
+- Revenant shows the descriptions of the items, which were empty: `DrawText` cut its text in the wrong place when the
+  origin of the drawings was moved, and `DrawTextEx` did not say how much of the text fits.
+- `DrawText` keeps the spaces between words, does not count a last empty line, and with `DT_EDITCONTROL` breaks long
+  words and shows no line in part, as Windows does.
+- Alter A.I.L.A., made with RPG Maker 2003, is playable, also in a window (F4 and F5). About thirty functions that it
+  asks for exist now, such as `GetScrollInfo`, `GetSystemMenu`, `InterlockedCompareExchange`, `LoadLibraryExA`,
+  `WindowFromPoint` and `GetClassInfoA` for the classes of the game itself.
+- Space Funeral, made with a later version of RPG Maker 2003, is playable.
+- `GetObjectA` describes the points of a bitmap (`DIBSECTION`), palettes and the fonts of Windows.
+- Small Japanese fonts, 6 by 12 points, have letters of their own size, instead of larger ones with lines missing.
+- When a window that has the keyboard is hidden or closed, the one around it receives the keyboard.
+- A game that uses DirectDraw only in the full screen draws in its window, as in Windows, whether it starts there or
+  leaves the full screen. The room for the edges of its window is not shown.
+- Music of DirectShow plays at other speeds (`IMediaPosition`) and tells a window when it ends (`SetNotifyWindow`), as
+  the later version of RPG Maker 2003 needs for its MP3.
+- Games may bring fonts made of dots (`.fon`, with letters of FNT 2.0 and 3.0), and use fonts from their memory
+  (`AddFontMemResourceEx`).
+- `msvcrt.dll` has the functions that DLLs made with MinGW ask for, such as `_controlfp`, `fgets` and `setlocale`.
+- `keybd_event` presses keys. Colors by their number in a palette, such as `clNone` of Delphi, are right on screens of
+  16 bits or more.
+- The compatibility list says how many functions of Windows each game needs, and how many are missing.
+- The compatibility list has the first games that are not supported yet: Anachronox, Anito, Arcanum, Arx Fatalis,
+  Dark Reign, Diablo, Diablo II, the five Dungeon Siege, Earth 2150, Earth 2160, Fallout, Fallout 2, Freedom Force,
+  KKND Xtreme, Kult, Lionheart, Morrowind, Omikron, Prince of Qin, SpellForce, System Shock 2, The Temple of Elemental
+  Evil, the two Vampire: The Masquerade, Wizardry 8 and Wizards & Warriors.
+
 ## 0.4.2 - 2026-12-26
 
 - Hazard is playable, and closes without an error: `CloseWindow` was missing.

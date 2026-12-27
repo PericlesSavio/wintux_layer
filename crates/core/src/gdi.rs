@@ -7,26 +7,37 @@ pub type ColorRef = u32;
 
 const PALETTE_INDEX: u32 = 0x0100_0000;
 
-/// The value of a pixel with this color. With a palette, the nearest of its colors.
+/// The value of a pixel with this color. With a palette, the nearest of its colors. A number that the palette does not
+/// have is its first color, as in `clNone` of Delphi, `0x1FFFFFFF`, which is black.
 #[must_use]
 pub fn pixel(color: ColorRef, format: Format, palette: &Palette) -> u32 {
-    let [red, green, blue, kind] = color.to_le_bytes();
-    match format {
-        Format::Indexed if u32::from(kind) << 24 == PALETTE_INDEX => color & 0xFF,
-        Format::Indexed => {
+    let index = (color & PALETTE_INDEX != 0).then(|| {
+        let index = (color & 0xFFFF) as usize;
+        if index < palette.len() { index } else { 0 }
+    });
+    let [red, green, blue, _] = match index {
+        Some(index) if format != Format::Indexed => {
+            let [blue, green, red, _] = palette[index].to_le_bytes();
+            [red, green, blue, 0]
+        }
+        _ => color.to_le_bytes(),
+    };
+    match (format, index) {
+        (Format::Indexed, Some(index)) => u32::try_from(index).unwrap_or(0),
+        (Format::Indexed, _) => {
             let colors = palette.iter().map(|color| {
                 let [blue, green, red, _] = color.to_le_bytes();
                 [red, green, blue]
             });
             nearest(colors, [red, green, blue]).unwrap_or(0)
         }
-        Format::Rgb565 => u32::from(red >> 3) << 11 | u32::from(green >> 2) << 5 | u32::from(blue >> 3),
-        Format::Rgb555 => u32::from(red >> 3) << 10 | u32::from(green >> 3) << 5 | u32::from(blue >> 3),
-        Format::Rgb888 | Format::Rgb8888 => u32::from_le_bytes([blue, green, red, 0]),
+        (Format::Rgb565, _) => u32::from(red >> 3) << 11 | u32::from(green >> 2) << 5 | u32::from(blue >> 3),
+        (Format::Rgb555, _) => u32::from(red >> 3) << 10 | u32::from(green >> 3) << 5 | u32::from(blue >> 3),
+        (Format::Rgb888 | Format::Rgb8888, _) => u32::from_le_bytes([blue, green, red, 0]),
         // What GDI draws is opaque.
-        Format::Argb8888 => u32::from_le_bytes([blue, green, red, 0xFF]),
-        Format::Argb1555 => 0x8000 | u32::from(red >> 3) << 10 | u32::from(green >> 3) << 5 | u32::from(blue >> 3),
-        Format::Argb4444 => 0xF000 | u32::from(red >> 4) << 8 | u32::from(green >> 4) << 4 | u32::from(blue >> 4),
+        (Format::Argb8888, _) => u32::from_le_bytes([blue, green, red, 0xFF]),
+        (Format::Argb1555, _) => 0x8000 | u32::from(red >> 3) << 10 | u32::from(green >> 3) << 5 | u32::from(blue >> 3),
+        (Format::Argb4444, _) => 0xF000 | u32::from(red >> 4) << 8 | u32::from(green >> 4) << 4 | u32::from(blue >> 4),
     }
 }
 
@@ -228,6 +239,10 @@ mod tests {
         assert_eq!(pixel(0x0000_00FF, Format::Rgb565, &palette), 0xF800);
         assert_eq!(pixel(0x0000_FF00, Format::Rgb565, &palette), 0x07E0);
         assert_eq!(pixel(0x0012_34FF, Format::Argb4444, &palette), 0xFF31);
+        // The color of the palette for a screen without one, and a number that it does not have.
+        assert_eq!(pixel(0x0100_0003, Format::Rgb888, &palette), 0x00FF_0000);
+        assert_eq!(pixel(0x1FFF_FFFF, Format::Rgb888, &palette), 0);
+        assert_eq!(pixel(0x1FFF_FFFF, Format::Indexed, &palette), 0);
     }
 
     #[test]

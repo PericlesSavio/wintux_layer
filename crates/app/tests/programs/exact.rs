@@ -29,13 +29,20 @@ unsafe extern "stdcall" {
 unsafe extern "stdcall" {
     fn CreateBitmap(width: i32, height: i32, planes: u32, bits: u32, data: u32) -> u32;
     fn CreateCompatibleDC(context: u32) -> u32;
+    fn CreateDIBSection(context: u32, info: *const [u32; 11], usage: u32, bits: *mut u32, file: u32, at: u32) -> u32;
     fn CreatePen(style: i32, width: i32, color: u32) -> u32;
     fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> u32;
     fn CreateSolidBrush(color: u32) -> u32;
     fn GetCurrentObject(context: u32, kind: u32) -> u32;
+    fn GetPixel(context: u32, x: i32, y: i32) -> u32;
     fn GetStockObject(number: i32) -> u32;
+    fn GetTextExtentPoint32A(context: u32, text: *const i8, size: i32, to: *mut [i32; 2]) -> i32;
+    fn PatBlt(context: u32, x: i32, y: i32, width: i32, height: i32, operation: u32) -> i32;
     fn RectInRegion(region: u32, rect: *const [i32; 4]) -> i32;
     fn SelectObject(context: u32, object: u32) -> u32;
+    fn SetBkMode(context: u32, mode: i32) -> i32;
+    fn SetTextColor(context: u32, color: u32) -> u32;
+    fn SetViewportOrgEx(context: u32, x: i32, y: i32, old: *mut [i32; 2]) -> i32;
 }
 
 #[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
@@ -54,6 +61,7 @@ unsafe extern "stdcall" {
 
 #[link(name = "user32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn DrawTextExA(dc: u32, text: *const i8, size: i32, rect: *mut [i32; 4], flags: u32, more: *mut [i32; 5]) -> i32;
     fn GetWindowTextLengthA(window: u32) -> i32;
     fn SetWindowTextA(window: u32, text: *const i8) -> i32;
 }
@@ -153,6 +161,70 @@ fn messages() {
     }
 }
 
+/// How much of a text is written in a rectangle as wide as another text, with this many halves of a line. The letters
+/// of Wine and ours do not have the same size.
+fn written(text: &CStr, like: &CStr, halves: i32, flags: u32, lines: i32, used: i32) {
+    // SAFETY: every pointer is valid during its call.
+    let passed = unsafe {
+        let context = CreateCompatibleDC(0);
+        let mut size = [0; 2];
+        GetTextExtentPoint32A(context, like.as_ptr(), like.to_bytes().len() as i32, &mut size);
+        let [width, height] = size;
+        let mut rect = [10, 20, 10 + width, 20 + height * halves / 2];
+        let mut more = [20, 0, 0, 0, -1];
+        let found = DrawTextExA(context, text.as_ptr(), -1, &mut rect, flags, &mut more);
+        found == height * lines && more[4] == used
+    };
+    print(if passed { b"" } else { text.to_bytes() });
+    check(" DrawTextEx", passed);
+}
+
+fn texts_in_parts() {
+    /// `DT_WORDBREAK` and `DT_NOPREFIX`, and then with `DT_EDITCONTROL`.
+    const WORDS: u32 = 0x810;
+    const EDIT: u32 = 0x2810;
+    let text = c"one two three four";
+    for (halves, lines, used) in [(1, 1, 8), (3, 1, 8), (4, 2, 14), (5, 2, 14), (6, 3, 18), (20, 3, 18)] {
+        written(text, c"one two", halves, EDIT, lines, used);
+    }
+    for (halves, lines, used) in [(1, 1, 8), (2, 2, 14), (3, 2, 14), (4, 3, 18), (20, 3, 18)] {
+        written(text, c"one two", halves, WORDS, lines, used);
+    }
+    written(c"one two\r\nthree", c"one two", 2, EDIT, 1, 9);
+    written(c"one two\r\n", c"one two", 2, WORDS, 1, 9);
+    written(c"one\n\nthree", c"one two", 4, EDIT, 2, 5);
+    written(c"abcdefghij kl", c"abcde", 2, EDIT, 1, 5);
+    written(c"abcdefghij kl", c"abcde", 4, EDIT, 2, 11);
+    written(c"abcdefghij kl", c"abcde", 6, WORDS, 2, 13);
+    written(c"one two  three", c"one two", 2, EDIT | 0x400, 2, 14);
+    written(c"one\ntwo", c"one two", 2, 0x820, 1, 7);
+    let (mut rect, mut wrong) = ([0, 0, 500, 500], [16, 0, 0, 0, -1]);
+    // SAFETY: every pointer is valid during its call.
+    let height = unsafe { DrawTextExA(CreateCompatibleDC(0), c"a".as_ptr(), -1, &mut rect, WORDS, &mut wrong) };
+    check("DrawTextEx, another size", height == 0 && wrong[4] == -1);
+}
+
+/// The rectangle of a text moves with the origin of the context, also where it cuts: without this, the descriptions
+/// of Revenant were empty.
+fn text_with_another_origin() {
+    // SAFETY: every pointer is valid during its call.
+    unsafe {
+        let context = CreateCompatibleDC(0);
+        let info = [40, 64, 128, 32 << 16 | 1, 0, 0, 0, 0, 0, 0, 0];
+        SelectObject(context, CreateDIBSection(context, &info, 0, &mut 0, 0, 0));
+        PatBlt(context, 0, 0, 64, 128, 0x42);
+        SetTextColor(context, 0xFF_FFFF);
+        SetBkMode(context, 1);
+        SetViewportOrgEx(context, 0, 64, null_mut());
+        let mut rect = [0, 0, 64, 32];
+        DrawTextExA(context, c"HHHH".as_ptr(), -1, &mut rect, 0x810, null_mut());
+        SetViewportOrgEx(context, 0, 0, null_mut());
+        let is_empty = |y: i32| (0..64).all(|x| GetPixel(context, x, y) == 0);
+        let has_dots = |mut rows: core::ops::Range<i32>| rows.any(|y| !is_empty(y));
+        check("DrawTextEx, another origin", !has_dots(0..64) && has_dots(64..96) && !has_dots(96..128));
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn start() -> ! {
     signed(c"  -42abc", 10, -42, 5, 0);
@@ -177,6 +249,8 @@ extern "C" fn start() -> ! {
     unsigned(c"FFfffFFF,", 16, u32::MAX, 8, 0);
     unsigned(c"99999999999999999999999", 10, u32::MAX, 23, ERANGE);
     messages();
+    texts_in_parts();
+    text_with_another_origin();
     // SAFETY: every pointer is valid during its call.
     unsafe {
         check("strtol without an end", strtol(c"12".as_ptr(), null_mut(), 10) == 12);

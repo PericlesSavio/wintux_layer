@@ -69,15 +69,45 @@ pub extern "stdcall" fn create_compatible_bitmap(context: u32, width: u32, heigh
     value_or(0, add_bitmap([width, height], None, [1, bits], Address(0)))
 }
 
+/// The size of a `DIBSECTION`.
+const SECTION_SIZE: u32 = 84;
+
+/// What a `DIBSECTION` has after its `BITMAP`: a `BITMAPINFOHEADER`, the bits of each color, and the file where the
+/// points are, which there is not.
+fn describe_section(bitmap: &Bitmap) -> Vec<u32> {
+    const HEADER_SIZE: u32 = 40;
+    const NO_FIELDS: u32 = 0;
+    const HAS_FIELDS: u32 = 3;
+    let (kind, fields) = match bitmap.format {
+        Some(Format::Rgb555) => (NO_FIELDS, [0x7C00, 0x3E0, 0x1F]),
+        Some(Format::Rgb565) => (HAS_FIELDS, [0xF800, 0x7E0, 0x1F]),
+        _ => (NO_FIELDS, [0; 3]),
+    };
+    let size = u32::try_from(bitmap.row).unwrap_or(0).saturating_mul(bitmap.height);
+    let colors = if bitmap.bits <= 8 { 1 << bitmap.bits } else { 0 };
+    let header = [HEADER_SIZE, bitmap.width, bitmap.height, bitmap.bits << 16 | 1, kind, size, 0, 0, colors, colors];
+    [&header[..], &fields, &[0, 0]].concat()
+}
+
 /// Describes a bitmap as `BITMAP`, or a font as `LOGFONTA`. Without a place to write, returns the size that it needs.
 extern "stdcall" fn get_object(object: u32, size: u32, to: Address) -> u32 {
+    let palette_size = state::get().gdi().palettes.get(&object).map(Vec::len);
+    if let Some(count) = palette_size {
+        // Only how many colors a palette has, in two bytes.
+        let count = u16::try_from(count).unwrap_or(u16::MAX);
+        let is_given = to == Address(0) || size >= 2 && to.write(&count.to_le_bytes()).is_ok();
+        return if is_given { 2 } else { 0 };
+    }
     let description = {
         let gdi = state::get().gdi();
         if let Some(bitmap) = gdi.bitmaps.get(&object) {
             let row = u32::try_from(bitmap.row).unwrap_or(0);
             let points = bitmap.section.map_or(0, |section| section.0);
-            Some(vec![0, bitmap.width, bitmap.height, row, bitmap.bits << 16 | 1, points])
-        } else if let Some(Object::Font(font)) = gdi.objects.get(&object) {
+            let short = vec![0, bitmap.width, bitmap.height, row, bitmap.bits << 16 | 1, points];
+            // `DIBSECTION`, for a program with a place for it: the same, and more.
+            let is_long = points != 0 && to != Address(0) && size >= SECTION_SIZE;
+            Some(if is_long { [short, describe_section(bitmap)].concat() } else { short })
+        } else if let Some(font) = gdi.any_font(object) {
             // The height is of the whole line; the name and the rest are the usual ones.
             let weight = if font.is_bold { 700 } else { 400 };
             Some([vec![font.height, 0, 0, 0, weight], vec![0; 10]].concat())

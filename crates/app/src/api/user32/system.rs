@@ -10,7 +10,9 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("GetClipboardData", 4, nothing_copied as extern "stdcall" fn(_) -> _),
         export("IsClipboardFormatAvailable", 4, nothing_copied as extern "stdcall" fn(_) -> _),
+        export("EnumClipboardFormats", 4, nothing_copied as extern "stdcall" fn(_) -> _),
         export("SetSysColors", 12, set_sys_colors as extern "stdcall" fn(_, _, _) -> _),
+        export("GetKeyboardType", 4, get_keyboard_type as extern "stdcall" fn(_) -> _),
         export("GetCaretBlinkTime", 0, caret_blink_time as extern "stdcall" fn() -> _),
         export("GetSysColorBrush", 4, get_sys_color_brush as extern "stdcall" fn(_) -> _),
         export("RegisterClipboardFormatA", 4, register_name as extern "stdcall" fn(_) -> _),
@@ -95,6 +97,17 @@ extern "stdcall" fn nothing_copied(_format: u32) -> u32 {
 /// The colors of the desktop are not of the game: it is told that they changed, as nothing on its screen has them.
 extern "stdcall" fn set_sys_colors(_count: u32, _which: u32, _colors: u32) -> i32 {
     1
+}
+
+/// The usual keyboard: an enhanced one, with 101 or 102 keys, of which 12 are of functions.
+extern "stdcall" fn get_keyboard_type(what: i32) -> i32 {
+    const KIND: i32 = 0;
+    const FUNCTION_KEYS: i32 = 2;
+    match what {
+        KIND => 4,
+        FUNCTION_KEYS => 12,
+        _ => 0,
+    }
 }
 
 /// In milliseconds, as Windows comes.

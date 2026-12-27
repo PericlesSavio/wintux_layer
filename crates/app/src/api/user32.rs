@@ -1,5 +1,7 @@
 //! Windows and messages.
 
+mod bars;
+mod controls;
 mod desktop;
 mod dialogs;
 mod edit;
@@ -67,6 +69,8 @@ pub fn exports() -> Vec<Export> {
         export("GetWindowTextA", 12, get_window_text as extern "stdcall" fn(_, _, _) -> _),
         export("SetWindowTextA", 8, set_window_text as extern "stdcall" fn(_, _) -> _),
         export("ClientToScreen", 8, client_to_screen as extern "stdcall" fn(_, _) -> _),
+        export("DestroyCursor", 4, destroy_icon as extern "stdcall" fn(_) -> _),
+        export("GetCursor", 0, get_cursor as extern "stdcall" fn() -> _),
         export("GetCursorPos", 4, get_cursor_pos as extern "stdcall" fn(_) -> _),
         export("SetActiveWindow", 4, set_active_window as extern "stdcall" fn(_) -> _),
         export("GetDC", 4, get_dc as extern "stdcall" fn(_) -> _),
@@ -81,6 +85,7 @@ pub fn exports() -> Vec<Export> {
         export("GetKeyboardLayout", 4, get_keyboard_layout as extern "stdcall" fn(_) -> _),
         export("GetKeyboardLayoutList", 8, get_keyboard_layout_list as extern "stdcall" fn(_, _) -> _),
         export("GetKeyboardState", 4, get_keyboard_state as extern "stdcall" fn(_) -> _),
+        export("keybd_event", 16, keyboard_event as extern "stdcall" fn(_, _, _, _)),
         export("GetKeyState", 4, get_key_state as extern "stdcall" fn(_) -> _),
         export("GetMessageA", 16, get_message as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetMessageTime", 0, get_message_time as extern "stdcall" fn() -> _),
@@ -137,6 +142,7 @@ pub fn exports() -> Vec<Export> {
         export("ValidateRect", 8, validate_rect as extern "stdcall" fn(_, _) -> _),
         export("WaitMessage", 0, wait_message as extern "stdcall" fn() -> _),
     ];
+    all.extend(bars::exports());
     all.extend(desktop::exports());
     all.extend(dialogs::exports());
     all.extend(leftovers::exports());
@@ -158,6 +164,9 @@ const CW_USEDEFAULT: i32 = i32::MIN;
 fn thread() -> u32 {
     teb::get(teb::THREAD_ID)
 }
+
+/// The style of a class whose windows hear about double clicks.
+const CS_DBLCLKS: u32 = 8;
 
 fn read_class_name(name: Address) -> Result<ClassName, Error> {
     // Small numbers are not addresses.
@@ -197,7 +206,6 @@ fn register(class: Address) -> Result<u16, Error> {
 
 fn register_named(class: Address, name: Result<ClassName, Error>) -> Result<u16, Error> {
     // `WNDCLASSA`. The icon and the menu have no use without a desktop.
-    const CS_DBLCLKS: u32 = 8;
     let [style, procedure, _, window_bytes, _, _, cursor, background] = class.read_numbers()?;
     let ClassName::Text(name) = name? else { return Err(Error::INVALID_PARAMETER) };
     // Windows 9x has the same limit for these bytes.
@@ -463,22 +471,25 @@ extern "stdcall" fn kill_timer(window: u32, number: u32) -> i32 {
     state::get().windows().remove_timer(window, number).into()
 }
 
-/// Describes a class of Windows itself, which programs change to make their own.
-extern "stdcall" fn get_class_info(_module: u32, name: Address, to: Address) -> i32 {
+/// Describes, as `WNDCLASSA`, a class that the program registered or one of Windows itself, which programs change to
+/// make their own.
+extern "stdcall" fn get_class_info(module: u32, name: Address, to: Address) -> i32 {
     const CLASSES: [&str; 6] = ["button", "combobox", "edit", "listbox", "scrollbar", "static"];
     success(read_class_name(name).and_then(|class| {
-        let found = match &class {
-            ClassName::Text(text) => CLASSES.iter().find(|class| text.eq_ignore_ascii_case(class)),
-            ClassName::Atom(_) => None,
-        };
-        let Some(found) = found else {
-            state::get().report.add_not_found("GetClassInfoA of a class of the program".to_owned());
+        let registered = state::get().windows().class(&class);
+        if let Some(class) = registered {
+            let style = if class.has_double_clicks { CS_DBLCLKS } else { 0 };
+            let window_bytes = u32::try_from(class.window_bytes).unwrap_or(0);
+            let (cursor, background) = (class.cursor, class.background);
+            let numbers = [style, class.procedure, 0, window_bytes, module, 0, cursor, background, 0, name.0];
+            return Ok(to.write_numbers(&numbers)?);
+        }
+        let is_of_windows =
+            matches!(&class, ClassName::Text(text) if CLASSES.iter().any(|class| text.eq_ignore_ascii_case(class)));
+        if !is_of_windows {
             return Err(Error::CLASS_DOES_NOT_EXIST);
-        };
-        // Our windows have no controls yet, so the program ends if it uses one.
-        let missing = state::get().modules().missing(format!("the window of the class {found}"));
-        let procedure = missing.map_err(|_| Error::NOT_ENOUGH_MEMORY)?;
-        Ok(to.write_numbers(&[0, procedure, 0, 0, 0, 0, 0, 0, 0, name.0])?)
+        }
+        Ok(to.write_numbers(&[0, controls::procedure_address(), 0, 0, 0, 0, 0, 0, 0, name.0])?)
     }))
 }
 
@@ -654,6 +665,9 @@ fn show(handle: u32, is_visible: bool) -> bool {
     if was_visible != is_visible {
         follow_windows();
         send(handle, WM_SHOWWINDOW, is_visible.into(), 0);
+        if !is_visible {
+            give_focus_back(handle);
+        }
     }
     if is_visible && !is_active {
         // Games with DirectDraw only draw after these.
@@ -665,6 +679,20 @@ fn show(handle: u32, is_visible: bool) -> bool {
         tell_place(handle);
     }
     was_visible
+}
+
+/// When a window inside another one is hidden, and it or one inside it has the keyboard, that goes to the one that it
+/// is in. The windows of Delphi then choose another one to receive it.
+fn give_focus_back(hidden: u32) {
+    let holder = {
+        let mut windows = state::get().windows();
+        let has_focus = windows.focus.is_some_and(|focus| focus == hidden || windows.inside(hidden).contains(&focus));
+        let holder = windows.get(hidden).filter(|window| window.style & WS_CHILD != 0).map(|window| window.parent);
+        holder.filter(|_| has_focus)
+    };
+    if let Some(holder) = holder {
+        set_focus(holder);
+    }
 }
 
 extern "stdcall" fn move_window(window: u32, x: i32, y: i32, width: i32, height: i32, _repaint: i32) -> i32 {
@@ -868,11 +896,21 @@ extern "stdcall" fn set_keyboard_state(from: Address) -> i32 {
     success(from.read(&mut states).map_err(Error::from).map(|()| state::get().windows().set_keys(&states)))
 }
 
+/// The program presses or releases a key as if it were the user.
+extern "stdcall" fn keyboard_event(code: u8, scan: u8, flags: u32, _own: u32) {
+    press_key(code, scan, flags);
+}
+
+fn press_key(code: u8, scan: u8, flags: u32) {
+    const IS_EXTENDED: u32 = 1;
+    const IS_UP: u32 = 2;
+    let key = Key { code, scan, is_extended: flags & IS_EXTENDED != 0, written: [None; 2] };
+    state::get().windows().receive(Input::Key { key, is_down: flags & IS_UP == 0 }, clock::milliseconds());
+}
+
 /// The program presses keys as if it were the user. Returns how many of the actions were done.
 extern "stdcall" fn send_input(count: u32, from: Address, size: u32) -> u32 {
     const KEYBOARD: u32 = 1;
-    const IS_EXTENDED: u32 = 1;
-    const IS_UP: u32 = 2;
     let mut done = 0;
     for index in 0..count {
         let Some(place) = index.checked_mul(size).and_then(|distance| from.after(distance).ok()) else { break };
@@ -882,8 +920,7 @@ extern "stdcall" fn send_input(count: u32, from: Address, size: u32) -> u32 {
             continue;
         }
         let [code, _, scan, _] = key.to_le_bytes();
-        let key = Key { code, scan, is_extended: flags & IS_EXTENDED != 0, written: [None; 2] };
-        state::get().windows().receive(Input::Key { key, is_down: flags & IS_UP == 0 }, clock::milliseconds());
+        press_key(code, scan, flags);
         done += 1;
     }
     done
@@ -1188,7 +1225,7 @@ fn follow_windows() {
 }
 
 fn uses_direct_draw() -> bool {
-    !state::get().display().draws.is_empty()
+    state::get().display().is_of_direct_draw()
 }
 
 /// All that is on the screen is painted again.
@@ -1278,6 +1315,10 @@ extern "stdcall" fn set_cursor(cursor: u32) -> u32 {
     std::mem::replace(&mut state::get().windows().cursor, cursor)
 }
 
+extern "stdcall" fn get_cursor() -> u32 {
+    state::get().windows().cursor
+}
+
 extern "stdcall" fn get_cursor_pos(to: Address) -> i32 {
     let (x, y) = state::get().windows().pointer;
     success(to.write_numbers(&[x, y].map(i32::cast_unsigned)).map_err(Error::from))
@@ -1309,9 +1350,9 @@ extern "stdcall" fn show_cursor(is_visible: i32) -> i32 {
 extern "stdcall" fn get_system_metrics(index: i32) -> i32 {
     let mode = state::get().display().mode;
     match index {
-        // The screen, and the inside of a window that fills it.
-        0 | 16 => mode.width.cast_signed(),
-        1 | 17 => mode.height.cast_signed(),
+        // The screen, and the inside and the whole of a window that fills it.
+        0 | 16 | 61 => mode.width.cast_signed(),
+        1 | 17 | 62 => mode.height.cast_signed(),
         // The title, the menu and the frame of a window, which ours do not have; and whether Windows is the version for
         // finding defects.
         // The bars that move what a window shows, and an icon.
@@ -1436,7 +1477,6 @@ extern "stdcall" fn get_class_long(window: u32, index: i32) -> u32 {
     const PROCEDURE: i32 = -24;
     const MODULE: i32 = -16;
     const STYLE: i32 = -26;
-    const DOUBLE_CLICKS: u32 = 0x8;
     let mut windows = state::get().windows();
     let Some(window) = windows.get(window) else { return value_or(0, Err(Error::INVALID_WINDOW_HANDLE)) };
     match index {
@@ -1444,7 +1484,7 @@ extern "stdcall" fn get_class_long(window: u32, index: i32) -> u32 {
         BACKGROUND => window.background,
         PROCEDURE => window.procedure,
         MODULE => window.module,
-        STYLE => u32::from(window.has_double_clicks) * DOUBLE_CLICKS,
+        STYLE => u32::from(window.has_double_clicks) * CS_DBLCLKS,
         _ => {
             drop(windows);
             state::get().report.add_not_found(format!("user32.dll: GetClassLongA {index}"));

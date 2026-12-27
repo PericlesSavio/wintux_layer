@@ -1,7 +1,7 @@
 //! Threads, what they wait for and what is only theirs.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::api::error::{Error, success, value_or};
@@ -29,6 +29,8 @@ pub fn exports() -> Vec<Export> {
         export("GetCurrentThread", 0, get_current_thread as extern "stdcall" fn() -> _),
         export("GetCurrentThreadId", 0, get_current_thread_id as extern "stdcall" fn() -> _),
         export("GetExitCodeThread", 8, get_exit_code_thread as extern "stdcall" fn(_, _) -> _),
+        export("InterlockedCompareExchange", 12, interlocked_compare_exchange as extern "stdcall" fn(_, _, _) -> _),
+        export("InterlockedExchangeAdd", 8, interlocked_exchange_add as extern "stdcall" fn(_, _) -> _),
         export("InterlockedDecrement", 4, interlocked_decrement as extern "stdcall" fn(_) -> _),
         export("InterlockedExchange", 8, interlocked_exchange as extern "stdcall" fn(_, _) -> _),
         export("InterlockedIncrement", 4, interlocked_increment as extern "stdcall" fn(_) -> _),
@@ -351,6 +353,19 @@ extern "stdcall" fn interlocked_decrement(number: Address) -> u32 {
 /// Returns the number that was there.
 extern "stdcall" fn interlocked_exchange(number: Address, value: u32) -> u32 {
     number.with_shared(|number| number.swap(value, Ordering::SeqCst)).unwrap_or(0)
+}
+
+/// Adds to a number, and returns the one that was there.
+extern "stdcall" fn interlocked_exchange_add(number: Address, value: u32) -> u32 {
+    number.with_shared(|number| number.fetch_add(value, Ordering::SeqCst)).unwrap_or(0)
+}
+
+/// Changes a number only if it is the expected one. Returns the number that was there.
+extern "stdcall" fn interlocked_compare_exchange(number: Address, value: u32, expected: u32) -> u32 {
+    let change = |number: &AtomicU32| {
+        number.compare_exchange(expected, value, Ordering::SeqCst, Ordering::SeqCst).unwrap_or_else(|found| found)
+    };
+    number.with_shared(change).unwrap_or(0)
 }
 
 extern "stdcall" fn tls_alloc() -> u32 {

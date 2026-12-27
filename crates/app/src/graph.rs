@@ -7,10 +7,11 @@ use std::collections::BTreeMap;
 use wintux_core::film::Film;
 use wintux_core::mp3::Decoder;
 use wintux_core::pixels::Picture;
-use wintux_core::sound::{CHANNELS, gain};
+use wintux_core::sound::{CHANNELS, Speed, gain};
 
 use crate::display::Mode;
 use crate::messages::Windows;
+use crate::music::{Notice, SUCCESSFUL};
 
 /// The number of the device of MCI that plays films, after the ones of the disc and of the sequencer. It is also its object among the graphs of
 /// DirectShow, where the others are places in memory.
@@ -57,6 +58,10 @@ pub struct Graph {
     pub has_ended: bool,
     /// The window that the commands of MCI tell when it ends.
     pub told: Option<u32>,
+    /// The message that the game asked to have when it ends.
+    pub notice: Option<Notice>,
+    /// How fast it plays, when that is not as usual.
+    pub speed: Option<Speed>,
     /// In hundredths of decibels, as in DirectSound.
     pub volume: i32,
     /// How much quieter the left side is, or the right one when it is negative.
@@ -97,15 +102,19 @@ impl Graphs {
         })
     }
 
-    /// Adds the next moments of what plays. Returns the windows to tell that it ended.
-    pub fn mix(&mut self, frames: usize, sums: &mut Vec<[f32; CHANNELS]>) -> Vec<u32> {
+    /// Adds the next moments of what plays. Returns what to tell to the windows, of what ended.
+    pub fn mix(&mut self, frames: usize, sums: &mut Vec<[f32; CHANNELS]>) -> Vec<Notice> {
         let mut told = Vec::new();
         for graph in self.graphs.values_mut().filter(|graph| graph.is_playing) {
             let Some(music) = &mut graph.music else { continue };
-            let moments = music.next(frames);
+            let moments = match &mut graph.speed {
+                Some(speed) => speed.next(frames, |count| music.next(count)),
+                None => music.next(frames),
+            };
             if moments.len() < frames {
                 (graph.is_playing, graph.has_ended) = (false, true);
-                told.extend(graph.told.take());
+                told.extend(graph.told.take().map(|window| Notice::of_device(window, SUCCESSFUL, DEVICE)));
+                told.extend(graph.notice);
             }
             let gains = [gain(graph.volume - graph.balance.max(0)), gain(graph.volume + graph.balance.min(0))];
             sums.resize(frames.max(sums.len()), [0.0; CHANNELS]);

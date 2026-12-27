@@ -332,9 +332,73 @@ pub fn wav(data: &[u8]) -> Vec<u8> {
     file
 }
 
+/// How much faster or slower music plays, which also makes it higher or lower, as a tape does.
+pub struct Speed {
+    rate: f64,
+    /// Where the next moment is, between the two that are around it.
+    place: f64,
+    around: [[f32; CHANNELS]; 2],
+}
+
+impl Speed {
+    const POSSIBLE: RangeInclusive<f64> = 0.01..=100.0;
+
+    /// `None` when it cannot play at this rate, where 1 is the usual one.
+    #[must_use]
+    pub fn new(rate: f64) -> Option<Self> {
+        Self::POSSIBLE.contains(&rate).then_some(Self { rate, place: 0.0, around: [[0.0; CHANNELS]; 2] })
+    }
+
+    #[must_use]
+    pub const fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    /// The next moments, taken from the music as needed: fewer than asked when it ends.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the places are positive and small")]
+    pub fn next(&mut self, count: usize, mut take: impl FnMut(usize) -> Vec<[f32; CHANNELS]>) -> Vec<[f32; CHANNELS]> {
+        let mut played = Vec::with_capacity(count);
+        let mut place = self.place;
+        let mut needed = 0;
+        for _ in 0..count {
+            place += self.rate;
+            needed += place as usize;
+            place = place.fract();
+        }
+        let mut coming = take(needed).into_iter();
+        for _ in 0..count {
+            let [before, after] = self.around;
+            let part = self.place as f32;
+            played.push(std::array::from_fn(|side| before[side] + (after[side] - before[side]) * part));
+            self.place += self.rate;
+            for _ in 0..self.place as usize {
+                let Some(moment) = coming.next() else { return played };
+                self.around = [self.around[1], moment];
+            }
+            self.place = self.place.fract();
+        }
+        played
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_takes_more_or_less_of_the_music() {
+        let play = |rate: f64, parts: [usize; 2]| {
+            let mut music: Vec<[f32; 2]> = (1..=8u8).map(|value| [f32::from(value), 0.0]).collect();
+            let mut speed = Speed::new(rate).expect("possible");
+            let mut take = |count: usize| music.drain(..count.min(music.len())).collect();
+            parts.map(|count| speed.next(count, &mut take).iter().map(|moment| moment[0]).collect::<Vec<f32>>())
+        };
+        // The first two are the silence before the music.
+        assert_eq!(play(1.0, [4, 3]), [vec![0.0, 0.0, 1.0, 2.0], vec![3.0, 4.0, 5.0]]);
+        assert_eq!(play(2.0, [3, 3]), [vec![0.0, 1.0, 3.0], vec![5.0, 7.0]]);
+        assert_eq!(play(0.5, [5, 2]), [vec![0.0, 0.0, 0.0, 0.5, 1.0], vec![1.5, 2.0]]);
+        assert!([0.0, -1.0, f64::NAN, 101.0].iter().all(|&rate| Speed::new(rate).is_none()));
+    }
 
     #[test]
     fn volume_of_waves_is_apart_for_each_side() {
