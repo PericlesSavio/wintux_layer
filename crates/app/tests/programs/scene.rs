@@ -151,9 +151,9 @@ extern "C" fn start() -> ! {
         check("green behind", point(target, 12, 2) == 0x07E0);
         check("not opaque", point(target, 20, 2) == 0x001F);
         check("green", point(target, 2, 20) == 0x07E0 && point(target, 31, 31) == 0x07E0);
-        // Corners that Direct3D would have to place.
-        let refused = call!(device, 28, 4 => u32, 0x112 => u32, &red => *const [Corner; 4], 3 => u32, 0 => u32);
-        check("not placed", refused != 0);
+        // Corners with weights, for more than one world.
+        let refused = call!(device, 28, 4 => u32, 0x106 => u32, &red => *const [Corner; 4], 3 => u32, 0 => u32);
+        check("no weights", refused != 0);
         check("clear again", clear(0) == 0 && point(target, 2, 2) == 0);
 
         // The film, up to the surface with its frames.

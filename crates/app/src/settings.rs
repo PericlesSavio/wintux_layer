@@ -7,7 +7,40 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use wintux_core::settings::{self, Settings};
+use wintux_core::settings::{self, NEW_GAMES, Settings};
+
+/// Where the settings of a program are: by its path as it was written, or without the links in it.
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub written: PathBuf,
+    /// When it is known.
+    pub real: Option<PathBuf>,
+}
+
+impl Section {
+    /// Looks for the program in the disk.
+    pub fn of(program: &Path) -> Self {
+        Self { written: program.to_owned(), real: fs::canonicalize(program).ok() }
+    }
+
+    /// Without looking for it: the disk may take long to answer.
+    pub fn written(program: PathBuf) -> Self {
+        Self { written: program, real: None }
+    }
+
+    /// The one of what new games have.
+    pub fn new_games() -> Self {
+        Self::written(NEW_GAMES.into())
+    }
+
+    pub fn is(&self, program: &Path) -> bool {
+        self.written == program || self.real.as_deref() == Some(program)
+    }
+
+    fn matches(&self) -> impl Fn(&str) -> bool {
+        |section| self.is(Path::new(section))
+    }
+}
 
 pub struct File {
     pub path: PathBuf,
@@ -28,18 +61,41 @@ impl File {
     }
 
     /// Reads what is set for a program, and says what is wrong in it.
-    pub fn settings(&self, program: &Path) -> Settings {
-        let (settings, warnings) = settings::read(&self.text, is_program(program));
-        for warning in warnings {
-            eprintln!("wintux: {}: {warning}", self.path.display());
-        }
-        settings
+    pub fn settings(&self, program: &Section) -> Settings {
+        let read = |section: &Section| {
+            let (settings, warnings) = settings::read(&self.text, section.matches());
+            for warning in warnings {
+                eprintln!("wintux: {}: {warning}", self.path.display());
+            }
+            settings
+        };
+        read(program).or(&read(&Section::new_games()))
+    }
+
+    /// How the user calls a program, when it was renamed.
+    pub fn name(&self, program: &Section) -> Option<String> {
+        settings::read(&self.text, program.matches()).0.name
+    }
+
+    /// Takes one setting away. It is only written by `save`.
+    pub fn unset(&mut self, program: &Section, key: &str) {
+        self.text = settings::unset(&self.text, program.matches(), key);
+    }
+
+    /// The programs with a section.
+    pub fn games(&self) -> Vec<PathBuf> {
+        settings::games(&self.text).into_iter().map(PathBuf::from).collect()
+    }
+
+    /// Takes away what is set for a program, and its section too when it is not kept. It is only written by `save`.
+    pub fn clear(&mut self, program: &Section, keeps_section: bool) {
+        self.text = settings::clear(&self.text, program.matches(), keeps_section);
     }
 
     /// Changes a setting of a program. It is only written by `save`.
-    pub fn set(&mut self, program: &Path, key: &str, value: &OsStr) -> Result<(), String> {
-        let new = match (program.to_str(), value.to_str()) {
-            (Some(name), Some(value)) => settings::set(&self.text, name, is_program(program), key, value),
+    pub fn set(&mut self, program: &Section, key: &str, value: &OsStr) -> Result<(), String> {
+        let new = match (program.real.as_ref().unwrap_or(&program.written).to_str(), value.to_str()) {
+            (Some(name), Some(value)) => settings::set(&self.text, name, program.matches(), key, value),
             _ => None,
         };
         self.text = new.ok_or("a path with these characters cannot be saved")?;
@@ -60,14 +116,5 @@ impl File {
         let new = path.with_extension("conf.new");
         fs::write(&new, &self.text)?;
         fs::rename(new, path)
-    }
-}
-
-/// A section has the path of the program, as it was written or without the links in it.
-fn is_program(program: &Path) -> impl Fn(&str) -> bool {
-    let direct = fs::canonicalize(program).ok();
-    move |section| {
-        let section = Path::new(section);
-        section == program || direct.as_deref() == Some(section)
     }
 }

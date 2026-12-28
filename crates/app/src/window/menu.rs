@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use wintux_core::input::{Action, Button, Input, Key, Modifiers};
 use wintux_core::keys::{self, Combo, Keys, Name};
@@ -10,7 +11,9 @@ use wintux_core::menu::{Click, Place, Texts};
 use wintux_core::{folders, png};
 
 use super::open::Wanted;
-use super::{Part, Window};
+use super::{HAS_NO_PROFILE, Part, RETURNS, Window};
+use crate::cli::Options;
+use crate::settings::Section;
 use crate::{clock, report, run, state};
 
 /// The language of the user, by the variables that say it, in the order of Linux.
@@ -33,8 +36,10 @@ impl Window {
     /// Shows the menu as it is now.
     pub(super) fn draw_menu(&mut self) -> io::Result<()> {
         // It may have been turned on by itself.
-        self.menu.disc_in_registry = crate::api::advapi32::disc_in_registry();
-        let volume = state::get().sound().volume.percent();
+        if self.shelf.is_none() {
+            self.menu.disc_in_registry = crate::api::advapi32::disc_in_registry();
+        }
+        let volume = self.volume().percent();
         let bar = (!self.is_full).then(|| self.menu.draw_bar(self.width));
         let place = Place { x: 0, y: 0, width: self.width, height: self.menu.height() };
         self.screen.show_part(Part::Bar, bar.as_ref().map(|picture| (place, picture)))?;
@@ -105,9 +110,25 @@ impl Window {
 
     /// Does what the user asked, with the menu or with a shortcut.
     pub(super) fn act(&mut self, action: Action) -> io::Result<()> {
+        let changes_profile = matches!(
+            action,
+            Action::Volume(_)
+                | Action::FullScreen
+                | Action::HidePointer
+                | Action::DiscInRegistry
+                | Action::Disc
+                | Action::DiscFolder
+                | Action::Save
+        );
+        if changes_profile {
+            HAS_NO_PROFILE.store(false, Ordering::Relaxed);
+        }
         match action {
             Action::Volume(change) => {
-                let percent = {
+                self.change_shelf_volume(change)?;
+                let percent = if self.shelf.is_some() {
+                    self.volume().percent()
+                } else {
                     let mut sound = state::get().sound();
                     sound.volume.change(change);
                     sound.volume.percent()
@@ -118,6 +139,34 @@ impl Window {
                 self.volume_until = Some(std::time::Instant::now() + SHOWN_FOR);
                 self.draw_menu()
             }
+            Action::FullScreen if self.shelf.is_some() => {
+                let is_full = !self.menu.starts_full;
+                self.change_profile(&Options { window: Some(!is_full), ..Options::default() }).map(drop)
+            }
+            Action::HidePointer if self.shelf.is_some() => {
+                let hide_pointer = Some(!self.menu.hide_pointer);
+                self.change_profile(&Options { hide_pointer, ..Options::default() }).map(drop)
+            }
+            Action::DiscInRegistry if self.shelf.is_some() => {
+                let disc_in_registry = Some(!self.menu.disc_in_registry);
+                self.change_profile(&Options { disc_in_registry, ..Options::default() }).map(drop)
+            }
+            // Nothing to save the picture of.
+            Action::Capture if self.shelf.is_some() => Ok(()),
+            Action::DeleteProfile if self.shelf.is_some() => self.forget_chosen(true),
+            Action::DeleteProfile => {
+                let result = run::delete_profile(&Section::of(&state::get().program.file), true);
+                if let Err(error) = &result {
+                    eprintln!("wintux: {error}");
+                    return self.set_title(&format!(" - {}", self.menu.texts.not_saved));
+                }
+                HAS_NO_PROFILE.store(true, Ordering::Relaxed);
+                self.set_title(&format!(" - {}", self.menu.texts.deleted))
+            }
+            Action::OpenChosen => self.open_from_shelf(),
+            Action::RenameChosen => self.ask_name(),
+            Action::ShowProperties => self.show_properties(),
+            Action::RemoveChosen => self.forget_chosen(false),
             Action::FullScreen => self.change_screen(),
             Action::Open => self.choose(Wanted::Game),
             Action::Disc => self.choose(Wanted::Disc),
@@ -153,8 +202,11 @@ impl Window {
                 let texts = Texts::of(&language());
                 self.set_title(&format!(" - {}", if result.is_ok() { texts.saved } else { texts.not_saved }))
             }
-            Action::Quit => report::end(0),
-            Action::OpenRecent(index) => self.open_recent(index),
+            Action::Quit => {
+                RETURNS.store(false, Ordering::Relaxed);
+                report::end(0)
+            }
+            Action::CloseGame => self.close(true),
             Action::ChangeShortcut(name) => {
                 self.changing = Some(name);
                 let texts = self.menu.texts;

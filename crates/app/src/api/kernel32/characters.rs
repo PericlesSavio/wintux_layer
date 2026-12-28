@@ -1,11 +1,15 @@
 //! Texts and kinds of characters, in the only code page that exists here: 1252.
 //!
-//! The "W" functions of this file fail with the same error as in Windows 98, which has the names and not the functions. Libraries
-//! of the time then use the "A" ones.
+//! Most "W" functions of this file fail with the same error as in Windows 98, which has the names and not the functions.
+//! Libraries of the time then use the "A" ones.
 
-use wintux_core::text;
+use std::sync::OnceLock;
 
+use wintux_core::text::{self, Page};
+
+use super::{heaps, system};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
+use crate::api::wide::widen;
 use crate::api::{Export, export};
 use crate::call::call_game;
 use crate::guest::Address;
@@ -14,7 +18,7 @@ use crate::state;
 pub fn exports() -> Vec<Export> {
     vec![
         export("CompareStringA", 24, compare_string as extern "stdcall" fn(_, _, _, _, _, _) -> _),
-        export("CompareStringW", 24, wide_with_6 as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("CompareStringW", 24, compare_wide_string as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("EnumSystemLocalesA", 8, enum_system_locales as extern "stdcall" fn(_, _) -> _),
         export("GetACP", 0, get_acp as extern "stdcall" fn() -> _),
         export("GetCPInfo", 8, get_cp_info as extern "stdcall" fn(_, _) -> _),
@@ -24,13 +28,15 @@ pub fn exports() -> Vec<Export> {
         export("IsDBCSLeadByteEx", 8, is_first_of_two_in as extern "stdcall" fn(_, _) -> _),
         export("IsValidCodePage", 4, is_valid_code_page as extern "stdcall" fn(_) -> _),
         export("IsValidLocale", 8, is_valid_locale as extern "stdcall" fn(_, _) -> _),
-        export("GetCommandLineW", 0, wide_with_0 as extern "stdcall" fn() -> _),
+        export("GetCommandLineW", 0, get_wide_command_line as extern "stdcall" fn() -> _),
         export("GetEnvironmentStringsW", 0, wide_with_0 as extern "stdcall" fn() -> _),
         export("GetOEMCP", 0, get_oem_cp as extern "stdcall" fn() -> _),
         export("GetStringTypeA", 20, get_string_type as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("GetStringTypeExA", 20, get_string_type as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("GetStringTypeW", 16, wide_with_4 as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetSystemDefaultLangID", 0, get_system_default_lang_id as extern "stdcall" fn() -> _),
+        export("GetUserDefaultUILanguage", 0, get_system_default_lang_id as extern "stdcall" fn() -> _),
+        export("GetUserDefaultLangID", 0, get_system_default_lang_id as extern "stdcall" fn() -> _),
         export("GetThreadLocale", 0, get_user_default_lcid as extern "stdcall" fn() -> _),
         export("GetUserDefaultLCID", 0, get_user_default_lcid as extern "stdcall" fn() -> _),
         export("LCMapStringA", 24, lc_map_string as extern "stdcall" fn(_, _, _, _, _, _) -> _),
@@ -49,6 +55,22 @@ pub fn exports() -> Vec<Export> {
         export("lstrlenA", 4, lstrlen as extern "stdcall" fn(_) -> _),
         export("lstrlenW", 4, lstrlen_wide as extern "stdcall" fn(_) -> _),
     ]
+}
+
+/// The same line as the one of `GetCommandLineA`, always at the same address.
+extern "stdcall" fn get_wide_command_line() -> u32 {
+    static LINE: OnceLock<u32> = OnceLock::new();
+    const LONGEST: u32 = 0x8000;
+    *LINE.get_or_init(|| {
+        let place = state::get().program.command_line.get().copied().unwrap_or(Address(0));
+        let line = widen(&[place.read_text(LONGEST).ok().flatten().unwrap_or_default(), vec![0]].concat());
+        let block = u32::try_from(line.len()).map_or(Err(Error::NOT_ENOUGH_MEMORY), |size| {
+            let block = heaps::allocate(heaps::process_heap()?, 0, size)?;
+            Address(block).write(&line)?;
+            Ok(block)
+        });
+        value_or(0, block)
+    })
 }
 
 extern "stdcall" fn wide_with_0() -> u32 {
@@ -77,7 +99,7 @@ pub extern "stdcall" fn get_oem_cp() -> u32 {
 }
 
 extern "stdcall" fn is_valid_code_page(page: u32) -> i32 {
-    [ANSI, OEM].contains(&page).into()
+    (page == OEM || page != 0 && Page::from_number(page).is_some()).into()
 }
 
 extern "stdcall" fn is_valid_locale(language: u32, _is_installed: u32) -> i32 {
@@ -99,7 +121,7 @@ extern "stdcall" fn enum_system_locales(callback: u32, _flags: u32) -> i32 {
 }
 
 /// The language of the user, as Linux says it.
-extern "stdcall" fn get_user_default_lcid() -> u32 {
+pub extern "stdcall" fn get_user_default_lcid() -> u32 {
     text::windows_language(&crate::window::language())
 }
 
@@ -115,7 +137,7 @@ extern "stdcall" fn is_first_of_two_in(_page: u32, _byte: u32) -> i32 {
     FALSE
 }
 
-extern "stdcall" fn get_system_default_lang_id() -> u32 {
+pub extern "stdcall" fn get_system_default_lang_id() -> u32 {
     get_user_default_lcid() & 0xFFFF
 }
 
@@ -142,15 +164,15 @@ extern "stdcall" fn get_locale_info(language: u32, kind: u32, to: Address, space
     value_or(0, answer.and_then(|short| write_converted(to, space, format!("{short}\0").as_bytes(), 1)))
 }
 
-/// Every code page that may be asked for has one byte for each character.
+/// Every code page that may be asked for has one byte for each character, except UTF-8.
 extern "stdcall" fn get_cp_info(page: u32, to: Address) -> i32 {
     const DEFAULTS: [u32; 2] = [0, 1];
-    if !DEFAULTS.contains(&page) && page != ANSI && page != OEM {
+    if !DEFAULTS.contains(&page) && page != OEM && Page::from_number(page).is_none() {
         return success(Err(Error::INVALID_PARAMETER));
     }
     // `CPINFO`: size of a character, the character for the unknown ones and the first bytes of the double ones.
     let mut info = [0; 20];
-    info[0] = 1;
+    info[0] = if Page::from_number(page) == Some(Page::Utf8) { 4 } else { 1 };
     info[4] = b'?';
     success(to.write(&info).map_err(Error::from))
 }
@@ -173,13 +195,12 @@ fn read_sized(from: Address, size: i32) -> Result<Vec<u8>, Error> {
     Ok(text)
 }
 
-/// Only our code page can be converted.
-fn check_page(page: u32) -> Result<(), Error> {
-    if page == 0 || page == ANSI {
-        return Ok(());
-    }
-    state::get().report.add_not_found(format!("code page {page}"));
-    Err(Error::INVALID_PARAMETER)
+/// The code page of a text that is turned into another.
+fn page(number: u32) -> Result<Page, Error> {
+    Page::from_number(number).ok_or_else(|| {
+        state::get().report.add_not_found(format!("code page {number}"));
+        Error::INVALID_PARAMETER
+    })
 }
 
 /// Writes a converted text and returns how many characters it has. Without space, only counts them.
@@ -196,7 +217,7 @@ pub(super) fn write_converted(to: Address, space: u32, bytes: &[u8], character_s
 }
 
 extern "stdcall" fn multi_byte_to_wide_char(
-    page: u32,
+    number: u32,
     _flags: u32,
     from: Address,
     size: i32,
@@ -205,8 +226,8 @@ extern "stdcall" fn multi_byte_to_wide_char(
 ) -> u32 {
     value_or(
         0,
-        check_page(page).and_then(|()| read_sized(from, size)).and_then(|text| {
-            let wide: Vec<u8> = text::decode(&text).encode_utf16().flat_map(u16::to_le_bytes).collect();
+        page(number).and_then(|page| Ok(page.decode(&read_sized(from, size)?))).and_then(|text| {
+            let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
             write_converted(to, space, &wide, 2)
         }),
     )
@@ -231,7 +252,7 @@ fn read_wide(from: Address, size: i32) -> Result<String, Error> {
 }
 
 extern "stdcall" fn wide_char_to_multi_byte(
-    page: u32,
+    number: u32,
     _flags: u32,
     from: Address,
     size: i32,
@@ -242,13 +263,14 @@ extern "stdcall" fn wide_char_to_multi_byte(
 ) -> u32 {
     value_or(
         0,
-        check_page(page).and_then(|()| read_wide(from, size)).and_then(|wide| {
-            let (bytes, found_unknown) = text::encode_known(&wide);
-            if has_unknown != Address(0) {
-                has_unknown.write_u32(found_unknown.into())?;
-            }
-            write_converted(to, space, &bytes, 1)
-        }),
+        page(number).and_then(|page| Ok(page.encode_known(&read_wide(from, size)?))).and_then(
+            |(bytes, found_unknown)| {
+                if has_unknown != Address(0) {
+                    has_unknown.write_u32(found_unknown.into())?;
+                }
+                write_converted(to, space, &bytes, 1)
+            },
+        ),
     )
 }
 
@@ -326,6 +348,28 @@ pub fn uppercase(byte: u8) -> u8 {
 
 pub fn lowercase(byte: u8) -> u8 {
     change_case(byte, str::to_lowercase)
+}
+
+/// As `CompareStringA`, for the programs that see Windows XP. The characters that the code page does not have are all the same.
+extern "stdcall" fn compare_wide_string(
+    _locale: u32,
+    flags: u32,
+    first: Address,
+    first_size: i32,
+    second: Address,
+    second_size: i32,
+) -> u32 {
+    const NORM_IGNORECASE: u32 = 1;
+    if !system::is_for_windows_xp() {
+        return wide_with_0();
+    }
+    let read = |text, size: i32| {
+        read_wide(text, size)
+            .map(|text| text::encode_known(if size < 0 { text.trim_end_matches('\0') } else { &text }).0)
+    };
+    let compared = read(first, first_size)
+        .and_then(|first| Ok(compare(&first, &read(second, second_size)?, flags & NORM_IGNORECASE != 0)));
+    value_or(0, compared.map(|order| (order as i32 + 2).cast_unsigned()))
 }
 
 /// Compares two texts. Returns 1, 2 or 3 when the first comes before the second, is the same or comes after it.

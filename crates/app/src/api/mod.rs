@@ -11,6 +11,7 @@ mod comctl32;
 mod comdlg32;
 mod crtdll;
 mod crypt;
+mod crypt32;
 mod d3d;
 mod d3d7;
 mod d3d8;
@@ -24,14 +25,17 @@ pub mod gdi32;
 mod imm32;
 pub mod kernel32;
 mod msacm32;
+mod msi;
 mod msvcr120;
 mod msvcrt;
 mod msvfw32;
 mod ole32;
 mod oleaut32;
+mod opengl32;
 mod quartz;
 mod rpcrt4;
 mod shell32;
+mod shell_link;
 mod sound_3d;
 pub mod user32;
 pub mod version;
@@ -153,6 +157,7 @@ fn exports(dll: &str) -> Option<&'static [Export]> {
     static COMDLG32: OnceLock<Vec<Export>> = OnceLock::new();
     static MSACM32: OnceLock<Vec<Export>> = OnceLock::new();
     static CRTDLL: OnceLock<Vec<Export>> = OnceLock::new();
+    static CRYPT32: OnceLock<Vec<Export>> = OnceLock::new();
     static DDRAW: OnceLock<Vec<Export>> = OnceLock::new();
     static DINPUT: OnceLock<Vec<Export>> = OnceLock::new();
     static DINPUT8: OnceLock<Vec<Export>> = OnceLock::new();
@@ -165,12 +170,14 @@ fn exports(dll: &str) -> Option<&'static [Export]> {
     static MSVFW32: OnceLock<Vec<Export>> = OnceLock::new();
     static OLE32: OnceLock<Vec<Export>> = OnceLock::new();
     static OLEAUT32: OnceLock<Vec<Export>> = OnceLock::new();
+    static OPENGL32: OnceLock<Vec<Export>> = OnceLock::new();
     static RPCRT4: OnceLock<Vec<Export>> = OnceLock::new();
     static SHELL32: OnceLock<Vec<Export>> = OnceLock::new();
     static USER32: OnceLock<Vec<Export>> = OnceLock::new();
     static VERSION: OnceLock<Vec<Export>> = OnceLock::new();
     static WINMM: OnceLock<Vec<Export>> = OnceLock::new();
     static WSOCK32: OnceLock<Vec<Export>> = OnceLock::new();
+    static MSI: OnceLock<Vec<Export>> = OnceLock::new();
     static MSVCRT: OnceLock<Vec<Export>> = OnceLock::new();
     static MSVCR120: OnceLock<Vec<Export>> = OnceLock::new();
     match dll {
@@ -179,6 +186,7 @@ fn exports(dll: &str) -> Option<&'static [Export]> {
         "comctl32.dll" => Some(COMCTL32.get_or_init(comctl32::exports)),
         "comdlg32.dll" => Some(COMDLG32.get_or_init(comdlg32::exports)),
         "crtdll.dll" => Some(CRTDLL.get_or_init(crtdll::exports)),
+        "crypt32.dll" => Some(CRYPT32.get_or_init(crypt32::exports)),
         "ddraw.dll" => Some(DDRAW.get_or_init(ddraw::exports)),
         "dinput.dll" => Some(DINPUT.get_or_init(dinput::exports)),
         "d3d8.dll" => Some(D3D8.get_or_init(d3d8::exports)),
@@ -189,11 +197,13 @@ fn exports(dll: &str) -> Option<&'static [Export]> {
         "imm32.dll" => Some(IMM32.get_or_init(imm32::exports)),
         "kernel32.dll" => Some(KERNEL32.get_or_init(kernel32::exports)),
         "msacm32.dll" => Some(MSACM32.get_or_init(msacm32::exports)),
+        "msi.dll" => Some(MSI.get_or_init(msi::exports)),
         "msvcrt.dll" => Some(MSVCRT.get_or_init(msvcrt::exports)),
         "msvcr120.dll" => Some(MSVCR120.get_or_init(msvcr120::exports)),
         "msvfw32.dll" => Some(MSVFW32.get_or_init(msvfw32::exports)),
         "ole32.dll" => Some(OLE32.get_or_init(ole32::exports)),
         "oleaut32.dll" => Some(OLEAUT32.get_or_init(oleaut32::exports)),
+        "opengl32.dll" => Some(OPENGL32.get_or_init(opengl32::exports)),
         "rpcrt4.dll" => Some(RPCRT4.get_or_init(rpcrt4::exports)),
         "shell32.dll" => Some(SHELL32.get_or_init(shell32::exports)),
         "user32.dll" => Some(USER32.get_or_init(user32::exports)),
@@ -216,6 +226,12 @@ pub fn has(dll: &str) -> bool {
 /// C does not depend on the rest of Windows, and works as it is.
 pub fn prefers_file(dll: &str) -> bool {
     dll == "msvcrt.dll"
+}
+
+/// Whether a program that asks for the address of this function gets one that ends it when called, because Windows has
+/// the function and we do not. Only for the DLL whose functions programs ask for one by one, even the ones not used.
+pub fn is_promised(dll: &str, function: &Function) -> bool {
+    dll == "opengl32.dll" && matches!(function, Function::Name(name) if opengl32::is_known(name))
 }
 
 pub fn find(dll: &str, function: &Function) -> Option<&'static Export> {

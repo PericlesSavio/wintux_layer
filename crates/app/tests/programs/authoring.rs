@@ -38,6 +38,16 @@ unsafe extern "stdcall" {
     fn SetScrollPos(window: u32, bar: i32, position: i32, is_drawn: i32) -> i32;
     fn SetScrollRange(window: u32, bar: i32, first: i32, last: i32, is_drawn: i32) -> i32;
     fn ShowCaret(window: u32) -> i32;
+    fn TabbedTextOutA(
+        context: u32,
+        x: i32,
+        y: i32,
+        text: *const u8,
+        count: i32,
+        stops: i32,
+        places: *const i32,
+        origin: i32,
+    ) -> u32;
     fn TrackPopupMenu(menu: u32, flags: u32, x: i32, y: i32, reserved: i32, window: u32, rect: u32) -> i32;
     fn TranslateMDISysAccel(inside: u32, message: *const [u32; 7]) -> i32;
     fn WinHelpA(window: u32, file: *const i8, command: u32, data: u32) -> i32;
@@ -45,6 +55,7 @@ unsafe extern "stdcall" {
 
 #[link(name = "gdi32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
+    fn CreateBitmap(width: i32, height: i32, planes: u32, bits: u32, points: u32) -> u32;
     fn CreateCompatibleDC(context: u32) -> u32;
     fn GetCharWidthA(context: u32, first: u32, last: u32, to: *mut i32) -> i32;
     fn GetPixel(context: u32, x: i32, y: i32) -> u32;
@@ -165,6 +176,13 @@ unsafe fn drawing() {
         check("no such letter", GetCharWidthA(context, 65, 256, widths.as_mut_ptr()) == 0);
         let tabbed = GetTabbedTextExtentA(context, b"A\tA".as_ptr(), 3, 1, &100);
         check("tabs", tabbed == (100 + size[0] as u32) | (size[1] as u32) << 16);
+        SelectObject(context, CreateBitmap(130, 40, 1, 16, 0));
+        // The tab is 100 after the origin, and the line starts 10 after it.
+        let drawn = TabbedTextOutA(context, 10, 0, b"A\tA".as_ptr(), 3, 1, &100, 0);
+        check("size of what was drawn", drawn == (90 + size[0] as u32) | (size[1] as u32) << 16);
+        let has_ink = |from: i32, to: i32| (from..to).any(|x| (0..size[1]).any(|y| GetPixel(context, x, y) == 0));
+        check("both letters", has_ink(10, 10 + size[0]) && has_ink(100, 100 + size[0]));
+        check("only white between them", !has_ink(10 + size[0], 100));
         let bitmap = LoadBitmapA(0, without_provenance(98));
         check("bitmap", bitmap != 0 && LoadBitmapA(0, without_provenance(99)) == 0);
         SelectObject(context, bitmap);

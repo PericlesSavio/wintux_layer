@@ -1,5 +1,5 @@
-//! Asks DirectDraw for Direct3D and makes what Revenant makes with it, which draws by itself: a device, a viewport
-//! with a background, and a texture whose pixels are partly transparent.
+//! Asks DirectDraw for Direct3D and makes what Revenant makes with it: a device, a viewport with a background, a
+//! texture whose pixels are partly transparent, and a triangle in its world, with a light.
 
 #![no_std]
 #![no_main]
@@ -38,6 +38,102 @@ const ARGB_4444: PixelFormat = [32, 0x41, 0, 16, 0x0F00, 0x00F0, 0x000F, 0xF000]
 static mut DEVICES: u32 = 0;
 static mut FORMATS: u32 = 0;
 static mut FORMAT: PixelFormat = [0; 8];
+
+// Numbers by their bits: there is no library for floating numbers here.
+const ONE: u32 = 0x3F80_0000;
+const TWO: u32 = 0x4000_0000;
+const THREE: u32 = 0x4040_0000;
+const EIGHT: u32 = 0x4100_0000;
+const HALF: u32 = 0x3F00_0000;
+const MINUS: u32 = 0x8000_0000;
+
+/// A triangle in the world of the game, turned to the eye, covers the surface. It is red by a light that goes forward,
+/// and blue without it by the light that comes from everywhere.
+unsafe fn draw_with_light(draw: Object, direct3d: Object) {
+    // SAFETY: every pointer is valid during the call that receives it, and every object while it is used.
+    unsafe {
+        let mut wanted = [0; 27];
+        (wanted[0], wanted[1], wanted[2], wanted[3]) = (108, 0x1007, 8, 8);
+        wanted[18..26].copy_from_slice(&[32, 0x40, 0, 16, 0xF800, 0x07E0, 0x001F, 0]);
+        wanted[26] = 0x2000 | 0x40;
+        let mut surface: Object = null();
+        check("target", call!(draw, 6, &wanted => *const Description, &mut surface => *mut Object, 0 => u32) == 0);
+        let mut device: Object = null();
+        let made = call!(direct3d, 8, null::<[u8; 16]>() => *const [u8; 16], surface => Object,
+            &mut device => *mut Object, 0 => u32);
+        check("device on it", made == 0);
+        // `D3DDEVICEDESC` of the card, which draws, and mixes with colors two and four times brighter.
+        let (mut card, mut software) = ([0u32; 63], [0u32; 63]);
+        (card[0], software[0]) = (252, 252);
+        let known = call!(device, 3, &mut card => *mut [u32; 63], &mut software => *mut [u32; 63]);
+        check("card", known == 0 && card[2] != 0 && card[61] & 0x30 == 0x30);
+
+        let mut viewport: Object = null();
+        check("its viewport", call!(direct3d, 6, &mut viewport => *mut Object, 0 => u32) == 0);
+        check("added to it", call!(device, 5, viewport => Object) == 0);
+        check("its current one", call!(device, 12, viewport => Object) == 0);
+        // `D3DVIEWPORT2`: from -1 to 1 to both sides, and from 0 to 1 in depth.
+        let part = [44, 0, 0, 8, 8, ONE | MINUS, ONE, TWO, TWO, 0, ONE];
+        check("part", call!(viewport, 17, &part => *const [u32; 11]) == 0);
+
+        // `D3DMATERIAL`: white, with no light of its own and no bright spot.
+        let mut colors = [0u32; 20];
+        colors[0] = 80;
+        colors[1..9].fill(ONE);
+        let mut material: Object = null();
+        check("its material", call!(direct3d, 5, &mut material => *mut Object, 0 => u32) == 0);
+        check("colors", call!(material, 3, &colors => *const [u32; 20]) == 0);
+        let mut handle = 0;
+        check("its number", call!(material, 5, device => Object, &mut handle => *mut u32) == 0);
+        check("in use", call!(device, 24, 1 => u32, handle => u32) == 0);
+        check("ambient", call!(device, 24, 2 => u32, 0x0000_00FF => u32) == 0);
+
+        // `D3DLIGHT2`: red, from one side, forward, and on.
+        let mut red = [0u32; 20];
+        (red[0], red[1], red[2], red[11], red[19]) = (80, 3, ONE, ONE, 1);
+        let mut light: Object = null();
+        check("light", call!(direct3d, 4, &mut light => *mut Object, 0 => u32) == 0);
+        check("red", call!(light, 4, &red => *const [u32; 20]) == 0);
+        check("light added", call!(viewport, 13, light => Object) == 0);
+        check("only once", call!(viewport, 13, light => Object) == INVALID_PARAMETERS);
+
+        // The place and the side of each corner.
+        let forward = [0, 0, ONE | MINUS];
+        let corner = |x: u32, y: u32| [x, y, HALF, forward[0], forward[1], forward[2]];
+        let corners = [corner(ONE | MINUS, ONE), corner(THREE, ONE), corner(ONE | MINUS, THREE | MINUS)];
+        let triangle =
+            || call!(device, 28, 4 => u32, 0x12 => u32, &corners => *const [[u32; 6]; 3], 3 => u32, 0 => u32);
+        let point = || {
+            let mut locked = [0; 27];
+            locked[0] = 108;
+            let result = call!(surface, 25, null::<[i32; 4]>() => *const [i32; 4],
+                &mut locked => *mut Description, 1 => u32, 0 => u32);
+            check("lock the target", result == 0);
+            let point = ((locked[9] + 3 * locked[4] + 6) as *const u16).read_volatile();
+            check("unlock the target", call!(surface, 32, 0 => u32) == 0);
+            point
+        };
+        check("scene begins", call!(device, 9) == 0);
+        check("lit triangle", triangle() == 0);
+        check("scene ends", call!(device, 10) == 0);
+        check("red and blue", point() == 0xF81F);
+        // `D3DCLIPSTATUS`: all of the surface was drawn on.
+        let mut drawn = [9u32; 8];
+        check(
+            "drawn on",
+            call!(device, 31, &mut drawn => *mut [u32; 8]) == 0 && drawn == [2, 0, 0, EIGHT, 0, EIGHT, 0, 0],
+        );
+        let chosen = [2, 0, ONE, TWO, ONE, TWO, 0, 0];
+        check("starts again", call!(device, 30, &chosen => *const [u32; 8]) == 0);
+        check("again", call!(device, 31, &mut drawn => *mut [u32; 8]) == 0 && drawn == chosen);
+
+        check("light taken", call!(viewport, 14, light => Object) == 0);
+        check("not there", call!(viewport, 14, light => Object) == INVALID_PARAMETERS);
+        check("triangle", triangle() == 0);
+        check("only blue", point() == 0x001F);
+        check("light let go", call!(light, 2) == 0);
+    }
+}
 
 /// Every device that Direct3D has, with its name.
 extern "stdcall" fn device(
@@ -131,8 +227,6 @@ extern "C" fn start() -> ! {
         check("stage state", call!(device, 40, 1 => u32, 1 => u32, 4 => u32) == 0 && stage(1, 1) == Some(4));
 
         // The matrix of the world: moved by 5, and then grown twice by the one that the game gives first.
-        // Numbers by their bits: there is no library for floating numbers here.
-        const ONE: u32 = 0x3F80_0000;
         let mut moving = [0u32; 16];
         let mut growing = [0u32; 16];
         for at in [0, 5, 10, 15] {
@@ -154,6 +248,8 @@ extern "C" fn start() -> ! {
         check("deleted", call!(device, 6, viewport => Object) == 0);
         // Its last user let it go.
         check("none left", call!(device, 6, viewport => Object) == INVALID_PARAMETERS);
+
+        draw_with_light(draw, direct3d);
 
         // A texture with an opaque part, which is drawn by the game from its memory.
         let mut surface: Object = null();

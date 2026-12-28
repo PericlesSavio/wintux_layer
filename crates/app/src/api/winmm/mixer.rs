@@ -40,6 +40,27 @@ pub extern "stdcall" fn mixer_close(mixer: u32) -> u32 {
     if mixer == HANDLE { 0 } else { INVALID_HANDLE }
 }
 
+/// `mixerGetDevCaps(mixer, to, size)`: its `MIXERCAPS`. The mixer comes by its number or as it was opened.
+pub extern "stdcall" fn mixer_details(mixer: u32, to: Address, size: u32) -> u32 {
+    if ![0, HANDLE].contains(&mixer) {
+        return BAD_DEVICE;
+    }
+    const VERSION: u32 = 0x0400;
+    const VERSION_AT: usize = 4;
+    const NAME_AT: usize = 8;
+    const NAME: &[u8] = b"WinTux Layer";
+    const COUNT_AT: usize = 44;
+    let mut details = [0; 48];
+    details[VERSION_AT..VERSION_AT + 4].copy_from_slice(&VERSION.to_le_bytes());
+    details[NAME_AT..NAME_AT + NAME.len()].copy_from_slice(NAME);
+    details[COUNT_AT] = DESTINATIONS.len().to_le_bytes()[0];
+    let size = usize::try_from(size).unwrap_or(usize::MAX).min(details.len());
+    match to.write(&details[..size]) {
+        Ok(()) => 0,
+        Err(_) => INVALID_PARAMETER,
+    }
+}
+
 pub extern "stdcall" fn mixer_get_line_info(_mixer: u32, line: Address, flags: u32) -> u32 {
     let mut asked = [0; LINE_SIZE];
     if line.read(&mut asked).is_err() {

@@ -178,7 +178,7 @@ pub fn video1_of_16_bits(data: &[u8], width: usize, height: usize, points: &mut 
 }
 
 /// The parts of a color of 15 bits, from 0 to 255.
-fn levels(color: u16) -> Color {
+pub fn levels(color: u16) -> Color {
     [10, 5, 0].map(|shift| {
         let level = color.wrapping_shr(shift).to_le_bytes()[0] & 0x1F;
         level << 3 | level >> 2

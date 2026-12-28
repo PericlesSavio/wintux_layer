@@ -48,6 +48,34 @@ fn has_history(module: u32, expected: &[u8]) -> bool {
     }
 }
 
+#[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "stdcall" {
+    fn VirtualProtect(address: u32, size: u32, protection: u32, old: *mut u32) -> i32;
+}
+
+extern "stdcall" fn instead() -> u32 {
+    77
+}
+
+/// Writes over the first bytes of a function of Windows so that ours is called instead, and then puts them back.
+fn take_the_place(address: u32) -> bool {
+    const ANYTHING: u32 = 0x40;
+    let mut old = 0;
+    // SAFETY: the function has this type, and its first five bytes are changed while nobody else calls it.
+    unsafe {
+        let call = || transmute::<u32, extern "stdcall" fn() -> u32>(address)();
+        let place = address as *mut [u8; 5];
+        let is_allowed = VirtualProtect(address, 5, ANYTHING, &mut old) != 0;
+        let first = place.read_volatile();
+        let [a, b, c, d] = (instead as *const () as u32).wrapping_sub(address + 5).to_le_bytes();
+        place.write_volatile([0xE9, a, b, c, d]);
+        let is_ours = call() == 77;
+        place.write_volatile(first);
+        SetLastError(56);
+        is_allowed && is_ours && call() == 56
+    }
+}
+
 fn run_thread() {
     // SAFETY: the function takes a number.
     unsafe {
@@ -105,6 +133,7 @@ extern "C" fn start() -> ! {
         let get_error = GetProcAddress(kernel, c"GetLastError".as_ptr());
         SetLastError(55);
         check("function of Windows", transmute::<u32, extern "stdcall" fn() -> u32>(get_error)() == 55);
+        check("ours instead of the one of Windows", take_the_place(get_error));
         check("the program itself", GetModuleHandleA(core::ptr::null()) == 0x40_0000);
     }
     print(b"ok");

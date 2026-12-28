@@ -2,6 +2,7 @@
 //! with colors that change from corner to corner, one texture, depth, see-through parts and fog. Numbers of states are the ones
 //! of Direct3D.
 
+use std::marker::PhantomData;
 use std::ops::Range;
 
 /// A corner, where the game put it on the screen.
@@ -22,6 +23,7 @@ pub struct Corner {
     pub v: f32,
 }
 
+#[derive(Clone)]
 pub struct Texture {
     pub width: u32,
     pub height: u32,
@@ -83,7 +85,7 @@ pub enum Beyond {
     Last,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub depth: Option<Compare>,
     pub writes_depth: bool,
@@ -164,11 +166,49 @@ pub struct Limits {
     pub y: Range<u32>,
 }
 
+/// What is done with the colors of each point, so many times that the way matters. Each part of a color is apart from
+/// the others. Everyone must give the same results.
+pub trait Arithmetic {
+    /// The mix of four colors, with how much of each one, which together are 256.
+    fn mixed(four: [u32; 4], shares: [u32; 4]) -> u32;
+    /// Each part multiplied by the one of the other color, where 255 is all.
+    fn product(first: u32, second: u32) -> u32;
+    /// A color between two, where 0 is the first one and 256 would be the second one.
+    fn between(first: u32, second: u32, place: u32) -> u32;
+}
+
+/// The way that works in every computer.
+#[derive(Default)]
+pub struct Plain;
+
+/// Two parts of a color, with room for them to grow.
+const PARTS: u32 = 0x00FF_00FF;
+
+impl Arithmetic for Plain {
+    fn mixed(four: [u32; 4], shares: [u32; 4]) -> u32 {
+        let mix = |shift: u32| {
+            let all = four.iter().zip(shares).map(|(point, share)| (point >> shift & PARTS) * share);
+            all.sum::<u32>() >> 8 & PARTS
+        };
+        mix(0) | mix(8) << 8
+    }
+
+    fn product(first: u32, second: u32) -> u32 {
+        each_part(|index| scaled(part(first, index), part(second, index))) | scaled(first >> 24, second >> 24) << 24
+    }
+
+    fn between(first: u32, second: u32, place: u32) -> u32 {
+        let mix = |first: u32, second: u32| ((first & PARTS) * (256 - place) + (second & PARTS) * place) >> 8 & PARTS;
+        mix(first, second) | mix(first >> 8, second >> 8) << 8
+    }
+}
+
 /// Rows kept from one triangle to the next one.
 #[derive(Default)]
-pub struct Painter<P> {
+pub struct Painter<P, A = Plain> {
     colors: Vec<P>,
     depths: Vec<u16>,
+    arithmetic: PhantomData<A>,
     /// To compare the two ways of drawing.
     #[cfg(test)]
     is_slow: bool,
@@ -226,8 +266,9 @@ fn is_finite(corner: &Corner) -> bool {
     [corner.x, corner.y, corner.z, corner.near, corner.u, corner.v].iter().all(|value| value.is_finite())
 }
 
-impl<P: Point> Painter<P> {
+impl<P: Point, A: Arithmetic> Painter<P, A> {
     /// The parts of a corner that change along the triangle, for a texture of this size.
+    #[inline(always)]
     fn values(corner: &Corner, color: &Corner, texture: Option<&Texture>, is_deep: bool) -> Values {
         let near = if is_deep { f64::from(corner.near) } else { 1.0 };
         let (width, height) = texture.map_or((1, 1), |texture| (texture.width, texture.height));
@@ -241,7 +282,8 @@ impl<P: Point> Painter<P> {
         values
     }
 
-    /// Draws a triangle. A point is in it when its corner is, and the sides at the left and at the top belong to it.
+    /// Draws a triangle. It is always part of who calls it, which may be made for a newer processor. A point is in it when its corner is, and the sides at the left and at the top belong to it.
+    #[inline(always)]
     pub fn triangle<C: Canvas<Point = P>>(
         &mut self,
         canvas: &mut C,
@@ -337,6 +379,7 @@ impl<P: Point> Painter<P> {
     }
 
     /// Draws some points of a row. `at` gives one of the values at a place of the row.
+    #[inline(always)]
     fn row<C: Canvas<Point = P>>(
         &mut self,
         canvas: &mut C,
@@ -372,7 +415,7 @@ impl<P: Point> Painter<P> {
             #[cfg(not(test))]
             let quick = paint.quick.as_ref();
             match quick {
-                Some(quick) => quick.draw(&steps, start_step, points, &mut drawn),
+                Some(quick) => quick.draw::<P, A>(&steps, start_step, points, &mut drawn),
                 None => paint.draw(&steps, start_step, points, &mut drawn),
             }
             start = end;
@@ -447,6 +490,7 @@ struct Steps {
 }
 
 impl Steps {
+    #[inline(always)]
     fn new(row: Range<u32>, at: &impl Fn(usize, u32) -> f64, paint: &Paint) -> Self {
         let mut steps = Self { start: [0; COUNT], step: [0; COUNT] };
         let count = (row.end - row.start).cast_signed();
@@ -472,6 +516,7 @@ impl Steps {
     }
 
     /// The places in the texture along some steps of the row, from the ones at both ends.
+    #[inline(always)]
     fn set_places(&mut self, from: [f64; 2], to: [f64; 2], steps: Range<u32>, paint: &Paint) {
         let count = f64::from(steps.end - steps.start);
         for (at, beyond) in [paint.style.beyond.0, paint.style.beyond.1].into_iter().enumerate() {
@@ -508,6 +553,8 @@ struct Quick<'a> {
     has_key: bool,
     /// The color that the one of the texture is multiplied by, if it is the same everywhere.
     tint: Option<u32>,
+    /// Whether the color is only the one of the texture, multiplied by nothing.
+    is_plain: bool,
     /// Whether how opaque a point is comes from the texture and from the color.
     opacity: (bool, bool),
     /// Points less opaque than this are not drawn.
@@ -516,11 +563,16 @@ struct Quick<'a> {
     blend: Option<(u32, u32)>,
     /// Points that are farther than the old ones are not drawn.
     has_depth: bool,
+    /// Only points as far as the old ones are drawn: another layer over the same shape.
+    is_layer: bool,
     writes_depth: bool,
+    fog: Option<Fog>,
 }
 
 /// `D3DBLEND` for what is seen through as much as it is not opaque.
 const SEE_THROUGH: (u32, u32) = (5, 6);
+/// `D3DBLEND` for light over what is there: the old color multiplied by the new one.
+const LIGHT: (u32, u32) = (1, 3);
 
 impl<'a> Quick<'a> {
     fn new(texture: Option<&'a Texture>, style: &Style, even: Option<(u32, u32)>) -> Option<Self> {
@@ -538,13 +590,15 @@ impl<'a> Quick<'a> {
             Some((Compare(7), limit)) => limit.into(),
             _ => return None,
         };
-        let has_depth = match style.depth {
-            None | Some(Compare::ALWAYS) => false,
-            Some(Compare(4)) => true,
+        let (has_depth, is_layer) = match style.depth {
+            None | Some(Compare::ALWAYS) => (false, false),
+            Some(Compare(3)) => (true, true),
+            Some(Compare(4)) => (true, false),
             _ => return None,
         };
         let has_shine = style.has_shine && even.is_none_or(|(_, shine)| shine & 0xFF_FFFF != 0);
-        if (texture.is_some() && !is_product(style.color)) || has_shine || style.fog.is_some() {
+        let is_plain = texture.is_some() && matches!(style.color, Mix { operation: 2, first: 2, .. });
+        if (texture.is_some() && !is_plain && !is_product(style.color)) || has_shine {
             return None;
         }
         // Without a texture, it is the same as a white one.
@@ -553,6 +607,11 @@ impl<'a> Quick<'a> {
         if width == 0 || height == 0 || points.len() < width as usize * height as usize {
             return None;
         }
+        // All of the new one and nothing of the old one is no mix.
+        let blend = style.blend.filter(|&kinds| kinds != (2, 1));
+        let blend = blend.map(|kinds| if kinds.0 == 12 { SEE_THROUGH } else { kinds });
+        // Where the color of the corners changes nothing, any one will do, and one that is the same everywhere is quick.
+        let is_untinted = is_plain && least_opaque == 0 && blend.is_none_or(|kinds| kinds == LIGHT);
         let side = |side: u32, beyond| (side - 1, beyond == Beyond::Again && side.is_power_of_two());
         Some(Self {
             points,
@@ -560,26 +619,37 @@ impl<'a> Quick<'a> {
             down: side(height, style.beyond.1),
             is_smooth: style.is_smooth && texture.is_some(),
             has_key: style.has_key && texture.is_some(),
-            tint: even.map(|(color, _)| color),
+            tint: if is_untinted { Some(u32::MAX) } else { even.map(|(color, _)| color) },
+            is_plain,
             opacity,
             least_opaque,
-            blend: style.blend.map(|kinds| if kinds.0 == 12 { SEE_THROUGH } else { kinds }),
+            blend,
             has_depth,
+            is_layer,
             writes_depth: style.writes_depth,
+            fog: style.fog,
         })
     }
 
-    fn draw<P: Point>(&self, steps: &Steps, start: i32, points: (&mut [P], &mut [u16]), drawn: &mut Drawn) {
+    #[inline(always)]
+    fn draw<P: Point, A: Arithmetic>(
+        &self,
+        steps: &Steps,
+        start: i32,
+        points: (&mut [P], &mut [u16]),
+        drawn: &mut Drawn,
+    ) {
         // With textures that start again on both sides, there is less to do.
         match (self.is_smooth, self.across.1 && self.down.1) {
-            (false, false) => self.draw_as::<P, false, false>(steps, start, points, drawn),
-            (false, true) => self.draw_as::<P, false, true>(steps, start, points, drawn),
-            (true, false) => self.draw_as::<P, true, false>(steps, start, points, drawn),
-            (true, true) => self.draw_as::<P, true, true>(steps, start, points, drawn),
+            (false, false) => self.draw_as::<P, A, false, false>(steps, start, points, drawn),
+            (false, true) => self.draw_as::<P, A, false, true>(steps, start, points, drawn),
+            (true, false) => self.draw_as::<P, A, true, false>(steps, start, points, drawn),
+            (true, true) => self.draw_as::<P, A, true, true>(steps, start, points, drawn),
         }
     }
 
-    fn draw_as<P: Point, const SMOOTH: bool, const AGAIN: bool>(
+    #[inline(always)]
+    fn draw_as<P: Point, A: Arithmetic, const SMOOTH: bool, const AGAIN: bool>(
         &self,
         steps: &Steps,
         start: i32,
@@ -597,14 +667,14 @@ impl<'a> Quick<'a> {
             x = x.wrapping_add(steps.step[ACROSS]);
             y = y.wrapping_add(steps.step[DOWN]);
             z = z.wrapping_add(steps.step[DEPTH]);
-            if self.has_depth && new_depth > *depth {
+            if self.has_depth && (new_depth > *depth || self.is_layer && new_depth != *depth) {
                 continue;
             }
             let (left, top) = (inside(across >> 16, self.across), inside(down >> 16, self.down));
             let from = if SMOOTH {
                 let (right, bottom) = (inside((across >> 16) + 1, self.across), inside((down >> 16) + 1, self.down));
                 let four = [point(left, top), point(right, top), point(left, bottom), point(right, bottom)];
-                smooth(four, across, down, self.has_key)
+                smooth::<A>(four, across, down, self.has_key)
             } else {
                 point(left, top)
             };
@@ -629,15 +699,17 @@ impl<'a> Quick<'a> {
             if is_seen_through && opaque == 0 {
                 continue;
             }
-            let new = if tint & 0xFF_FFFF == 0xFF_FFFF {
+            let new = if self.is_plain || tint & 0xFF_FFFF == 0xFF_FFFF {
                 from & 0xFF_FFFF
             } else {
-                each_part(|index| scaled(part(from, index), part(tint, index)))
+                A::product(from, tint) & 0xFF_FFFF
             };
+            let new = self.fog.map_or(new, |fog| through_fog::<A>(fog, new, steps, step, new_depth));
             *color = P::narrow(match self.blend {
                 None => new,
+                Some(LIGHT) => A::product(new, color.wide()) & 0xFF_FFFF,
                 Some(_) if is_seen_through && opaque == 255 => new,
-                Some(kinds) => blend(opaque << 24 | new, color.wide(), kinds),
+                Some(kinds) => blend::<A>(opaque << 24 | new, color.wide(), kinds),
             });
         }
     }
@@ -663,14 +735,14 @@ impl Texture {
             return self.point(left, top, style.beyond);
         }
         let four = [(left, top), (left + 1, top), (left, top + 1), (left + 1, top + 1)];
-        smooth(four.map(|(x, y)| self.point(x, y, style.beyond)), x, y, style.has_key)
+        smooth::<Plain>(four.map(|(x, y)| self.point(x, y, style.beyond)), x, y, style.has_key)
     }
 }
 
 /// The color among four points of a texture, by the part after the point of the place. With a color that is not drawn,
 /// which is zero, the nearest one decides.
-fn smooth(mut four: [u32; 4], x: i32, y: i32, has_key: bool) -> u32 {
-    const PARTS: u32 = 0x00FF_00FF;
+#[inline(always)]
+fn smooth<A: Arithmetic>(mut four: [u32; 4], x: i32, y: i32, has_key: bool) -> u32 {
     let (across, down) = ((x >> 8 & 0xFF).cast_unsigned(), (y >> 8 & 0xFF).cast_unsigned());
     if has_key && four.contains(&0) {
         let nearest = four[usize::from(across >= 128) + 2 * usize::from(down >= 128)];
@@ -680,22 +752,8 @@ fn smooth(mut four: [u32; 4], x: i32, y: i32, has_key: bool) -> u32 {
         // Points that are not drawn would darken the others.
         four = four.map(|point| if point == 0 { nearest } else { point });
     }
-    // How much of each one, which together are 256.
     let last = (across * down) >> 8;
-    let shares = [256 + last - across - down, across - last, down - last, last];
-    // Two parts at a time.
-    let mix = |shift: u32| {
-        let all = four.iter().zip(shares).map(|(point, share)| (point >> shift & PARTS) * share);
-        all.sum::<u32>() >> 8 & PARTS
-    };
-    mix(0) | mix(8) << 8
-}
-
-/// A color between two, where 0 is the first one and 256 would be the second one. Two parts at a time.
-fn between(first: u32, second: u32, place: u32) -> u32 {
-    const PARTS: u32 = 0x00FF_00FF;
-    let mix = |first: u32, second: u32| ((first & PARTS) * (256 - place) + (second & PARTS) * place) >> 8 & PARTS;
-    mix(first, second) | mix(first >> 8, second >> 8) << 8
+    A::mixed(four, [256 + last - across - down, across - last, down - last, last])
 }
 
 /// The new color of a point, or nothing if it stays as it is.
@@ -731,14 +789,19 @@ fn shade<P: Point>(
         }
     }
     if let Some(fog) = style.fog {
-        let clear = match fog.depth {
-            Some((start, end)) => clearness(depth, start, end),
-            None => steps.color(SHINE, step) >> 24,
-        };
-        let clear = clear + (clear >> 7);
-        result = result & 0xFF00_0000 | between(fog.color, result, clear) & 0xFF_FFFF;
+        result = result & 0xFF00_0000 | through_fog::<Plain>(fog, result, steps, step, depth);
     }
-    Some(P::narrow(style.blend.map_or(result, |kinds| blend(result, old.wide(), kinds))))
+    Some(P::narrow(style.blend.map_or(result, |kinds| blend::<Plain>(result, old.wide(), kinds))))
+}
+
+/// The color of a point behind the fog.
+#[inline(always)]
+fn through_fog<A: Arithmetic>(fog: Fog, color: u32, steps: &Steps, step: i32, depth: u16) -> u32 {
+    let clear = match fog.depth {
+        Some((start, end)) => clearness(depth, start, end),
+        None => (steps.at(SHINE + 3, step) >> 16).cast_unsigned() & 0xFF,
+    };
+    A::between(fog.color, color, clear + (clear >> 7)) & 0xFF_FFFF
 }
 
 /// How much is seen at a depth, up to 255, with fog that starts at one and hides everything at another.
@@ -783,7 +846,8 @@ fn mix(color: u32, texture: u32, style: &Style) -> u32 {
 }
 
 /// The new color over the old one, each multiplied by what the game chose: `D3DBLEND`.
-fn blend(new: u32, old: u32, (source, target): (u32, u32)) -> u32 {
+#[inline(always)]
+fn blend<A: Arithmetic>(new: u32, old: u32, (source, target): (u32, u32)) -> u32 {
     let opaque = new >> 24;
     // Two of them choose for both.
     let (source, target) = match source {
@@ -791,8 +855,11 @@ fn blend(new: u32, old: u32, (source, target): (u32, u32)) -> u32 {
         13 => (6, 5),
         _ => (source, target),
     };
-    if (source, target) == (5, 6) {
-        return between(old, new, opaque + (opaque >> 7)) & 0xFF_FFFF;
+    if (source, target) == SEE_THROUGH {
+        return A::between(old, new, opaque + (opaque >> 7)) & 0xFF_FFFF;
+    }
+    if (source, target) == LIGHT {
+        return A::product(old, new) & 0xFF_FFFF;
     }
     each_part(|index| {
         let (new, old) = (part(new, index), part(old, index));
@@ -899,7 +966,7 @@ mod tests {
             change(&mut corner);
             corner
         });
-        let mut painter = Painter::default();
+        let mut painter = Painter::<_, Plain>::default();
         for triangle in [[0, 1, 2], [2, 1, 3]] {
             painter.triangle(page, &limits(), triangle.map(|at| &corners[at]), texture, style).expect("inside");
         }
@@ -922,22 +989,43 @@ mod tests {
                 Some(bit)
             })
         };
-        for number in 0..1024 {
-            let [is_smooth, has_key, has_depth, is_even, is_deep, ends, has_limit, has_opacity, first, second] =
-                choices(number, 10).collect::<Vec<_>>()[..]
+        for number in 0..8192 {
+            let [
+                is_smooth,
+                has_key,
+                has_depth,
+                is_even,
+                is_deep,
+                ends,
+                has_limit,
+                has_opacity,
+                first,
+                second,
+                is_plain,
+                is_layer,
+                has_fog,
+            ] = choices(number, 13).collect::<Vec<_>>()[..]
             else {
-                unreachable!("ten choices")
+                unreachable!("thirteen choices")
             };
-            let blend = [None, Some((5, 6)), Some((5, 2)), Some((12, 1))][usize::from(first) + 2 * usize::from(second)];
+            let blends = [
+                if has_fog { Some((2, 1)) } else { None },
+                Some((5, 6)),
+                Some((5, 2)),
+                Some(if is_layer { (1, 3) } else { (12, 1) }),
+            ];
+            let blend = blends[usize::from(first) + 2 * usize::from(second)];
             let style = Style {
-                depth: has_depth.then_some(Compare(4)),
+                depth: has_depth.then_some(Compare(if is_layer { 3 } else { 4 })),
                 writes_depth: true,
+                color: if is_plain { Mix { operation: 2, first: 2, second: 0 } } else { PLAIN.color },
                 opaque: has_limit.then_some((Compare(5), 60)),
                 blend,
                 opacity: if has_opacity { PLAIN.opacity } else { Mix { operation: 2, first: 2, second: 0 } },
                 beyond: (if ends { Beyond::Last } else { Beyond::Again }, Beyond::Again),
                 is_smooth,
                 has_key,
+                fog: has_fog.then_some(Fog { color: 0x20_80C0, depth: is_plain.then_some((0.3, 0.8)) }),
                 ..PLAIN
             };
             let corners = [(-3.0, 1.0, 0.9), (14.5, 3.0, 0.2), (4.0, 15.5, 0.5)].map(|(x, y, z)| Corner {
@@ -946,7 +1034,7 @@ mod tests {
                 z,
                 near: if is_deep { 1.0 - z } else { 1.0 },
                 color: if is_even { 0xC0FF_8040 } else { 0xFF00_0000 | (z * 65535.0).to_bits() },
-                shine: 0,
+                shine: if is_even { 0x9000_0000 } else { x.to_bits() & 0xFF00_0000 },
                 u: x / 9.0,
                 v: y / 5.0,
             });
@@ -955,7 +1043,13 @@ mod tests {
                 page.colors.iter_mut().zip(0_u16..).for_each(|(color, at)| *color = at.wrapping_mul(771));
                 page.depths.fill(0x9000);
                 let [first, second, third] = &corners;
-                let mut painter = Painter { is_slow: !is_quick, ..Painter::default() };
+                let mut painter = Painter { is_slow: !is_quick, ..Painter::<_, Plain>::default() };
+                if is_layer {
+                    // The same shape is already there, but for some points.
+                    let below = Style { depth: Some(Compare::ALWAYS), writes_depth: true, ..PLAIN };
+                    painter.triangle(&mut page, &limits(), [first, second, third], None, &below).expect("inside");
+                    page.depths.iter_mut().step_by(3).for_each(|depth| *depth ^= 1);
+                }
                 painter.triangle(&mut page, &limits(), [first, second, third], Some(&texture), &style).expect("inside");
                 (page.colors, page.depths)
             };
@@ -1116,7 +1210,7 @@ mod tests {
     fn lines_have_all_their_points_but_the_last_one() {
         let mut page = Page::new();
         let corner = |x, y| Corner { x, y, near: 1.0, color: u32::MAX, ..Corner::default() };
-        let mut painter = Painter::default();
+        let mut painter = Painter::<_, Plain>::default();
         painter.line(&mut page, &limits(), [&corner(2.0, 3.0), &corner(6.0, 3.0)], None, &PLAIN).expect("inside");
         assert_eq!((page.count(), page.at(2, 3), page.at(6, 3)), (4, 0xFFFF, 0));
         painter.line(&mut page, &limits(), [&corner(-9.0, -9.0), &corner(90.0, 90.0)], None, &PLAIN).expect("inside");

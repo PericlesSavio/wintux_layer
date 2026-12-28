@@ -48,6 +48,32 @@ impl Description {
     const fn row(&self) -> u32 {
         (self.width * self.bits).div_ceil(32) * 4
     }
+
+    /// The picture as a bitmap whose points are at this place of the memory of the program.
+    fn into_bitmap(self, points: Address) -> Bitmap {
+        Bitmap {
+            width: self.width,
+            height: self.height,
+            row: self.row() as usize,
+            bits: self.bits,
+            data: Vec::new(),
+            format: Some(self.format),
+            section: Some(points),
+            is_upside_down: self.is_upside_down,
+            colors: self.colors,
+        }
+    }
+}
+
+/// How many colors a picture with a palette may have.
+const fn color_count(bits: u32) -> u32 {
+    1 << if bits < 8 { bits } else { 8 }
+}
+
+/// Repeats the colors of a picture with fewer than 256, so that the nearest one to another color is always its own.
+fn repeat_colors(palette: &mut Palette, bits: u32) {
+    let (own, others) = palette.split_at_mut(color_count(bits) as usize);
+    others.iter_mut().zip(own.iter().cycle()).for_each(|(other, color)| *other = *color);
 }
 
 /// From `RGBQUAD`: blue, green, red and nothing.
@@ -71,7 +97,7 @@ fn read(info: Address, usage: u32) -> Result<Description, Error> {
     let is_upside_down = height.cast_signed() > 0;
     let height = height.cast_signed().unsigned_abs();
     let format = match (bits, compression) {
-        (8, NORMAL) => Some(Format::Indexed),
+        (1 | 4 | 8, NORMAL) => Some(Format::Indexed),
         (16, NORMAL) => Some(Format::Rgb555),
         (16, WITH_MASKS) => {
             let green = info.after(size)?.after(4)?.read_u32()?;
@@ -90,7 +116,9 @@ fn read(info: Address, usage: u32) -> Result<Description, Error> {
     let mut colors = None;
     if format == Format::Indexed && usage == 0 {
         let mut palette = [0; 256];
-        read_colors(info.after(size)?, 0, if used == 0 { 256 } else { used }, &mut palette)?;
+        let count = color_count(bits);
+        read_colors(info.after(size)?, 0, if used == 0 { count } else { used.min(count) }, &mut palette)?;
+        repeat_colors(&mut palette, bits);
         colors = Some(Box::new(palette));
     }
     Ok(Description { width, height, is_upside_down, bits, format, colors })
@@ -111,21 +139,10 @@ extern "stdcall" fn create_dib_section(
     }
     let create = || {
         let description = read(info, usage)?;
-        let row = description.row();
-        let size = row * description.height;
+        let size = description.row() * description.height;
         let section = Address(state::get().heaps().take(size)?);
         section.clear(size)?;
-        let bitmap = Bitmap {
-            width: description.width,
-            height: description.height,
-            row: row as usize,
-            bits: description.bits,
-            data: Vec::new(),
-            format: Some(description.format),
-            section: Some(section),
-            is_upside_down: description.is_upside_down,
-            colors: description.colors,
-        };
+        let bitmap = description.into_bitmap(section);
         if points != Address(0) {
             points.write_u32(section.0)?;
         }
@@ -143,9 +160,31 @@ extern "stdcall" fn set_dib_color_table(context: u32, first: u32, count: u32, fr
         let mut gdi = state::get().gdi();
         let bitmap = gdi.context(context)?.bitmap.ok_or(Error::INVALID_HANDLE)?;
         let bitmap = gdi.bitmaps.get_mut(&bitmap).ok_or(Error::INVALID_HANDLE)?;
-        read_colors(from, first as usize, count, bitmap.colors.get_or_insert_with(|| Box::new([0; 256])))
+        let colors = bitmap.colors.get_or_insert_with(|| Box::new([0; 256]));
+        let count = count.min(color_count(bitmap.bits).saturating_sub(first));
+        let count = read_colors(from, first as usize, count, colors)?;
+        repeat_colors(colors, bitmap.bits);
+        Ok(count)
     };
     value_or(0, set())
+}
+
+/// Takes a part of a picture of the program: its corner, its width and its rows, which are inside of it.
+fn read_dots(
+    picture: Description,
+    points: Address,
+    [x, y, width, height]: [u32; 4],
+    corner: (i32, i32),
+) -> Result<Dots, Error> {
+    let format = picture.format;
+    let bitmap = picture.into_bitmap(points);
+    let line = (width * format.bytes()) as usize;
+    let mut data = vec![0; line * height as usize];
+    for (y, to) in (y..y + height).zip(data.chunks_exact_mut(line.max(1))) {
+        bitmap.read_dots(x, y, to)?;
+    }
+    let palette = bitmap.colors.map_or([0; 256], |colors| *colors);
+    Ok(Dots { corner, width, height, format, palette, data })
 }
 
 /// Puts rows of a picture in a bitmap, counted from its lowest one. Returns how many.
@@ -160,23 +199,12 @@ extern "stdcall" fn set_di_bits(
 ) -> u32 {
     let set = || {
         let description = read(info, usage)?;
-        let row = description.row();
         let count = count.min(description.height.saturating_sub(first));
-        let line = (description.width * description.format.bytes()) as usize;
-        let mut data = vec![0; line * count as usize];
-        for (y, to) in (0..count).zip(data.chunks_exact_mut(line)) {
-            let from = if description.is_upside_down { count - 1 - y } else { y };
-            points.after(from * row)?.read(to)?;
-        }
         let top = if description.is_upside_down { description.height - first - count } else { first };
-        let dots = Dots {
-            corner: (0, top.cast_signed()),
-            width: description.width,
-            height: count,
-            format: description.format,
-            palette: description.colors.map_or([0; 256], |colors| *colors),
-            data,
-        };
+        let width = description.width;
+        // Only these rows are in the memory of the program.
+        let picture = Description { height: count, ..description };
+        let dots = read_dots(picture, points, [0, 0, width, count], (0, top.cast_signed()))?;
         const COPY: u32 = 0x00CC_0020;
         dots.draw(&Context { bitmap: Some(bitmap), ..Context::new(None) }, COPY, None)?;
         Ok(count)
@@ -297,22 +325,9 @@ extern "stdcall" fn stretch_di_bits(
         if [width, height, from_width, from_height].contains(&0) {
             return Ok(0);
         }
-        let bytes = description.format.bytes();
-        let line = (from_width * bytes) as usize;
-        let mut data = vec![0; line * from_height as usize];
-        for (row, to) in (0..from_height).zip(data.chunks_exact_mut(line)) {
-            // The rows of a picture that is upside down are counted from the lowest one.
-            let row = if description.is_upside_down { from_y + from_height - 1 - row } else { from_y + row };
-            points.after(row * description.row() + from_x * bytes)?.read(to)?;
-        }
-        let dots = Dots {
-            corner: (x, y),
-            width: from_width,
-            height: from_height,
-            format: description.format,
-            palette: description.colors.map_or([0; 256], |colors| *colors),
-            data,
-        };
+        // The rows of a picture that is upside down are counted from the lowest one.
+        let top = if description.is_upside_down { description.height - from_y - from_height } else { from_y };
+        let dots = read_dots(description, points, [from_x, top, from_width, from_height], (x, y))?;
         let (context, brush) = {
             let mut gdi = state::get().gdi();
             let context = gdi.context(context)?.clone();
@@ -353,32 +368,22 @@ extern "stdcall" fn get_di_bits(
         let count = count.min(height.saturating_sub(first));
         let dots = whole(bitmap)?;
         if description.format == Format::Indexed {
-            if dots.format != Format::Indexed {
+            if dots.format != Format::Indexed || description.bits < bits {
                 state::get().report.add_not_found("gdi32.dll: GetDIBits, fewer colors than the bitmap".to_owned());
                 return Err(Error::INVALID_PARAMETER);
             }
-            info.after(size)?.write_numbers(&dots.palette)?;
+            info.after(size)?.write_numbers(&dots.palette[..color_count(description.bits) as usize])?;
         }
         // The program receives the rows through a bitmap that uses its memory.
-        let row = description.row();
-        let temporary = Bitmap {
-            width: description.width,
-            height: count,
-            row: row as usize,
-            bits: description.bits,
-            data: Vec::new(),
-            format: Some(description.format),
-            section: Some(points),
-            is_upside_down: description.is_upside_down,
-            colors: Some(Box::new(dots.palette)),
-        };
+        let top = if description.is_upside_down { height - first - count } else { first };
+        let colors = Some(Box::new(dots.palette));
+        let temporary = Description { height: count, colors, ..description }.into_bitmap(points);
         let handle = {
             let mut gdi = state::get().gdi();
             let handle = gdi.add(Object::Bitmap);
             gdi.bitmaps.insert(handle, temporary);
             handle
         };
-        let top = if description.is_upside_down { height - first - count } else { first };
         const COPY: u32 = 0x00CC_0020;
         let dots = Dots { corner: (0, -top.cast_signed()), ..dots };
         let drawn = dots.draw(&Context { bitmap: Some(handle), ..Context::new(None) }, COPY, None);
@@ -416,7 +421,8 @@ extern "stdcall" fn get_dib_color_table(context: u32, first: u32, count: u32, to
         let Some(colors) = bitmap.colors.as_deref().and_then(|colors| colors.get(first as usize..)) else {
             return Ok(0);
         };
-        let colors = &colors[..colors.len().min(count as usize)];
+        let left = color_count(bitmap.bits).saturating_sub(first);
+        let colors = &colors[..colors.len().min(count.min(left) as usize)];
         to.write_numbers(colors)?;
         Ok(u32::try_from(colors.len()).unwrap_or(0))
     };

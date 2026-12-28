@@ -261,9 +261,10 @@ extern "stdcall" fn set_display_mode2(draw: u32, width: u32, height: u32, bits: 
 /// As much as a card of the time had.
 const VIDEO_MEMORY_SIZE: u32 = 8 << 20;
 
-/// `DDCAPS`, of the card and of the emulation, which are the same: copies with stretching, filling and a color key, and
-/// palettes of 256 colors. The rest is zero, which says that nothing else is done.
+/// `DDCAPS`, of the card and of the emulation, which are the same: Direct3D, copies with stretching, filling and a color
+/// key, and palettes of 256 colors. The rest is zero, which says that nothing else is done.
 extern "stdcall" fn get_caps(_draw: u32, card: Address, emulation: Address) -> u32 {
+    const DIRECT3D: u32 = 0x01;
     const BLT: u32 = 0x40;
     const BLT_STRETCH: u32 = 0x200;
     const PALETTE: u32 = 0x8000;
@@ -285,7 +286,7 @@ extern "stdcall" fn get_caps(_draw: u32, card: Address, emulation: Address) -> u
         let mut caps = [0; NUMBERS as usize];
         caps[..4].copy_from_slice(&[
             size,
-            BLT | BLT_STRETCH | PALETTE | COLOR_KEY | BLT_COLOR_FILL,
+            DIRECT3D | BLT | BLT_STRETCH | PALETTE | COLOR_KEY | BLT_COLOR_FILL,
             0,
             SOURCE_KEY_IN_BLT,
         ]);
@@ -934,7 +935,9 @@ fn add_surface_on(
 pub fn new_screen(interface: &Interface, mode: Mode, has_depth: bool) -> Result<(u32, u32), Failure> {
     let back = add_surface(interface, mode, BACK_BUFFER | FLIP | COMPLEX | VIDEO_MEMORY, Vec::new())?;
     if has_depth {
-        let depth = add_surface(interface, mode, DEPTH_BUFFER | VIDEO_MEMORY, Vec::new())?;
+        // Depths have 16 bits, whatever the colors have.
+        let depths = Mode { format: Format::Rgb565, ..mode };
+        let depth = add_surface(interface, depths, DEPTH_BUFFER | VIDEO_MEMORY, Vec::new())?;
         with_surface(back, |back| {
             back.depth = Some(depth);
             Ok(())
@@ -942,6 +945,15 @@ pub fn new_screen(interface: &Interface, mode: Mode, has_depth: bool) -> Result<
     }
     let capabilities = PRIMARY | VISIBLE | FRONT_BUFFER | FLIP | COMPLEX | VIDEO_MEMORY;
     Ok((add_surface(interface, mode, capabilities, vec![back])?, back))
+}
+
+/// The same for OpenGL, which has the screen from now on, as DirectDraw would.
+pub fn new_own_screen(mode: Mode) -> Result<(u32, u32), Failure> {
+    /// The number of the owner of the screen, unlike the address of any object.
+    const OWNER: u32 = 1;
+    start_draw();
+    state::get().display().draws.insert(OWNER, 1);
+    new_screen(&SURFACE, mode, true)
 }
 
 /// A picture of Direct3D 8: a level of a texture, or only memory.

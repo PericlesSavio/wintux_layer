@@ -58,6 +58,7 @@ unsafe extern "stdcall" {
     fn GetDIBColorTable(context: u32, first: u32, count: u32, to: *mut u32) -> u32;
     fn GetPaletteEntries(palette: u32, first: u32, count: u32, to: *mut [u8; 4]) -> u32;
     fn GetPixel(context: u32, x: i32, y: i32) -> u32;
+    fn SetPixel(context: u32, x: i32, y: i32, color: u32) -> u32;
     fn ResizePalette(palette: u32, count: u32) -> i32;
     fn SelectObject(context: u32, object: u32) -> u32;
     fn SetDIBitsToDevice(
@@ -236,6 +237,15 @@ unsafe fn pictures() {
         let mut table = [0u32; 2];
         let count = GetDIBColorTable(context, 0, 2, table.as_mut_ptr());
         check("table", count == 2 && table == [0x11_2233, 0x44_5566]);
+
+        // Of 3 by 1 points of 4 bits: two of them share a byte.
+        let info = [40, 3, 1, 1 | (4 << 16), 0, 0, 0, 0, 2, 0, 0x11_2233, 0x44_5566];
+        SelectObject(context, CreateDIBSection(0, &info, 0, &mut points, 0, 0));
+        check("its own point", SetPixel(context, 1, 0, 0x66_5544) == 0x66_5544);
+        check("half of a byte", *points.cast::<[u8; 2]>() == [0x01, 0]);
+        check("back", GetPixel(context, 1, 0) == 0x66_5544 && GetPixel(context, 2, 0) == 0x33_2211);
+        let count = GetDIBColorTable(context, 0, 256, [0u32; 256].as_mut_ptr());
+        check("sixteen colors", count == 16);
 
         // Of 32 bits, to draw in it.
         let info = [40, 4, 4, 1 | (32 << 16), 0, 0, 0, 0, 0, 0, 0, 0];

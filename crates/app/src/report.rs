@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::api::kernel32::child;
 use crate::capture;
 use crate::guest::{Address, BadAddress};
 use crate::linux;
@@ -168,7 +169,9 @@ pub fn end(code: u32) -> ! {
         // needs.
         if notes.failure.is_none()
             && state.program.is_game()
+            && !child::is_child()
             && window::is_shown()
+            && window::keeps_profile()
             && let Err(error) = crate::run::save_current()
         {
             eprintln!("wintux: the options were not saved: {error}");
@@ -191,6 +194,9 @@ pub fn end(code: u32) -> ! {
                 window::show_failure(failure, saved.as_deref());
             }
         }
+    }
+    if window::returns() {
+        window::return_to_grid();
     }
     std::process::exit(code.cast_signed())
 }

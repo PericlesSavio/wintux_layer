@@ -7,14 +7,16 @@ use std::time::Instant;
 use wintux_core::format::{self, Values};
 use wintux_core::text::decode;
 
+use super::resources::load_string as load_string_bytes;
 use super::{
     MAX_TEXT, WM_GETTEXT, WM_SETTEXT, create, def_window_proc, get_message, message_box, peek_message, post_message,
     read_class_name, register_named, thread, unregister_class,
 };
+use super::{controls, desktop, dialogs, edit, leftovers, lists, menus, text};
 use crate::api::error::{Error, FALSE, TRUE, value_or};
 use crate::api::kernel32::global_add_atom;
 use crate::api::kernel32::threads::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, read_signals, time_limit};
-use crate::api::wide::{give, narrow, narrow_part, widen};
+use crate::api::wide::{address_of, give, narrow, narrow_part, widen};
 use crate::api::{Export, export, export_c};
 use crate::clock;
 use crate::guest::Address;
@@ -26,6 +28,36 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("CallWindowProcW", 20, call_window_proc as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("AppendMenuW", 16, append_menu as extern "stdcall" fn(_, _, _, _) -> _),
+        export("InsertMenuW", 20, insert_menu as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("GetMenuStringW", 20, get_menu_string as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("CharLowerBuffW", 8, char_lower_buffer as extern "stdcall" fn(_, _) -> _),
+        export("CharLowerW", 4, char_lower as extern "stdcall" fn(_) -> _),
+        export("DrawTextW", 20, draw_text as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("DrawTextExW", 24, draw_text_ex as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("DefFrameProcW", 20, default_frame_procedure as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("DefMDIChildProcW", 16, default_procedure as extern "stdcall" fn(_, _, _, _) -> _),
+        export("FindWindowW", 8, find_window as extern "stdcall" fn(_, _) -> _),
+        export("GetClassInfoW", 12, get_class_info as extern "stdcall" fn(_, _, _) -> _),
+        export("GetClassLongW", 8, super::get_class_long as extern "stdcall" fn(_, _) -> _),
+        export("SetClassLongW", 12, super::set_class_long as extern "stdcall" fn(_, _, _) -> _),
+        export("GetKeyNameTextW", 12, get_key_name as extern "stdcall" fn(_, _, _) -> _),
+        export("GetWindowTextW", 12, get_window_text as extern "stdcall" fn(_, _, _) -> _),
+        export("SetWindowTextW", 8, set_window_text as extern "stdcall" fn(_, _) -> _),
+        export("MapVirtualKeyW", 8, super::map_virtual_key as extern "stdcall" fn(_, _) -> _),
+        export("GetPropW", 8, get_prop as extern "stdcall" fn(_, _) -> _),
+        export("RemovePropW", 8, remove_prop as extern "stdcall" fn(_, _) -> _),
+        export("SetPropW", 12, set_prop as extern "stdcall" fn(_, _, _) -> _),
+        export("SetWindowsHookExW", 16, desktop::set_windows_hook as extern "stdcall" fn(_, _, _, _) -> _),
+        export("IsDialogMessageW", 8, dialogs::is_dialog_message as extern "stdcall" fn(_, _) -> _),
+        export("LoadBitmapW", 8, load_bitmap as extern "stdcall" fn(_, _) -> _),
+        export("RegisterClipboardFormatW", 4, register_name as extern "stdcall" fn(_) -> _),
+        export("IsWindowUnicode", 4, is_unicode as extern "stdcall" fn(_) -> _),
+        export("CharNextW", 4, char_next as extern "stdcall" fn(_) -> _),
+        export("CharUpperBuffW", 8, char_upper_buffer as extern "stdcall" fn(_, _) -> _),
+        export("ExitWindowsEx", 8, exit_windows as extern "stdcall" fn(_, _) -> _),
+        export("LoadStringW", 16, load_string as extern "stdcall" fn(_, _, _, _) -> _),
         export("CreateWindowExW", 48, create_window as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _, _, _) -> _),
         export("DefWindowProcW", 16, default_procedure as extern "stdcall" fn(_, _, _, _) -> _),
         export("DispatchMessageW", 4, super::dispatch_message as extern "stdcall" fn(_) -> _),
@@ -154,7 +186,13 @@ extern "stdcall" fn get_queue_status(wanted: u32) -> u32 {
 }
 
 /// Waits for one of the objects or for a message, which counts as one more object after them.
-extern "stdcall" fn wait_for_objects(count: u32, handles: Address, all: i32, milliseconds: u32, _kinds: u32) -> u32 {
+pub extern "stdcall" fn wait_for_objects(
+    count: u32,
+    handles: Address,
+    all: i32,
+    milliseconds: u32,
+    _kinds: u32,
+) -> u32 {
     let any = Filter { window: 0, first: 0, last: 0 };
     let signals = if count == 0 { Ok(Vec::new()) } else { read_signals(count, handles) };
     let signals = match signals {
@@ -256,4 +294,174 @@ extern "C" fn write(to: Address, model: Address, values: Address) -> i32 {
     let length = i32::try_from(text.len()).unwrap_or(0);
     text.push(0);
     if to.write(&widen(&text)).is_ok() { length } else { 0 }
+}
+
+extern "stdcall" fn char_next(text: Address) -> Address {
+    let mut unit = [0; 2];
+    match text.read(&mut unit) {
+        Ok(()) if unit != [0; 2] => Address(text.0.wrapping_add(2)),
+        _ => text,
+    }
+}
+
+/// Only letters that stay as one character of 16 bits change.
+fn change_buffer<T: Iterator<Item = char>>(text: Address, size: u32, change: fn(char) -> T) -> u32 {
+    let mut bytes = vec![0; size.min(MAX_TEXT) as usize * 2];
+    if text.read(&mut bytes).is_err() {
+        return 0;
+    }
+    for unit in bytes.as_chunks_mut::<2>().0 {
+        let mut changed = char::from_u32(u16::from_le_bytes(*unit).into()).into_iter().flat_map(change);
+        if let (Some(new), None) = (changed.next(), changed.next())
+            && let Ok(new) = u16::try_from(u32::from(new))
+        {
+            *unit = new.to_le_bytes();
+        }
+    }
+    // It was read from there.
+    let _ = text.write(&bytes);
+    size
+}
+
+extern "stdcall" fn char_upper_buffer(text: Address, size: u32) -> u32 {
+    change_buffer(text, size, char::to_uppercase)
+}
+
+extern "stdcall" fn char_lower_buffer(text: Address, size: u32) -> u32 {
+    change_buffer(text, size, char::to_lowercase)
+}
+
+/// A text, changed in its place, or a single character when the upper half is zero.
+extern "stdcall" fn char_lower(text: u32) -> u32 {
+    if text >> 16 == 0 {
+        return char::from_u32(text).map_or(text, |letter| letter.to_lowercase().next().map_or(text, u32::from));
+    }
+    let length = Address(text).read_wide_text().map_or(0, |found| found.encode_utf16().count());
+    char_lower_buffer(Address(text), u32::try_from(length).unwrap_or(0));
+    text
+}
+
+/// No program turns the computer off.
+extern "stdcall" fn exit_windows(_how: u32, _reason: u32) -> i32 {
+    FALSE
+}
+
+/// Without room, it would give the address of the text inside the module, which is not done yet.
+extern "stdcall" fn load_string(module: u32, number: u32, to: Address, size: i32) -> i32 {
+    let size = u32::try_from(size).unwrap_or(0);
+    give(to, size, |place, size| load_string_bytes(module, number, place, size.cast_signed()).cast_unsigned())
+        .cast_signed()
+}
+
+/// The procedures of our own controls know texts of the code page.
+extern "stdcall" fn call_window_proc(procedure: u32, window: u32, number: u32, first: u32, second: u32) -> u32 {
+    let is_ours = procedure == controls::procedure_address() || procedure == edit::procedure_address();
+    if procedure == controls::procedure_address()
+        && let Some(answer) = lists::answer(window, number, first, second, true)
+    {
+        return answer;
+    }
+    match number {
+        WM_SETTEXT if is_ours => {
+            super::call_window_proc(procedure, window, number, first, narrow(Address(second)).at().0)
+        }
+        WM_GETTEXT if is_ours => give(Address(second), first, |place, size| {
+            super::call_window_proc(procedure, window, number, size, place.0)
+        }),
+        _ => super::call_window_proc(procedure, window, number, first, second),
+    }
+}
+
+/// Whether the texts of a window are of 16 bits, which is so when its procedure is of a program that asks this.
+extern "stdcall" fn is_unicode(_window: u32) -> i32 {
+    TRUE
+}
+
+/// The window has its text as it receives it, so a window of 16 bits gets these characters.
+extern "stdcall" fn set_window_text(window: u32, text: Address) -> i32 {
+    if let Some(result) = dialogs::set_text(window, narrow(text).at()) {
+        return result;
+    }
+    i32::from(super::send_message(window, WM_SETTEXT, 0, text.0) != 0)
+}
+
+extern "stdcall" fn get_window_text(window: u32, to: Address, size: i32) -> i32 {
+    super::get_window_text(window, to, size)
+}
+
+extern "stdcall" fn default_frame_procedure(window: u32, _inside: u32, number: u32, first: u32, second: u32) -> u32 {
+    default_procedure(window, number, first, second)
+}
+
+extern "stdcall" fn find_window(class: Address, title: Address) -> u32 {
+    super::find_window(narrow(class).at(), narrow(title).at())
+}
+
+extern "stdcall" fn get_class_info(module: u32, name: Address, to: Address) -> i32 {
+    super::get_class_info(module, narrow(name).at(), to)
+}
+
+extern "stdcall" fn get_key_name(message: u32, to: Address, size: u32) -> u32 {
+    give(to, size, |place, size| super::get_key_name(message, place, size))
+}
+
+extern "stdcall" fn get_prop(window: u32, name: Address) -> u32 {
+    desktop::get_prop(window, narrow(name).at())
+}
+
+extern "stdcall" fn remove_prop(window: u32, name: Address) -> u32 {
+    desktop::remove_prop(window, narrow(name).at())
+}
+
+extern "stdcall" fn set_prop(window: u32, name: Address, value: u32) -> i32 {
+    desktop::set_prop(window, narrow(name).at(), value)
+}
+
+extern "stdcall" fn load_bitmap(module: u32, name: Address) -> u32 {
+    leftovers::load_bitmap(module, narrow(name).at())
+}
+
+/// The kinds of an item whose text is not a text.
+const MF_BITMAP: u32 = 0x4;
+const MF_OWNERDRAW: u32 = 0x100;
+
+extern "stdcall" fn append_menu(menu: u32, flags: u32, id: u32, text: Address) -> i32 {
+    let is_text = flags & (MF_BITMAP | MF_OWNERDRAW) == 0;
+    let narrowed = narrow(if is_text { text } else { Address(0) });
+    menus::append_menu(menu, flags, id, if is_text { narrowed.at() } else { text })
+}
+
+extern "stdcall" fn insert_menu(menu: u32, item: u32, flags: u32, id: u32, text: Address) -> i32 {
+    let is_text = flags & (MF_BITMAP | MF_OWNERDRAW) == 0;
+    let narrowed = narrow(if is_text { text } else { Address(0) });
+    menus::insert_menu(menu, item, flags, id, if is_text { narrowed.at() } else { text })
+}
+
+extern "stdcall" fn get_menu_string(menu: u32, item: u32, to: Address, size: i32, flags: u32) -> i32 {
+    let room = u32::try_from(size).unwrap_or(0);
+    let write = |place, size: u32| menus::get_menu_string(menu, item, place, size.cast_signed(), flags);
+    if room == 0 {
+        write(Address(0), 0)
+    } else {
+        give(to, room, |place, size| write(place, size).cast_unsigned()).cast_signed()
+    }
+}
+
+/// The text ends with a zero, and its length is the same in both kinds.
+extern "stdcall" fn draw_text(context: u32, text: Address, count: i32, rect: Address, flags: u32) -> i32 {
+    draw_text_ex(context, text, count, rect, flags, Address(0))
+}
+
+extern "stdcall" fn draw_text_ex(
+    context: u32,
+    text: Address,
+    count: i32,
+    rect: Address,
+    flags: u32,
+    more: Address,
+) -> i32 {
+    let Ok(mut bytes) = narrow_part(text, count) else { return 0 };
+    let length = i32::try_from(bytes.len()).unwrap_or(0);
+    bytes.push(0);
+    text::draw_text_ex(context, address_of(&bytes), length, rect, flags, more)
 }

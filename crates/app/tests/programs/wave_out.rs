@@ -17,6 +17,7 @@ unsafe extern "stdcall" {
     fn waveOutSetVolume(device: u32, volume: u32) -> u32;
     fn mixerClose(mixer: u32) -> u32;
     fn mixerGetLineInfoA(mixer: u32, line: *mut u8, flags: u32) -> u32;
+    fn mixerGetDevCapsA(mixer: u32, to: *mut [u32; 12], size: u32) -> u32;
     fn mixerOpen(to: *mut u32, device: u32, callback: u32, user: u32, flags: u32) -> u32;
     fn waveOutOpen(to: *mut u32, device: u32, format: *const [u32; 5], callback: u32, user: u32, flags: u32) -> u32;
     fn waveOutPrepareHeader(device: u32, header: *mut Header, size: u32) -> u32;
@@ -67,6 +68,12 @@ extern "C" fn start() -> ! {
         let (mut mixer, mut line) = (0, [0u8; 168]);
         check("only one mixer", mixerOpen(&mut mixer, 1, 0, 0, 0) == 2 && mixerClose(mixer) == 5);
         check("a mixer", mixerOpen(&mut mixer, 0, 0, 0, 0) == 0);
+        let mut details = [7; 12];
+        let answer = mixerGetDevCapsA(mixer, &mut details, 48);
+        check("its details", answer == 0 && details[2] != 0 && details[11] == 2);
+        details[11] = 7;
+        check("only what fits", mixerGetDevCapsA(0, &mut details, 44) == 0 && details[11] == 7);
+        check("no other mixer", mixerGetDevCapsA(1, &mut details, 48) == 2);
         check("its line of the speakers", mixerGetLineInfoA(mixer, line.as_mut_ptr(), 0) == 0 && line[24] == 4);
         line[4] = 2;
         check("no more lines", mixerGetLineInfoA(mixer, line.as_mut_ptr(), 0) == 1024);

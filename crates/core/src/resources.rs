@@ -8,9 +8,12 @@ use std::ops::Range;
 
 /// The kinds in use.
 pub const BITMAP: u32 = 2;
+pub const ICON: u32 = 3;
 pub const MENU: u32 = 4;
 pub const STRING: u32 = 6;
 pub const ACCELERATOR: u32 = 9;
+/// The list of the sizes and colors of an icon, each one an `ICON`.
+pub const ICONS: u32 = 14;
 pub const VERSION: u32 = 16;
 
 /// Set when an entry leads to another table instead of to the data.
@@ -26,6 +29,11 @@ pub enum Name {
 
 /// Finds the description of a resource: the address of its data and its size. The first language is the one used.
 pub fn describe(root: u32, kind: &Name, name: &Name, read: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    describe_one(root, kind, Some(name), read)
+}
+
+/// As `describe`, or the first one of its kind without a name.
+fn describe_one(root: u32, kind: &Name, name: Option<&Name>, read: impl Fn(u32) -> Option<u32>) -> Option<u32> {
     let is_text = |entry: u32, wanted: &str| {
         let start = (entry & IS_TABLE != 0).then(|| root.checked_add(entry & !IS_TABLE)).flatten()?;
         let length = read(start)? & 0xFFFF;
@@ -51,7 +59,7 @@ pub fn describe(root: u32, kind: &Name, name: &Name, read: impl Fn(u32) -> Optio
     };
     let table = |entry: u32| (entry & IS_TABLE != 0).then(|| root.checked_add(entry & !IS_TABLE)).flatten();
     let names = table(next(root, Some(kind))?)?;
-    let languages = table(next(names, Some(name))?)?;
+    let languages = table(next(names, name)?)?;
     let entry = next(languages, None)?;
     if entry & IS_TABLE != 0 {
         return None;
@@ -61,7 +69,16 @@ pub fn describe(root: u32, kind: &Name, name: &Name, read: impl Fn(u32) -> Optio
 
 /// Finds a resource known by numbers, and returns where its data is.
 pub fn find(root: u32, kind: u32, name: u32, read: impl Fn(u32) -> Option<u32>) -> Option<Range<u32>> {
-    let description = describe(root, &Name::Number(kind), &Name::Number(name), &read)?;
+    find_one(root, kind, Some(name), read)
+}
+
+/// Finds the first resource of a kind, and returns where its data is.
+pub fn find_first(root: u32, kind: u32, read: impl Fn(u32) -> Option<u32>) -> Option<Range<u32>> {
+    find_one(root, kind, None, read)
+}
+
+fn find_one(root: u32, kind: u32, name: Option<u32>, read: impl Fn(u32) -> Option<u32>) -> Option<Range<u32>> {
+    let description = describe_one(root, &Name::Number(kind), name.map(Name::Number).as_ref(), &read)?;
     let start = read(description)?;
     Some(start..start.checked_add(read(description.checked_add(4)?)?)?)
 }

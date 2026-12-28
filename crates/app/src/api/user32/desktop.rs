@@ -83,17 +83,17 @@ fn property_name(name: Address) -> String {
     name.read_text(LONGEST).ok().flatten().map(|name| decode(&name).to_uppercase()).unwrap_or_default()
 }
 
-extern "stdcall" fn set_prop(window: u32, name: Address, value: u32) -> i32 {
+pub extern "stdcall" fn set_prop(window: u32, name: Address, value: u32) -> i32 {
     success(exists(window).map(|()| {
         properties().insert((window, property_name(name)), value);
     }))
 }
 
-extern "stdcall" fn get_prop(window: u32, name: Address) -> u32 {
+pub extern "stdcall" fn get_prop(window: u32, name: Address) -> u32 {
     properties().get(&(window, property_name(name))).copied().unwrap_or(0)
 }
 
-extern "stdcall" fn remove_prop(window: u32, name: Address) -> u32 {
+pub extern "stdcall" fn remove_prop(window: u32, name: Address) -> u32 {
     properties().remove(&(window, property_name(name))).unwrap_or(0)
 }
 
@@ -246,7 +246,7 @@ const WINDOWS_HOOK: i32 = 5;
 const KEYBOARD_HOOK: i32 = 2;
 const MOUSE_HOOK: i32 = 7;
 
-extern "stdcall" fn set_windows_hook(kind: i32, function: u32, _module: u32, thread: u32) -> u32 {
+pub extern "stdcall" fn set_windows_hook(kind: i32, function: u32, _module: u32, thread: u32) -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(0x0300_0000);
     if ![WINDOWS_HOOK, KEYBOARD_HOOK, MOUSE_HOOK].contains(&kind) {
         state::get().report.add_not_found(format!("user32.dll: SetWindowsHookExA of the kind {kind}"));

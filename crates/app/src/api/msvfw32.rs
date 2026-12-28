@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wintux_core::cinepak;
 use wintux_core::indeo3;
+use wintux_core::truemotion1;
 use wintux_core::video::{self, Kind};
 use wintux_core::wmv9;
 
@@ -48,6 +49,7 @@ enum Codec {
     Video1(Vec<cinepak::Color>),
     Indeo3(indeo3::Decoder),
     Wmv9(Box<wmv9::Decoder>),
+    TrueMotion1(truemotion1::Decoder),
 }
 
 fn decoders() -> MutexGuard<'static, (u32, BTreeMap<u32, Decoder>)> {
@@ -96,7 +98,11 @@ fn is_named(format: &Format, name: &[u8; 4]) -> bool {
 
 /// Whether its codec makes more than 256 colors.
 fn has_more_colors(format: &Format) -> bool {
-    is_named(format, b"cvid") || is_named(format, b"wmv3") || is_video1_of_16_bits(format) || is_indeo3(format)
+    is_named(format, b"cvid")
+        || is_named(format, b"wmv3")
+        || is_video1_of_16_bits(format)
+        || is_indeo3(format)
+        || is_truemotion1(format)
 }
 
 fn is_video1_of_16_bits(format: &Format) -> bool {
@@ -105,6 +111,11 @@ fn is_video1_of_16_bits(format: &Format) -> bool {
 
 fn is_indeo3(format: &Format) -> bool {
     is_named(format, b"iv31") || is_named(format, b"iv32")
+}
+
+/// Duck and Horizons sold the same codec with their names.
+fn is_truemotion1(format: &Format) -> bool {
+    is_named(format, b"duck") || is_named(format, b"pvez")
 }
 
 /// The bits of red, green and blue in a point.
@@ -136,6 +147,8 @@ pub extern "stdcall" fn ic_locate(_kind: u32, _handler: u32, input: Address, out
         Some(Codec::Video1(vec![[0; 3]; format.width * height]))
     } else if is_indeo3(&format) {
         indeo3::Decoder::new(format.width, height).map(Codec::Indeo3)
+    } else if is_truemotion1(&format) {
+        truemotion1::Decoder::new(format.width, height).map(Codec::TrueMotion1)
     } else {
         let frame = || vec![0; video::row_size(format.width) * height];
         Kind::of(format.compression).filter(|_| format.bits == 8).map(|kind| Codec::Indexed(kind, frame()))
@@ -277,6 +290,10 @@ pub extern "C" fn ic_decompress(
             to_rows(&codec.points())
         }
         Codec::Wmv9(codec) => {
+            codec.decode(&bytes);
+            to_rows(&codec.points())
+        }
+        Codec::TrueMotion1(codec) => {
             codec.decode(&bytes);
             to_rows(&codec.points())
         }

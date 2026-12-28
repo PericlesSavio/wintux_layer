@@ -16,16 +16,21 @@ use std::time::Duration;
 use wintux_core::menu::Texts;
 use wintux_core::{folders, pe, recent};
 
-use super::Window;
 use super::menu::language;
+use super::{Window, install};
+use crate::api::kernel32::child;
+use crate::cli::Options;
 use crate::folder::Disc;
-use crate::{report, run, state};
+use crate::settings::Section;
+use crate::{report, run, settings, state};
 
 #[derive(Clone, Copy)]
 pub(super) enum Wanted {
     Game,
     Disc,
     DiscFolder,
+    /// Where to install a game.
+    InstallFolder,
 }
 
 /// Brings the file, or nothing when the user gave up.
@@ -37,9 +42,11 @@ impl Window {
         if self.choice.is_some() {
             return Ok(());
         }
+        self.choice_for = self.chosen_section();
+        let start = if matches!(wanted, Wanted::InstallFolder) { self.install_folder() } else { None };
         let (sender, choice) = mpsc::channel();
         // Nobody may be waiting any more, if the game ended.
-        std::thread::Builder::new().stack_size(0x4_0000).spawn(move || _ = sender.send(ask(wanted)))?;
+        std::thread::Builder::new().stack_size(0x4_0000).spawn(move || _ = sender.send(ask(wanted, start)))?;
         self.choice = Some((wanted, choice));
         Ok(())
     }
@@ -62,11 +69,12 @@ impl Window {
         let texts = Texts::of(&language());
         match (result, wanted) {
             (Ok(None), _) => Ok(()),
-            (Ok(Some(file)), Wanted::Game) => {
-                let reason = change_to(&file, self.disc.as_deref(), texts);
-                self.refuse(&file, &reason, texts.not_opened)
-            }
+            (Ok(Some(file)), Wanted::Game) => self.open_file(&file),
             (Ok(Some(file)), Wanted::Disc | Wanted::DiscFolder) => self.use_disc(file, texts),
+            (Ok(Some(folder)), Wanted::InstallFolder) => {
+                self.install_in(folder);
+                Ok(())
+            }
             (Err(error), _) => {
                 eprintln!("wintux: no window to choose a file: {error}");
                 self.set_title(&format!(" - {}", texts.no_dialog))
@@ -97,10 +105,17 @@ impl Window {
             let reason = start_again(Some(&disc), true);
             return self.refuse(&disc, &reason, texts.no_disc);
         }
-        self.menu.disc = Some(name(&disc));
         self.set_title(&format!(" - CD: {}", name(&disc)))?;
-        self.disc = Some(disc);
-        Ok(())
+        match self.choice_for.take() {
+            Some(section) => {
+                if let Err(error) = run::save_in(&Options { disc: Some(disc), ..Options::default() }, &section) {
+                    eprintln!("wintux: the disc was not saved: {error}");
+                    self.set_title(&format!(" - {}", texts.not_saved))?;
+                }
+            }
+            None => self.disc = Some(disc),
+        }
+        self.show_profile()
     }
 
     /// Starts the game again, with the disc that it has. Goes on with the current one if that is not possible.
@@ -111,12 +126,17 @@ impl Window {
         self.refuse(&program.file, &reason, Texts::of(&language()).not_opened)
     }
 
-    /// Becomes another `wintux`, with one of the games played last. Goes on with this one if that is not possible.
-    pub(super) fn open_recent(&mut self, index: usize) -> io::Result<()> {
-        let Some(file) = self.recent.get(index).cloned() else { return Ok(()) };
+    /// Becomes another `wintux`, with this game. The disc that was chosen before is for a game that has none.
+    /// An installer is not a game: over the grid, it is asked whether to install what it brings.
+    pub(super) fn open_file(&mut self, file: &Path) -> io::Result<()> {
+        if self.shelf.is_some() && install::is_installer(file) && self.ask_to_install(file) {
+            return Ok(());
+        }
         let texts = Texts::of(&language());
-        let reason = change_to(&file, self.disc.as_deref(), texts);
-        self.refuse(&file, &reason, texts.not_opened)
+        let saved = settings::File::open().and_then(Result::ok).and_then(|saved| saved.settings(&Section::of(file)).cd);
+        let disc = self.disc.as_deref().filter(|_| saved.is_none());
+        let reason = change_to(file, disc, texts);
+        self.refuse(file, &reason, texts.not_opened)
     }
 
     /// Says what this program is.
@@ -148,7 +168,7 @@ static DISC_FROM_BOX: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Asks for a disc while the game waits in one of its boxes, and puts it in the drive. Returns whether there is one.
 pub fn choose_disc_for_box() -> bool {
-    let disc = match ask(Wanted::Disc) {
+    let disc = match ask(Wanted::Disc, None) {
         Ok(Some(disc)) => disc,
         Ok(None) => return false,
         Err(error) => {
@@ -171,8 +191,8 @@ pub fn choose_disc_for_box() -> bool {
     true
 }
 
-/// Shows the window of the desktop and waits for the user.
-fn ask(wanted: Wanted) -> io::Result<Option<PathBuf>> {
+/// Shows the window of the desktop and waits for the user. It starts in this folder or, without it, in a likely one.
+fn ask(wanted: Wanted, start: Option<PathBuf>) -> io::Result<Option<PathBuf>> {
     let texts = Texts::of(&language());
     let program = &state::get().program;
     let is_game = program.is_game();
@@ -183,15 +203,16 @@ fn ask(wanted: Wanted) -> io::Result<Option<PathBuf>> {
             "*.iso *.ISO *.Iso *.cue *.CUE *.Cue *.bin *.BIN *.Bin",
         ),
         Wanted::DiscFolder => (if is_game { texts.choose_folder_again } else { texts.choose_folder }, ""),
+        Wanted::InstallFolder => (texts.choose_install_folder, ""),
     };
-    let folder = start_folder(wanted).or_else(env::home_dir).unwrap_or_default();
+    let folder = start.or_else(|| start_folder(wanted)).or_else(env::home_dir).unwrap_or_default();
     let mut kdialog = Command::new("kdialog");
     let mut zenity = Command::new("zenity");
     // With a slash at the end, it is a folder and not a file.
     let mut start = OsString::from("--filename=");
     start.push(folder.join(""));
     zenity.args(["--file-selection", "--title", title]).arg(start);
-    if matches!(wanted, Wanted::DiscFolder) {
+    if matches!(wanted, Wanted::DiscFolder | Wanted::InstallFolder) {
         kdialog.args(["--title", title, "--getexistingdirectory"]).arg(&folder);
         zenity.arg("--directory");
     } else {
@@ -369,17 +390,32 @@ fn recent_file() -> Option<PathBuf> {
     Some(report::state_folder()?.join("recent"))
 }
 
-/// The games played last that are still there, without the one that runs.
-pub(super) fn recent_games() -> Vec<PathBuf> {
+/// All the games played last, without looking for them.
+pub(super) fn played_games() -> Vec<PathBuf> {
     let text = recent_file().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
-    let current = &state::get().program.file;
-    let games = recent::read(&text).into_iter().map(PathBuf::from);
-    games.filter(|game| game != current && game.is_file()).collect()
+    recent::read(&text).into_iter().map(PathBuf::from).collect()
+}
+
+/// Takes a game out of the ones played last.
+pub(super) fn forget_played(game: &Section) {
+    let Some(file) = recent_file() else { return };
+    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    if let Err(error) = std::fs::write(&file, recent::without(&text, |path| game.is(Path::new(path)))) {
+        eprintln!("wintux: {}: {error}", file.display());
+    }
 }
 
 /// Puts the game that runs at the top of the ones played last.
 pub(super) fn remember_played() {
-    let (Some(file), Some(game)) = (recent_file(), state::get().program.file.to_str()) else { return };
+    if child::is_child() {
+        return;
+    }
+    add_played(&state::get().program.file);
+}
+
+/// Puts a game at the top of the ones played last.
+pub(super) fn add_played(game: &Path) {
+    let (Some(file), Some(game)) = (recent_file(), game.to_str()) else { return };
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     let result = file
         .parent()
@@ -527,6 +563,7 @@ fn change_to(file: &Path, disc: Option<&Path>, texts: &Texts) -> String {
         }
     }
     let mut command = another();
+    child::forget_parent(&mut command);
     if let Some(disc) = disc {
         save_disc(disc, file);
         command.arg("--cd").arg(disc);
@@ -556,6 +593,16 @@ fn start_again(disc: Option<&Path>, in_window: bool) -> String {
         .arg("--")
         .args(&state.program.arguments);
     command.exec().to_string()
+}
+
+/// Becomes a `wintux` without a game, after the user closed the one that ran. The window of a program that another one
+/// started only closes: the one of the game is still there.
+pub fn return_to_grid() {
+    if child::is_child() {
+        return;
+    }
+    let error = another().exec();
+    eprintln!("wintux: the window did not open again: {error}");
 }
 
 /// Also right when the file of `wintux` was replaced by a new version.

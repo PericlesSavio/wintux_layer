@@ -2,12 +2,15 @@
 
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::kernel32::global_add_atom;
-use crate::api::{Export, export};
+use crate::api::{Export, export, gdi32};
 use crate::guest::Address;
 use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("RegisterHotKey", 16, register_hot_key as extern "stdcall" fn(_, _, _, _) -> _),
+        export("UnregisterHotKey", 8, unregister_hot_key as extern "stdcall" fn(_, _) -> _),
+        export("WindowFromDC", 4, window_from_dc as extern "stdcall" fn(_) -> _),
         export("GetClipboardData", 4, nothing_copied as extern "stdcall" fn(_) -> _),
         export("IsClipboardFormatAvailable", 4, nothing_copied as extern "stdcall" fn(_) -> _),
         export("EnumClipboardFormats", 4, nothing_copied as extern "stdcall" fn(_) -> _),
@@ -25,6 +28,20 @@ pub fn exports() -> Vec<Export> {
         export("SystemParametersInfoA", 16, system_parameters_info as extern "stdcall" fn(_, _, _, _) -> _),
         export("SystemParametersInfoW", 16, system_parameters_info as extern "stdcall" fn(_, _, _, _) -> _),
     ]
+}
+
+/// Keys that a program hears even when another one is in front. Games take Alt+Tab this way, which here never comes.
+extern "stdcall" fn register_hot_key(_window: u32, _number: i32, _with: u32, _key: u32) -> i32 {
+    TRUE
+}
+
+extern "stdcall" fn unregister_hot_key(_window: u32, _number: i32) -> i32 {
+    TRUE
+}
+
+/// The context of the screen belongs to the window that covers it.
+extern "stdcall" fn window_from_dc(context: u32) -> u32 {
+    gdi32::window_of(context).unwrap_or_else(|| state::get().display().window)
 }
 
 /// The colors of Windows 98 as it is installed, as `0x00bbggrr`, from `COLOR_SCROLLBAR` to `COLOR_GRADIENTINACTIVECAPTION`.

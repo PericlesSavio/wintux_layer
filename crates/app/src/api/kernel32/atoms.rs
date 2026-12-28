@@ -29,7 +29,7 @@ fn read_text(from: Address) -> Result<String, Error> {
 }
 
 /// The number of a text that was added before, or zero.
-extern "stdcall" fn global_find_atom(text: Address) -> u16 {
+pub extern "stdcall" fn global_find_atom(text: Address) -> u16 {
     if let Ok(number) = u16::try_from(text.0) {
         return number;
     }

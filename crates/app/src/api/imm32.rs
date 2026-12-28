@@ -7,6 +7,10 @@ use crate::api::{Export, export};
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("ImmGetCompositionStringW", 16, with_4 as extern "stdcall" fn(_, _, _, _) -> _),
+        export("ImmGetConversionStatus", 12, with_3 as extern "stdcall" fn(_, _, _) -> _),
+        export("ImmIsIME", 4, with_1 as extern "stdcall" fn(_) -> _),
+        export("ImmSetCompositionFontW", 8, with_2 as extern "stdcall" fn(_, _) -> _),
         export("ImmSetConversionStatus", 12, with_3 as extern "stdcall" fn(_, _, _) -> _),
         export("ImmAssociateContext", 8, associate_context as extern "stdcall" fn(_, _) -> _),
         export("ImmCreateContext", 0, create_context as extern "stdcall" fn() -> _),

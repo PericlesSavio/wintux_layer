@@ -36,12 +36,16 @@ pub fn class(name: &ClassName) -> Option<Class> {
     let ClassName::Text(name) = name else { return None };
     same_name(name, "edit").then(|| Class {
         name: "edit".to_owned(),
-        procedure: procedure as *const () as u32,
+        procedure: procedure_address(),
         cursor: 0,
         background: 0,
         window_bytes: 0,
         has_double_clicks: false,
     })
+}
+
+pub fn procedure_address() -> u32 {
+    procedure as *const () as u32
 }
 
 fn with_box<T>(window: u32, action: impl FnOnce(&mut Box) -> T) -> T {

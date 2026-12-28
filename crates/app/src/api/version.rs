@@ -6,12 +6,16 @@ use wintux_core::text;
 
 use super::kernel32::{locate_existing, read_path};
 use crate::api::error::{Error, FALSE, success, value_or};
+use crate::api::wide::narrow;
 use crate::api::{Export, export};
 use crate::guest::Address;
 use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("GetFileVersionInfoW", 16, get_wide_info as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetFileVersionInfoSizeW", 8, get_wide_info_size as extern "stdcall" fn(_, _) -> _),
+        export("VerQueryValueW", 16, ver_query_wide_value as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetFileVersionInfoA", 16, get_file_version_info as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetFileVersionInfoSizeA", 8, get_file_version_info_size as extern "stdcall" fn(_, _) -> _),
         export("VerQueryValueA", 16, ver_query_value as extern "stdcall" fn(_, _, _, _) -> _),
@@ -43,7 +47,7 @@ fn version_of(file: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(version.to_vec())
 }
 
-extern "stdcall" fn get_file_version_info_size(path: Address, unused: Address) -> u32 {
+pub extern "stdcall" fn get_file_version_info_size(path: Address, unused: Address) -> u32 {
     value_or(
         0,
         read_version(path).and_then(|version| {
@@ -56,12 +60,12 @@ extern "stdcall" fn get_file_version_info_size(path: Address, unused: Address) -
 }
 
 /// Copies as much as fits.
-extern "stdcall" fn get_file_version_info(path: Address, _unused: u32, size: u32, to: Address) -> i32 {
+pub extern "stdcall" fn get_file_version_info(path: Address, _unused: u32, size: u32, to: Address) -> i32 {
     success(read_version(path).and_then(|version| Ok(to.write(&version[..version.len().min(size as usize)])?)))
 }
 
 /// Gives the address of a part of the version. Only the numbers, known by `\`, are supported.
-extern "stdcall" fn ver_query_value(version: Address, part: Address, to: Address, size: Address) -> i32 {
+pub extern "stdcall" fn ver_query_value(version: Address, part: Address, to: Address, size: Address) -> i32 {
     const LIMIT: u32 = 256;
     /// After the header and the name of the block, `VS_VERSION_INFO`.
     const NUMBERS: u32 = 40;
@@ -79,4 +83,16 @@ extern "stdcall" fn ver_query_value(version: Address, part: Address, to: Address
         to.write_u32(numbers.0)?;
         Ok(size.write_u32(SIZE)?)
     }))
+}
+
+extern "stdcall" fn get_wide_info_size(path: Address, unused: Address) -> u32 {
+    get_file_version_info_size(narrow(path).at(), unused)
+}
+
+extern "stdcall" fn get_wide_info(path: Address, unused: u32, size: u32, to: Address) -> i32 {
+    get_file_version_info(narrow(path).at(), unused, size, to)
+}
+
+extern "stdcall" fn ver_query_wide_value(version: Address, part: Address, to: Address, size: Address) -> i32 {
+    ver_query_value(version, narrow(part).at(), to, size)
 }

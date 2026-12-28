@@ -1,5 +1,5 @@
-//! Direct3D of DirectX 6, which DirectDraw gives. It has the device that draws in software, for games that place the
-//! corners on the screen by themselves; lights and materials are only accepted. The drawing is in `d3d_draw`.
+//! Direct3D of DirectX 6, which DirectDraw gives. It has one device, which places and lights the corners when the game
+//! does not. The drawing is in `d3d_draw`.
 
 #![deny(unsafe_code)]
 
@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::api::com::{Failure, code, count, free, new_object, refuse_interface};
+use wintux_core::light::{Light, Material};
 use wintux_core::matrix::{self, Matrix};
 
 use crate::api::d3d_draw::{self, Corners, Order};
@@ -191,15 +192,12 @@ const DEVICE_DESC_SIZE: usize = 252;
 /// already transformed.
 pub const ABILITIES: u32 = 0x1 | 0x10 | 0x40 | 0x100 | 0x400;
 
-/// What a device does: nothing for the card, and for the software, what the one of DirectX 6 did: drawing
-/// triangles and lines with colors, textures, depth and blending, in 16 and 32 bits.
-pub fn device_description(is_software: bool) -> [u8; DEVICE_DESC_SIZE] {
+/// What the device does, which is the same for the card and for the software: drawing triangles and lines with colors,
+/// textures, depth and blending, in 16 and 32 bits. Some games draw by themselves when the card does nothing.
+pub fn device_description() -> [u8; DEVICE_DESC_SIZE] {
     let mut description = [0; DEVICE_DESC_SIZE];
     let mut set = |at: usize, number: u32| description[at..at + 4].copy_from_slice(&number.to_le_bytes());
     set(0, 252);
-    if !is_software {
-        return description;
-    }
     const ALL_FLAGS: u32 = 0x7FF;
     const COLOR_RGB: u32 = 2;
     set(4, ALL_FLAGS);
@@ -221,6 +219,11 @@ pub fn device_description(is_software: bool) -> [u8; DEVICE_DESC_SIZE] {
     const BITS_32: u32 = 0x100;
     set(156, BITS_16 | BITS_32);
     set(160, BITS_16);
+    // The ways to mix a color with the one of the texture that are drawn, among them the two and the four times
+    // brighter ones, and one texture at once.
+    const MIXES: u32 = 0x187F;
+    set(244, MIXES);
+    set(248, 1 | 1 << 16);
     // Vertices at most, and the sides of textures.
     for (at, number) in [(168, 0xFFFF), (172, 1), (176, 1), (180, 1024), (184, 1024)] {
         set(at, number);
@@ -228,11 +231,10 @@ pub fn device_description(is_software: bool) -> [u8; DEVICE_DESC_SIZE] {
     description
 }
 
-/// Tells the game about the only device, which draws in software.
+/// Tells the game about the only device.
 extern "stdcall" fn enumerate_devices(_direct3d: u32, callback: u32, context: u32) -> u32 {
-    let card = device_description(false);
-    let software = device_description(true);
-    let data = [&SOFTWARE_DEVICE[..], SOFTWARE_NAME, &card, &software].concat();
+    let description = device_description();
+    let data = [&SOFTWARE_DEVICE[..], SOFTWARE_NAME, &description, &description].concat();
     let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
     let Ok(place) = state::get().heaps().take(size) else { return Failure::OUT_OF_MEMORY.0 };
     let result = Address(place).write(&data).map_err(Failure::from).map(|()| {
@@ -263,7 +265,7 @@ extern "stdcall" fn find_device(_direct3d: u32, search: Address, to: Address) ->
         if (flags & BY_NUMBER != 0 && number != SOFTWARE_DEVICE) || (flags & BY_CARD != 0 && is_card != 0) {
             return Err(Failure::NOT_FOUND);
         }
-        let answer = [&SOFTWARE_DEVICE[..], &device_description(false), &device_description(true)].concat();
+        let answer = [&SOFTWARE_DEVICE[..], &device_description(), &device_description()].concat();
         Ok(to.after(4)?.write(&answer)?)
     };
     code(find())
@@ -358,6 +360,8 @@ const DEVICE: Interface = Interface {
             export("BeginScene", 4, scene as extern "stdcall" fn(_) -> _),
             export("EndScene", 4, scene as extern "stdcall" fn(_) -> _),
             export("SetCurrentViewport", 8, set_current_viewport as extern "stdcall" fn(_, _) -> _),
+            export("SetClipStatus", 8, set_clip_status as extern "stdcall" fn(_, _) -> _),
+            export("GetClipStatus", 8, get_clip_status as extern "stdcall" fn(_, _) -> _),
             export("DrawPrimitive", 24, draw_primitive as extern "stdcall" fn(_, _, _, _, _, _) -> _),
             export("DrawIndexedPrimitive", 32, draw_indexed as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
             export("GetRenderState", 12, get_render_state as extern "stdcall" fn(_, _, _) -> _),
@@ -384,7 +388,7 @@ extern "stdcall" fn add_viewport(_device: u32, viewport: u32) -> u32 {
 /// The device lets the viewport go, which then has one user less.
 extern "stdcall" fn delete_viewport(_device: u32, viewport: u32) -> u32 {
     if objects().contains_key(&viewport) {
-        release(viewport);
+        viewport_release(viewport);
         0
     } else {
         Failure::INVALID_PARAMETERS.0
@@ -399,6 +403,31 @@ extern "stdcall" fn set_current_viewport(device: u32, viewport: u32) -> u32 {
     set_state(device, Group::Viewport, 0, viewport)
 }
 
+/// `D3DCLIPSTATUS`: which of its numbers are there, the clipping, and the part of the surface that was drawn on.
+const CLIP_STATUS: usize = 8;
+const HAS_EXTENTS: u32 = 2;
+
+/// The game chooses from which part of the surface the next drawings grow.
+extern "stdcall" fn set_clip_status(device: u32, from: Address) -> u32 {
+    if !objects().contains_key(&device) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    code(from.read_numbers::<CLIP_STATUS>().map_err(Failure::from).map(|[flags, _, left, right, top, bottom, ..]| {
+        if flags & HAS_EXTENTS != 0 {
+            d3d_draw::set_extents(device, Some([left, right, top, bottom].map(f32::from_bits)));
+        }
+    }))
+}
+
+/// Tells which part of the surface was drawn on. Revenant repairs only this part before the next picture.
+extern "stdcall" fn get_clip_status(device: u32, to: Address) -> u32 {
+    if !objects().contains_key(&device) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    let [left, right, top, bottom] = d3d_draw::extents(device).map(f32::to_bits);
+    code(to.write_numbers(&[HAS_EXTENTS, 0, left, right, top, bottom, 0, 0]).map_err(Failure::from))
+}
+
 /// Draws triangles, lines or points from corners that come one after the other.
 extern "stdcall" fn draw_primitive(
     device: u32,
@@ -406,9 +435,9 @@ extern "stdcall" fn draw_primitive(
     format: u32,
     corners: Address,
     count: u32,
-    _flags: u32,
+    flags: u32,
 ) -> u32 {
-    code(d3d_draw::draw(device, kind, Corners { format, from: corners, count, size: None }, None))
+    code(d3d_draw::draw(device, kind, Corners { format, from: corners, count, size: None, flags }, None))
 }
 
 /// The same, with the corners in the order of a list of numbers of 16 bits.
@@ -420,15 +449,15 @@ extern "stdcall" fn draw_indexed(
     count: u32,
     order: Address,
     order_count: u32,
-    _flags: u32,
+    flags: u32,
 ) -> u32 {
-    let corners = Corners { format, from: corners, count, size: None };
+    let corners = Corners { format, from: corners, count, size: None, flags };
     code(d3d_draw::draw(device, kind, corners, Some(Order { from: order, count: order_count, first: 0 })))
 }
 
 /// The same as `EnumDevices` says, in the size that the game gives.
 extern "stdcall" fn get_caps(_device: u32, card: Address, software: Address) -> u32 {
-    let describe = |to: Address, is_software| -> Result<(), Failure> {
+    let describe = |to: Address| -> Result<(), Failure> {
         if to == Address(0) {
             return Ok(());
         }
@@ -436,11 +465,11 @@ extern "stdcall" fn get_caps(_device: u32, card: Address, software: Address) -> 
         if !(4..=DEVICE_DESC_SIZE).contains(&size) {
             return Err(Failure::INVALID_PARAMETERS);
         }
-        let mut description = device_description(is_software);
+        let mut description = device_description();
         description[..4].copy_from_slice(&to.read_u32()?.to_le_bytes());
         Ok(to.write(&description[..size])?)
     };
-    code(describe(card, false).and_then(|()| describe(software, true)))
+    code(describe(card).and_then(|()| describe(software)))
 }
 
 /// `IUnknown` and `IDirect3DDevice3`, by their first number.
@@ -482,9 +511,11 @@ const VIEWPORT: Interface = Interface {
         vec![
             export("QueryInterface", 12, viewport_query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
-            export("Release", 4, release as extern "stdcall" fn(_) -> _),
+            export("Release", 4, viewport_release as extern "stdcall" fn(_) -> _),
             export("SetViewport", 8, set_viewport as extern "stdcall" fn(_, _) -> _),
-            export("SetViewport2", 8, set_viewport as extern "stdcall" fn(_, _) -> _),
+            export("SetViewport2", 8, set_viewport2 as extern "stdcall" fn(_, _) -> _),
+            export("AddLight", 8, add_light as extern "stdcall" fn(_, _) -> _),
+            export("DeleteLight", 8, delete_light as extern "stdcall" fn(_, _) -> _),
             export("Clear", 16, clear as extern "stdcall" fn(_, _, _, _) -> _),
             export("Clear2", 28, clear2 as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
             export("SetBackground", 8, set_background as extern "stdcall" fn(_, _) -> _),
@@ -498,15 +529,83 @@ extern "stdcall" fn viewport_query_interface(viewport: u32, id: Address, to: Add
     query_interface(viewport, id, to, &[0, 0x4417_C146, 0x9328_1500, 0xB0AB_3B61])
 }
 
-/// The part of the surface: its corner and its size, which both versions of `D3DVIEWPORT` have after their size. The
-/// rest is for corners that Direct3D would place.
+/// The last user of the viewport lets its lights go.
+extern "stdcall" fn viewport_release(viewport: u32) -> u32 {
+    let lights = lights_of(viewport);
+    let left = release(viewport);
+    if left == 0 {
+        for light in lights {
+            release(light);
+        }
+    }
+    left
+}
+
+fn lights_of(viewport: u32) -> Vec<u32> {
+    let states = states();
+    let lights = states.range((viewport, Group::Lights, 0)..=(viewport, Group::Lights, u32::MAX));
+    lights.map(|(&(_, _, light), _)| light).collect()
+}
+
+/// The lights of a viewport that are on.
+pub fn lights(viewport: u32) -> Vec<Light> {
+    lights_of(viewport).into_iter().filter_map(|light| Light::new(&numbers_of(light, Group::Numbers))).collect()
+}
+
+/// The viewport keeps the light, which then has one more user.
+extern "stdcall" fn add_light(viewport: u32, light: u32) -> u32 {
+    let is_free = [viewport, light].iter().all(|object| objects().contains_key(object));
+    if !is_free || lights_of(viewport).contains(&light) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    add_ref(light);
+    set_state(viewport, Group::Lights, light, 1)
+}
+
+extern "stdcall" fn delete_light(viewport: u32, light: u32) -> u32 {
+    if states().remove(&(viewport, Group::Lights, light)).is_none() {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    release(light);
+    0
+}
+
+/// `D3DVIEWPORT` and `D3DVIEWPORT2`: the size, the corner and the size of the part of the surface, two pairs of numbers
+/// that say what is seen, and the depths.
+const VIEWPORT_NUMBERS: usize = 11;
+
+/// The part of the surface, and how many points there are from its middle for each unit of what is seen.
 extern "stdcall" fn set_viewport(viewport: u32, from: Address) -> u32 {
+    choose_viewport(viewport, from, |[width, height], [across, down, ..]| {
+        ([2.0 * across / width, 2.0 * down / height, 1.0], [0.0; 3])
+    })
+}
+
+/// The part of the surface, and the corner and the size of what is seen, with its depths.
+extern "stdcall" fn set_viewport2(viewport: u32, from: Address) -> u32 {
+    choose_viewport(viewport, from, |_, [left, top, width, height, nearest, farthest]| {
+        let deep = farthest - nearest;
+        (
+            [2.0 / width, 2.0 / height, 1.0 / deep],
+            [-2.0 * left / width - 1.0, 1.0 - 2.0 * top / height, -nearest / deep],
+        )
+    })
+}
+
+/// Keeps the part of the surface, and how much what is seen grows and moves to fit in it.
+fn choose_viewport(viewport: u32, from: Address, seen: impl FnOnce([f32; 2], [f32; 6]) -> ([f32; 3], [f32; 3])) -> u32 {
     if !objects().contains_key(&viewport) {
         return Failure::INVALID_PARAMETERS.0;
     }
-    code(from.read_numbers::<5>().map_err(Failure::from).map(|numbers| {
-        for (kind, number) in (0..).zip(&numbers[1..]) {
-            set_state(viewport, Group::Area, kind, *number);
+    code(from.read_numbers::<VIEWPORT_NUMBERS>().map_err(Failure::from).map(|numbers| {
+        let [_, x, y, width, height, rest @ ..] = numbers;
+        for (kind, number) in (0..).zip([x, y, width, height]) {
+            set_state(viewport, Group::Area, kind, number);
+        }
+        #[expect(clippy::cast_precision_loss, reason = "the sides of a surface are small")]
+        let (scale, offset) = seen([width as f32, height as f32], rest.map(f32::from_bits));
+        for (kind, number) in (0..).zip(scale.iter().chain(&offset)) {
+            set_state(viewport, Group::Seen, kind, number.to_bits());
         }
     }))
 }
@@ -530,7 +629,7 @@ extern "stdcall" fn clear2(
     code(device.and_then(|device| d3d_draw::clear((device, viewport), Some((areas, count)), what, color, depth)))
 }
 
-/// The colors of a surface that light reaches. Nothing is lit here.
+/// The colors of a surface that light reaches.
 extern "stdcall" fn create_material(_direct3d: u32, to: Address, _outer: u32) -> u32 {
     code(give_new(&MATERIAL, to))
 }
@@ -543,11 +642,45 @@ const MATERIAL: Interface = Interface {
             export("QueryInterface", 12, material_query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
-            export("SetMaterial", 8, accept as extern "stdcall" fn(_, _) -> _),
+            export("SetMaterial", 8, set_material as extern "stdcall" fn(_, _) -> _),
             export("GetHandle", 12, get_handle as extern "stdcall" fn(_, _, _) -> _),
         ]
     },
 };
+
+/// The numbers of `D3DMATERIAL` after its size. Its texture is only for the first Direct3D.
+extern "stdcall" fn set_material(material: u32, from: Address) -> u32 {
+    keep_numbers::<17>(material, from)
+}
+
+/// The material that lights the corners, if the game chose one.
+pub fn material(device: u32) -> Option<Material> {
+    let material = state_of(device, Group::Light, 1);
+    objects().contains_key(&material).then(|| Material::new(&numbers_of(material, Group::Numbers)))
+}
+
+/// Keeps what a structure has after its size.
+fn keep_numbers<const COUNT: usize>(object: u32, from: Address) -> u32 {
+    if !objects().contains_key(&object) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    code(from.after(4).and_then(Address::read_numbers::<COUNT>).map_err(Failure::from).map(|numbers| {
+        for (kind, number) in (0..).zip(numbers) {
+            set_state(object, Group::Numbers, kind, number);
+        }
+    }))
+}
+
+/// The first numbers of a group, which are zero until the game chooses.
+pub fn numbers_of<const COUNT: usize>(object: u32, group: Group) -> [u32; COUNT] {
+    let mut numbers = [0; COUNT];
+    for (&(_, _, kind), &value) in states().range((object, group, 0)..=(object, group, u32::MAX)) {
+        if let Some(number) = numbers.get_mut(kind as usize) {
+            *number = value;
+        }
+    }
+    numbers
+}
 
 /// `IUnknown` and `IDirect3DMaterial`, `2` and `3`, by their first number.
 extern "stdcall" fn material_query_interface(material: u32, id: Address, to: Address) -> u32 {
@@ -578,6 +711,12 @@ pub enum Group {
     Viewport,
     /// The corner and the size of a viewport, or of a device of Direct3D 8, which is its own viewport.
     Area,
+    /// How much what is seen grows and moves to fit in a viewport: three numbers for each one.
+    Seen,
+    /// The lights of a viewport, by their object.
+    Lights,
+    /// What describes a light or a material.
+    Numbers,
     /// Of Direct3D 8: the format of the corners.
     Corners,
     /// The buffer with the corners, and the size of each one.
@@ -663,6 +802,7 @@ pub fn surfaces_of(texture: u32) -> Vec<u32> {
 /// Everything that was chosen for a device, which it no longer has.
 pub fn take_states(device: u32) -> Vec<(Group, u32, u32)> {
     d3d_draw::forget_style();
+    d3d_draw::set_extents(device, None);
     let mut states = states();
     let chosen = states.extract_if(.., |&(owner, _, _), _| owner == device);
     chosen.map(|((_, group, kind), value)| (group, kind, value)).collect()
@@ -686,6 +826,7 @@ extern "stdcall" fn device_release(device: u32) -> u32 {
     let left = release(device);
     if left == 0 {
         d3d_draw::forget_style();
+        d3d_draw::set_extents(device, None);
         if surface != 0 {
             ddraw::surface_release(surface);
         }
@@ -772,7 +913,7 @@ fn read_matrix(from: Address) -> Result<Matrix, Failure> {
     Ok(numbers.map(f32::from_bits))
 }
 
-fn transform(device: u32, kind: u32) -> Matrix {
+pub fn transform(device: u32, kind: u32) -> Matrix {
     transforms().get(&(device, kind)).copied().unwrap_or(matrix::IDENTITY)
 }
 
@@ -846,7 +987,7 @@ pub extern "stdcall" fn enumerate_texture_formats(_device: u32, callback: u32, c
     tell_formats(&[plain, opaque_or_not, see_through], callback, context)
 }
 
-/// A light, which lights nothing here.
+/// A light, which lights what is drawn in the viewports that have it.
 extern "stdcall" fn create_light(_direct3d: u32, to: Address, _outer: u32) -> u32 {
     code(give_new(&LIGHT, to))
 }
@@ -859,10 +1000,25 @@ const LIGHT: Interface = Interface {
             export("QueryInterface", 12, light_query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, release as extern "stdcall" fn(_) -> _),
-            export("SetLight", 8, accept as extern "stdcall" fn(_, _) -> _),
+            export("SetLight", 8, set_light as extern "stdcall" fn(_, _) -> _),
         ]
     },
 };
+
+/// The numbers of `D3DLIGHT`, or of `D3DLIGHT2`, which is larger and tells if the light is on.
+extern "stdcall" fn set_light(light: u32, from: Address) -> u32 {
+    const FLAGS: u32 = 18;
+    const ACTIVE: u32 = 1;
+    const NEW_SIZE: u32 = 80;
+    match from.read_u32() {
+        Err(bad) => Failure::from(bad).0,
+        Ok(size) if size >= NEW_SIZE => keep_numbers::<{ Light::NUMBERS }>(light, from),
+        Ok(_) => match keep_numbers::<{ Light::NUMBERS - 1 }>(light, from) {
+            0 => set_state(light, Group::Numbers, FLAGS, ACTIVE),
+            failure => failure,
+        },
+    }
+}
 
 /// `IUnknown` and `IDirect3DLight`, by their first number.
 extern "stdcall" fn light_query_interface(light: u32, id: Address, to: Address) -> u32 {

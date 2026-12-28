@@ -18,10 +18,11 @@ fn run(options: &[&str], program: &Path) -> String {
 #[test]
 fn computer_is_one_with_windows_98() {
     let program = compile_exe("system", &empty_folder("devices_system"));
-    // Our linker is newer than the ones of the time, whose programs are told that this is Windows XP.
+    // Our linker is newer than the ones of the time, whose programs are told that this is Windows XP, and it asks for a newer Windows.
     let mut bytes = std::fs::read(&program).unwrap();
     let header = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
     bytes[header + 26] = 6;
+    bytes[header + 72] = 4;
     std::fs::write(&program, bytes).unwrap();
     let report = run(&["--report"], &program);
     let expected = "Notes of the program for its authors:\n  a note\n";
@@ -39,7 +40,7 @@ fn disc_is_a_second_drive_where_nothing_changes() {
     std::fs::create_dir_all(disc.join("Data")).unwrap();
     std::fs::write(disc.join("Data/install.exe"), "disc").unwrap();
     let report = run(&["--report", "--cd", disc.to_str().expect("plain name")], &program);
-    let notes = ["another program, which is not supported yet: Editor.exe", "the name of the disc"];
+    let notes = ["another program: Editor.exe", "the name of the disc"];
     assert!(notes.iter().all(|note| report.contains(&format!("  {note}\n"))), "{report}");
     assert_eq!(std::fs::read(disc.join("Data/install.exe")).unwrap(), b"disc");
 }
@@ -455,6 +456,13 @@ fn direct3d_8_draws_in_16_and_32_bits() {
 }
 
 #[test]
+fn opengl_draws_and_gives_the_screen_back() {
+    let folder = empty_folder("devices_opengl");
+    let picture = folder.join("picture.png");
+    run(&["--capture", "15", picture.to_str().unwrap()], &compile_exe("opengl", &folder));
+}
+
+#[test]
 fn programs_of_windows_xp_use_texts_of_16_bits() {
     run(&[], &compile_exe("wide", &empty_folder("devices_wide")));
 }
@@ -607,7 +615,7 @@ fn menus_boxes_pictures_and_sounds_of_authoring_tools_work() {
     write_resources(&file, &[("2", 98, &picture), ("5", 5, &template)]);
     let program = compile_exe_with(file.to_str().expect("plain name"), "authoring", &folder);
     let error = run(&["--report"], &program);
-    assert!(error.contains("another program, which is not supported yet: OTHER.EXE"), "{error}");
+    assert!(error.contains("another program: OTHER.EXE"), "{error}");
 }
 
 #[test]

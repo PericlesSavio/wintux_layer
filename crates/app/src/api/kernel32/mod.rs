@@ -2,6 +2,7 @@
 
 mod atoms;
 mod characters;
+pub mod child;
 mod console;
 mod critical_sections;
 pub mod drives;
@@ -25,7 +26,7 @@ mod wide;
 
 pub use atoms::global_add_atom;
 pub use characters::{lowercase, uppercase};
-pub use files::{locate_existing, read_path};
+pub use files::{locate_existing, make_folders, read_path};
 pub use process::exit;
 pub use resources::{find_resource, read_name, resource_data};
 pub use system::give_name;

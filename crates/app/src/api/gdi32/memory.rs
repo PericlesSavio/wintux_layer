@@ -90,7 +90,7 @@ fn describe_section(bitmap: &Bitmap) -> Vec<u32> {
 }
 
 /// Describes a bitmap as `BITMAP`, or a font as `LOGFONTA`. Without a place to write, returns the size that it needs.
-extern "stdcall" fn get_object(object: u32, size: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_object(object: u32, size: u32, to: Address) -> u32 {
     let palette_size = state::get().gdi().palettes.get(&object).map(Vec::len);
     if let Some(count) = palette_size {
         // Only how many colors a palette has, in two bytes.
@@ -129,7 +129,7 @@ extern "stdcall" fn get_object(object: u32, size: u32, to: Address) -> u32 {
     if to.write_numbers(&description).is_ok() { needed } else { 0 }
 }
 
-extern "stdcall" fn create_bitmap(width: u32, height: u32, planes: u32, bits: u32, points: Address) -> u32 {
+pub extern "stdcall" fn create_bitmap(width: u32, height: u32, planes: u32, bits: u32, points: Address) -> u32 {
     value_or(0, add_bitmap([width, height], None, [planes, bits], points))
 }
 

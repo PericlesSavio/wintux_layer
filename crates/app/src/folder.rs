@@ -63,6 +63,11 @@ impl GameFolder {
         }
     }
 
+    /// The folder that the game sees as `C:`.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The path that the game would write for a file, which may not exist yet. `None` when it is not in its folder.
     pub fn windows_path(&self, file: &Path) -> Option<WindowsPath> {
         let folder = file.parent()?.canonicalize().ok()?;

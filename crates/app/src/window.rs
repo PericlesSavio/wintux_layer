@@ -2,21 +2,38 @@
 
 #![deny(unsafe_code)]
 
+pub mod install;
 mod menu;
 mod open;
+mod shelf;
 mod wayland;
 mod x11;
 
 pub use menu::language;
 pub use open::{
-    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, restart_game, show_failure,
-    stop_asking, tell_copied_from_disc, tell_file_is_outside,
+    ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, restart_game, return_to_grid,
+    show_failure, stop_asking, tell_copied_from_disc, tell_file_is_outside,
 };
 
 /// Whether the game has a window on the screen, where the user may not see the terminal.
 /// What the user chose in the window, which is saved when `wintux` ends.
 static IS_FULL: AtomicBool = AtomicBool::new(false);
 static HIDES_POINTER: AtomicBool = AtomicBool::new(false);
+/// Set after the user deletes the profile of the game that runs, until something is chosen again.
+static HAS_NO_PROFILE: AtomicBool = AtomicBool::new(false);
+
+/// Set when the user closes the game and not the window.
+static RETURNS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the window opens again when the game ends.
+pub fn returns() -> bool {
+    RETURNS.load(Ordering::Relaxed)
+}
+
+/// Whether how the game is at its end is saved for the next times.
+pub fn keeps_profile() -> bool {
+    !HAS_NO_PROFILE.load(Ordering::Relaxed)
+}
 
 pub fn is_full() -> bool {
     IS_FULL.load(Ordering::Relaxed)
@@ -31,40 +48,60 @@ pub fn set_hides_pointer(is_hidden: bool) {
     HIDES_POINTER.store(is_hidden, Ordering::Relaxed);
 }
 
+/// In the environment of a `wintux` that runs an installer without showing a window: the folder that is its `C:`.
+const INSTALL_IN: &str = "WINTUX_INSTALL_IN";
+
+/// Where this installs a game, when that is what it was started for.
+pub fn installs_in() -> Option<PathBuf> {
+    std::env::var_os(INSTALL_IN).map(PathBuf::from)
+}
+
+fn is_hidden() -> bool {
+    installs_in().is_some()
+}
+
 pub fn is_shown() -> bool {
+    state::try_get().is_some_and(|state| state.capture.is_none()) && has_screen()
+}
+
+/// Whether there is where to show a window.
+pub fn has_screen() -> bool {
     let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    state::try_get().is_some_and(|state| state.capture.is_none()) && (is_set("WAYLAND_DISPLAY") || is_set("DISPLAY"))
+    !is_hidden() && (is_set("WAYLAND_DISPLAY") || is_set("DISPLAY"))
 }
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use wintux_core::input::{self, Button, Input, Modifiers, Owner, Shortcuts, Written};
 use wintux_core::keys::{self, Name};
-use wintux_core::menu::{Menu, Place, Texts};
+use wintux_core::menu::{Menu, Place, Subject, Texts};
 use wintux_core::pixels::Picture;
 use wintux_core::pointer::Holder;
+use wintux_core::sound::Volume;
 use wintux_core::view;
 
 use crate::clock;
 use crate::graph;
 use crate::report;
+use crate::settings::Section;
 use crate::state;
 use open::Choice;
+use shelf::Shelf;
 use wayland::Wayland;
 use x11::X11;
 
 /// Opens the window, once, when the game has something to show. Nothing to do when there is no screen.
 pub fn open() {
     static OPENED: Once = Once::new();
-    if state::get().capture.is_some() {
+    if state::get().capture.is_some() || is_hidden() {
         return;
     }
     OPENED.call_once(|| {
         let body = || {
-            let Err(error) = run();
+            let Err(error) = run(None);
             report::fail(&format!("the window failed: {error}"));
             report::end(1)
         };
@@ -75,14 +112,23 @@ pub fn open() {
     });
 }
 
-/// Shows whatever the game has on its screen, until the game or the user ends it.
-pub fn run() -> io::Result<std::convert::Infallible> {
+/// Shows whatever the game has on its screen, until the game or the user ends it. Without a game, it may start by asking
+/// whether to install one.
+pub fn run(installer: Option<&Path>) -> io::Result<std::convert::Infallible> {
     let mut window = Window::open()?;
+    if let Some(installer) = installer {
+        window.ask_to_install(installer);
+    }
     let mut shown = None;
     loop {
         clock::wait_for_screen();
         window.read_events()?;
         window.open_chosen()?;
+        if window.shelf.is_some() {
+            window.finish_installing()?;
+            window.show_shelf(&mut shown)?;
+            continue;
+        }
         let (has_cursor, drawn, view) = {
             let windows = state::get().windows();
             let drawn = windows.drawn_cursor().filter(|_| !hides_pointer());
@@ -157,6 +203,8 @@ enum Event {
         is_down: bool,
         modifiers: Modifiers,
         has_num_lock: bool,
+        has_shift: bool,
+        has_caps_lock: bool,
     },
     Button {
         button: Button,
@@ -173,6 +221,8 @@ enum Event {
         x: i32,
         y: i32,
     },
+    /// The wheel of the mouse moved this many dots, up when it is negative.
+    Wheel(i32),
     /// The user went to another window.
     Left,
     Size {
@@ -199,6 +249,10 @@ struct Window {
     shortcuts: Shortcuts,
     /// Where the game that the user is choosing will come from.
     choice: Option<Choice>,
+    /// The game of the grid that the disc being chosen is for.
+    choice_for: Option<Section>,
+    /// The games of the user, when none runs.
+    shelf: Option<Shelf>,
     /// The disc for the game that will be chosen.
     disc: Option<PathBuf>,
     menu: Menu,
@@ -220,8 +274,6 @@ struct Window {
     corner: (i32, i32),
     /// What the game does with the pointer, when it puts it back again and again.
     holder: Holder,
-    /// The games played last, in the order of the menu.
-    recent: Vec<PathBuf>,
     /// Until when the volume is shown over the game, after it changed.
     volume_until: Option<std::time::Instant>,
     /// The shortcut whose keys the user is pressing.
@@ -251,21 +303,17 @@ impl Window {
     fn open() -> io::Result<Self> {
         let program = &state::get().program;
         let is_full = !program.in_window;
-        let mut menu = Menu::new(Texts::of(&menu::language()), program.is_game());
+        let subject = if program.is_game() { Subject::Running } else { Subject::New };
+        let mut menu = Menu::new(Texts::of(&menu::language()), subject);
         menu.disc = program.disc.as_deref().map(open::name);
         menu.disc_in_registry = crate::api::advapi32::disc_in_registry();
         menu.hide_pointer = hides_pointer();
-        if program.is_game() {
+        let shelf = if program.is_game() {
             open::remember_played();
-        }
-        let recent = open::recent_games();
-        // By the folder of each game, which most often has its name.
-        let name = |game: &PathBuf| {
-            game.parent()
-                .and_then(|folder| folder.file_name())
-                .map_or_else(|| open::name(game), |folder| folder.to_string_lossy().into_owned())
+            None
+        } else {
+            Some(Shelf::open(open::played_games()))
         };
-        menu.recent = recent.iter().map(name).collect();
         menu.keys = menu::read_keys();
         IS_FULL.store(is_full, Ordering::Relaxed);
         let (screen, (width, height)) = open_screen(is_full, menu.height())?;
@@ -275,6 +323,8 @@ impl Window {
             height,
             shortcuts: Shortcuts::default(),
             choice: None,
+            choice_for: None,
+            shelf,
             disc: None,
             menu,
             top: 0,
@@ -287,12 +337,12 @@ impl Window {
             space: None,
             corner: (0, 0),
             holder: Holder::default(),
-            recent,
             volume_until: None,
             changing: None,
         };
         window.shortcuts.keys = window.menu.keys;
         window.show_bar()?;
+        window.show_profile()?;
         Ok(window)
     }
 
@@ -350,7 +400,7 @@ impl Window {
     /// What the user did, if it is for the game and not for `wintux`.
     fn input(&mut self, event: Event) -> io::Result<Option<Input>> {
         Ok(match event {
-            Event::Key { position, written, is_down, modifiers, has_num_lock } => {
+            Event::Key { position, written, is_down, modifiers, has_num_lock, .. } => {
                 match input::key_at(position, written, has_num_lock) {
                     Some(key) if !self.use_shortcut(&key, is_down, modifiers)? => Some(Input::Key { key, is_down }),
                     _ => None,
@@ -375,11 +425,19 @@ impl Window {
 
     fn read_events(&mut self) -> io::Result<()> {
         for event in self.screen.events()? {
-            if let Some(input) = self.input(event)? {
+            if self.answer_installer(event)? || self.write_name(event)? || self.drag_shelf(event) {
+                continue;
+            }
+            let input = self.input(event)?;
+            if self.shelf.is_some() {
+                let place = if let Event::Button { x, y, .. } = event { (x, y) } else { (0, 0) };
+                input.map_or(Ok(()), |input| self.use_shelf(input, place))?;
+            } else if let Some(input) = input {
                 state::get().windows().receive(input, clock::milliseconds());
             }
             match event {
                 Event::Left => self.leave()?,
+                Event::Wheel(dots) => self.scroll_shelf(dots),
                 Event::Size { width, height } => {
                     (self.width, self.height) = (width, height);
                     self.screen.resize(width, height)?;
@@ -395,7 +453,7 @@ impl Window {
                     self.draw_menu()?;
                     self.must_repeat = true;
                 }
-                Event::Close => self.close(),
+                Event::Close => self.close(false)?,
                 _ => {}
             }
         }
@@ -404,11 +462,14 @@ impl Window {
 
     /// The first time, the game is asked to close, as Windows does: it may save what it keeps, such as the players
     /// of Age of Empires. The second time, or without a window to ask, it ends at once.
-    fn close(&mut self) {
+    /// `returns` is whether the window opens again after that, without a game.
+    fn close(&mut self, returns: bool) -> io::Result<()> {
+        RETURNS.store(returns, Ordering::Relaxed);
         if self.asked_to_close || !state::get().windows().ask_to_close(clock::milliseconds()) {
             report::end(0);
         }
         self.asked_to_close = true;
+        self.set_title(&format!(" - {}", self.menu.texts.closing))
     }
 
     /// The user is in another program.
@@ -424,6 +485,11 @@ impl Window {
             windows.receive(Input::Pointer { x: middle(width), y: middle(height) }, clock::milliseconds());
         }
         Ok(())
+    }
+
+    /// The volume of the game that runs or, without one, of what the menu is about.
+    fn volume(&self) -> Volume {
+        self.shelf.as_ref().map_or_else(|| state::get().sound().volume, Shelf::volume)
     }
 
     /// For a moment after it changed, the volume is over the game, at the middle of its top. While the keys of a
@@ -442,7 +508,7 @@ impl Window {
             self.volume_until = None;
             return;
         }
-        let shown = self.menu.draw_volume(state::get().sound().volume.percent());
+        let shown = self.menu.draw_volume(self.volume().percent());
         picture.put(&shown, picture.width.saturating_sub(shown.width) / 2, TOP);
     }
 

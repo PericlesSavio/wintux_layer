@@ -266,7 +266,7 @@ extern "stdcall" fn get_menu_state(menu: u32, item: u32, flags: u32) -> u32 {
 }
 
 /// Copies the text of an entry, as much as fits, and returns its length. Without a place, only the length.
-extern "stdcall" fn get_menu_string(menu: u32, item: u32, to: Address, size: i32, flags: u32) -> i32 {
+pub extern "stdcall" fn get_menu_string(menu: u32, item: u32, to: Address, size: i32, flags: u32) -> i32 {
     let Some(mut text) = menus().get(menu, item, flags).map(|entry| encode_known(&entry.text).0) else { return 0 };
     if to != Address(0) {
         let Some(room) = usize::try_from(size).ok().and_then(|size| size.checked_sub(1)) else { return 0 };
@@ -288,7 +288,7 @@ extern "stdcall" fn destroy_menu(menu: u32) -> i32 {
     menus().remove(menu).into()
 }
 
-extern "stdcall" fn append_menu(menu: u32, flags: u32, id: u32, text: Address) -> i32 {
+pub extern "stdcall" fn append_menu(menu: u32, flags: u32, id: u32, text: Address) -> i32 {
     let append = || {
         let entry = Entry::new(flags, id, text, "")?;
         menus().all.get_mut(&menu).ok_or(Error::INVALID_HANDLE)?.push(entry);
@@ -326,7 +326,7 @@ extern "stdcall" fn remove_menu(menu: u32, item: u32, flags: u32) -> i32 {
 }
 
 /// Adds an entry before another one or, when there is no such one, at the end.
-extern "stdcall" fn insert_menu(menu: u32, item: u32, flags: u32, id: u32, text: Address) -> i32 {
+pub extern "stdcall" fn insert_menu(menu: u32, item: u32, flags: u32, id: u32, text: Address) -> i32 {
     let insert = || {
         let entry = Entry::new(flags, id, text, "")?;
         let mut menus = menus();

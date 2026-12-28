@@ -1,7 +1,11 @@
 //! The functions of `kernel32.dll` for texts of 16 bits.
 
-use super::{characters, drives, files, libraries, mapping, process, search, system};
-use crate::api::error::{Error, FALSE, success, value_or};
+use super::temporary;
+use super::{
+    atoms, characters, drives, files, heaps, libraries, mapping, messages, process, profiles, resources, search,
+    system, threads, time,
+};
+use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::wide::{address_of, give, narrow, widen};
 use crate::api::{Export, export};
 use crate::guest::Address;
@@ -19,6 +23,34 @@ pub fn exports() -> Vec<Export> {
         export("CreateProcessW", 40, create_process as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _) -> _),
         export("DeleteFileW", 4, delete_file as extern "stdcall" fn(_) -> _),
         export("FindFirstFileW", 8, find_first_file as extern "stdcall" fn(_, _) -> _),
+        export("EnumCalendarInfoW", 16, enumerate_calendar as extern "stdcall" fn(_, _, _, _) -> _),
+        export("FindResourceW", 12, find_resource as extern "stdcall" fn(_, _, _) -> _),
+        export("FormatMessageW", 28, format_message as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
+        export("GetDiskFreeSpaceW", 20, get_disk_free_space as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("GetEnvironmentVariableW", 12, get_environment_variable as extern "stdcall" fn(_, _, _) -> _),
+        export("GetWindowsDirectoryW", 8, get_windows_directory as extern "stdcall" fn(_, _) -> _),
+        export("LoadLibraryExW", 12, load_library_ex as extern "stdcall" fn(_, _, _) -> _),
+        export("CopyFileW", 12, copy_file as extern "stdcall" fn(_, _, _) -> _),
+        export("GetComputerNameW", 8, get_computer_name as extern "stdcall" fn(_, _) -> _),
+        export("GetDateFormatW", 24, get_date_format as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("GetProfileStringW", 20, get_profile_string as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export(
+            "GetPrivateProfileStringW",
+            24,
+            get_private_profile_string as extern "stdcall" fn(_, _, _, _, _, _) -> _,
+        ),
+        export("GetSystemDirectoryW", 8, get_system_directory as extern "stdcall" fn(_, _) -> _),
+        export("GlobalAddAtomW", 4, global_add_atom as extern "stdcall" fn(_) -> _),
+        export("GlobalFindAtomW", 4, global_find_atom as extern "stdcall" fn(_) -> _),
+        export("OpenMutexW", 12, open_mutex as extern "stdcall" fn(_, _, _) -> _),
+        export("WritePrivateProfileStringW", 16, write_private_profile_string as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetShortPathNameW", 12, get_short_path_name as extern "stdcall" fn(_, _, _) -> _),
+        export("MoveFileExW", 12, move_file_ex as extern "stdcall" fn(_, _, _) -> _),
+        export("GetDiskFreeSpaceExW", 16, get_free_space as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetLogicalDriveStringsW", 8, get_logical_drive_strings as extern "stdcall" fn(_, _) -> _),
+        export("GetTempFileNameW", 16, get_temp_file_name as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetTempPathW", 8, get_temp_path as extern "stdcall" fn(_, _) -> _),
+        export("GetVolumeInformationW", 32, get_volume_information as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
         export("FindNextFileW", 8, find_next_file as extern "stdcall" fn(_, _) -> _),
         export("GetCurrentDirectoryW", 8, get_current_directory as extern "stdcall" fn(_, _) -> _),
         export("GetDriveTypeW", 4, get_drive_type as extern "stdcall" fn(_) -> _),
@@ -65,9 +97,9 @@ extern "stdcall" fn create_process(
     inherits: i32,
     flags: u32,
     environment: u32,
-    folder: u32,
+    folder: Address,
     start: u32,
-    created: u32,
+    created: Address,
 ) -> i32 {
     process::create_process(
         narrow(file).at(),
@@ -77,7 +109,7 @@ extern "stdcall" fn create_process(
         inherits,
         flags,
         environment,
-        folder,
+        narrow(folder).at(),
         start,
         created,
     )
@@ -215,4 +247,213 @@ extern "stdcall" fn lstrcpyn(to: Address, from: Address, size: i32) -> Address {
         to.write(&units.flat_map(u16::to_le_bytes).collect::<Vec<_>>())
     });
     value_or(Address(0), copied.map(|()| to).map_err(|_| Error::INVALID_PARAMETER))
+}
+
+/// There are only the names of the days of the only calendar, which programs know by themselves.
+extern "stdcall" fn enumerate_calendar(_procedure: u32, _language: u32, _calendar: u32, _kind: u32) -> i32 {
+    success(Err(Error::INVALID_PARAMETER))
+}
+
+extern "stdcall" fn find_resource(module: u32, name: Address, kind: Address) -> u32 {
+    resources::find_resource_a(module, narrow(name).at(), narrow(kind).at())
+}
+
+extern "stdcall" fn format_message(
+    flags: u32,
+    source: Address,
+    code: u32,
+    language: u32,
+    to: Address,
+    size: u32,
+    values: Address,
+) -> u32 {
+    /// The room is made by the function, and only its address is given.
+    const ALLOCATES: u32 = 0x100;
+    const FROM_STRING: u32 = 0x400;
+    const LONGEST: u32 = 0x1000;
+    let source = narrow(if flags & FROM_STRING == 0 { Address(0) } else { source });
+    let make =
+        |place, size| messages::format_message(flags & !ALLOCATES, source.at(), code, language, place, size, values);
+    if flags & ALLOCATES == 0 {
+        return give(to, size, make);
+    }
+    let block = heaps::process_heap().and_then(|heap| heaps::allocate(heap, 0, LONGEST * 2)).and_then(|block| {
+        to.write_u32(block)?;
+        Ok(block)
+    });
+    match block {
+        Ok(block) => give(Address(block), LONGEST, make),
+        Err(error) => value_or(0, Err(error)),
+    }
+}
+
+extern "stdcall" fn get_disk_free_space(
+    root: Address,
+    sectors_by_cluster: Address,
+    bytes_by_sector: Address,
+    free_clusters: Address,
+    clusters: Address,
+) -> i32 {
+    drives::get_disk_free_space(narrow(root).at(), sectors_by_cluster, bytes_by_sector, free_clusters, clusters)
+}
+
+extern "stdcall" fn get_environment_variable(name: Address, to: Address, size: u32) -> u32 {
+    let name = narrow(name);
+    give(to, size, |place, size| system::get_environment_variable(name.at(), place, size))
+}
+
+extern "stdcall" fn get_windows_directory(to: Address, size: u32) -> u32 {
+    give(to, size, |place, size| process::get_windows_directory(place, size))
+}
+
+extern "stdcall" fn load_library_ex(name: Address, file: u32, flags: u32) -> u32 {
+    libraries::load_library_ex(narrow(name).at(), file, flags)
+}
+
+extern "stdcall" fn copy_file(from: Address, to: Address, must_be_new: i32) -> i32 {
+    files::copy_file(narrow(from).at(), narrow(to).at(), must_be_new)
+}
+
+/// The size is given and returned in characters, without the zero.
+extern "stdcall" fn get_computer_name(to: Address, size: Address) -> i32 {
+    let Ok(room) = size.read_u32() else { return value_or(FALSE, Err(Error::NOACCESS)) };
+    give(to, room, |place, _| system::get_computer_name(place, size).cast_unsigned()).cast_signed()
+}
+
+extern "stdcall" fn get_date_format(
+    language: u32,
+    flags: u32,
+    moment: Address,
+    model: Address,
+    to: Address,
+    size: u32,
+) -> u32 {
+    let model = narrow(model);
+    let write = |place, size| time::get_date_format(language, flags, moment, model.at(), place, size);
+    // Without room, only the size is asked for.
+    if size == 0 { write(Address(0), 0) } else { give(to, size, write) }
+}
+
+extern "stdcall" fn get_profile_string(section: Address, name: Address, usual: Address, to: Address, size: u32) -> u32 {
+    let [section, name, usual] = [section, name, usual].map(narrow);
+    give(to, size, |place, size| profiles::get_profile_string(section.at(), name.at(), usual.at(), place, size))
+}
+
+extern "stdcall" fn get_private_profile_string(
+    section: Address,
+    name: Address,
+    usual: Address,
+    to: Address,
+    size: u32,
+    file: Address,
+) -> u32 {
+    let [section, name, usual, file] = [section, name, usual, file].map(narrow);
+    give(to, size, |place, size| {
+        profiles::get_private_profile_string(section.at(), name.at(), usual.at(), place, size, file.at())
+    })
+}
+
+extern "stdcall" fn write_private_profile_string(
+    section: Address,
+    name: Address,
+    value: Address,
+    file: Address,
+) -> i32 {
+    let [section, name, value, file] = [section, name, value, file].map(narrow);
+    profiles::write_private_profile_string(section.at(), name.at(), value.at(), file.at())
+}
+
+extern "stdcall" fn get_system_directory(to: Address, size: u32) -> u32 {
+    give(to, size, |place, size| process::get_system_directory(place, size))
+}
+
+extern "stdcall" fn global_add_atom(text: Address) -> u16 {
+    atoms::global_add_atom(narrow(text).at())
+}
+
+extern "stdcall" fn global_find_atom(text: Address) -> u16 {
+    atoms::global_find_atom(narrow(text).at())
+}
+
+extern "stdcall" fn open_mutex(access: u32, is_inherited: i32, name: Address) -> u32 {
+    threads::open_mutex(access, is_inherited, narrow(name).at())
+}
+
+/// The same path: programs of 32 bits accept the long names too.
+extern "stdcall" fn get_short_path_name(path: Address, to: Address, size: u32) -> u32 {
+    let path = narrow(path);
+    if files::get_file_attributes(path.at()) == files::INVALID_FILE_ATTRIBUTES {
+        return 0;
+    }
+    let text = path.at().read_text(files::MAX_PATH).ok().flatten().unwrap_or_default();
+    let length = u32::try_from(text.len()).unwrap_or(0);
+    if size <= length {
+        return length + 1;
+    }
+    value_or(0, to.write(&widen(&[&text[..], &[0]].concat())).map(|()| length).map_err(Error::from))
+}
+
+/// What should wait for the computer to start again is done at once, except the end of a file, which is left there.
+extern "stdcall" fn move_file_ex(from: Address, to: Address, flags: u32) -> i32 {
+    const REPLACES: u32 = 1;
+    if to == Address(0) {
+        return TRUE;
+    }
+    if flags & REPLACES != 0 {
+        delete_file(to);
+    }
+    move_file(from, to)
+}
+
+extern "stdcall" fn get_free_space(folder: Address, available: Address, total: Address, free: Address) -> i32 {
+    drives::get_free_space(narrow(folder).at(), available, total, free)
+}
+
+/// The list has a zero after each root, and another one at its end.
+extern "stdcall" fn get_logical_drive_strings(size: u32, to: Address) -> u32 {
+    const LONGEST: u32 = 128;
+    let list = [0; LONGEST as usize];
+    let place = address_of(&list);
+    let length = drives::get_logical_drive_strings(LONGEST, place);
+    if size <= length {
+        return length + 1;
+    }
+    let mut read = vec![0; length as usize + 1];
+    let written = place.read(&mut read).and_then(|()| to.write(&widen(&read)));
+    value_or(0, written.map(|()| length).map_err(Error::from))
+}
+
+extern "stdcall" fn get_temp_path(size: u32, to: Address) -> u32 {
+    give(to, size, |place, size| temporary::get_temp_path(size, place))
+}
+
+extern "stdcall" fn get_temp_file_name(folder: Address, prefix: Address, number: u32, to: Address) -> u32 {
+    let [folder, prefix] = [folder, prefix].map(narrow);
+    give(to, files::MAX_PATH, |place, _| temporary::get_temp_file_name(folder.at(), prefix.at(), number, place))
+}
+
+extern "stdcall" fn get_volume_information(
+    root: Address,
+    name: Address,
+    name_size: u32,
+    serial: Address,
+    longest_name: Address,
+    flags: Address,
+    system: Address,
+    system_size: u32,
+) -> i32 {
+    let root = narrow(root);
+    let ask = |name, name_size, system, system_size| {
+        let numbers = (serial, longest_name, flags);
+        drives::get_volume_information(root.at(), name, name_size, numbers.0, numbers.1, numbers.2, system, system_size)
+    };
+    let none = Address(0);
+    let mut result = ask(none, 0, none, 0);
+    if result != FALSE && name != none {
+        result = give(name, name_size, |place, size| ask(place, size, none, 0).cast_unsigned()).cast_signed();
+    }
+    if result != FALSE && system != none {
+        result = give(system, system_size, |place, size| ask(none, 0, place, size).cast_unsigned()).cast_signed();
+    }
+    result
 }

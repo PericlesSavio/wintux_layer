@@ -73,7 +73,7 @@ fn description(device: [u8; 16]) -> [u8; DESCRIPTION_SIZE] {
     const DRAWS_IN_CARD: u32 = 0x8_0000;
     /// Both of the older descriptions start with four numbers of which only the last one is here.
     const MOVED: usize = 40;
-    let old = d3d::device_description(true);
+    let old = d3d::device_description();
     let mut new = [0; DESCRIPTION_SIZE];
     let is_card = if device == CARD_DEVICE { DRAWS_IN_CARD } else { 0 };
     let mut set = |at: usize, number: u32| new[at..at + 4].copy_from_slice(&number.to_le_bytes());
@@ -334,7 +334,7 @@ extern "stdcall" fn draw_primitive(
     count: u32,
     _flags: u32,
 ) -> u32 {
-    code(d3d_draw::draw(device, kind, Corners { format, from: corners, count, size: None }, None))
+    code(d3d_draw::draw(device, kind, Corners { format, from: corners, count, size: None, flags: 0 }, None))
 }
 
 /// The same, with the corners in the order of a list of numbers of 16 bits.
@@ -348,6 +348,6 @@ extern "stdcall" fn draw_indexed(
     order_count: u32,
     _flags: u32,
 ) -> u32 {
-    let corners = Corners { format, from: corners, count, size: None };
+    let corners = Corners { format, from: corners, count, size: None, flags: 0 };
     code(d3d_draw::draw(device, kind, corners, Some(Order { from: order, count: order_count, first: 0 })))
 }

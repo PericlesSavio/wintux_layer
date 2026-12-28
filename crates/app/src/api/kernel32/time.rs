@@ -85,7 +85,7 @@ fn move_time(from: Address, to: Address, way: i64) -> i32 {
     success(convert())
 }
 
-extern "stdcall" fn get_date_format(
+pub extern "stdcall" fn get_date_format(
     language: u32,
     flags: u32,
     moment: Address,

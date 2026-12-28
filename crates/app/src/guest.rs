@@ -108,11 +108,9 @@ impl Address {
 
     /// Reads numbers that come one after the other, as in most structures of Windows.
     pub fn read_numbers<const COUNT: usize>(self) -> Result<[u32; COUNT], BadAddress> {
-        let mut numbers = [0; COUNT];
-        for (offset, number) in (0..).step_by(4).zip(&mut numbers) {
-            *number = self.after(offset)?.read_u32()?;
-        }
-        Ok(numbers)
+        let mut bytes = [[0; 4]; COUNT];
+        self.read(bytes.as_flattened_mut())?;
+        Ok(bytes.map(u32::from_le_bytes))
     }
 
     pub fn write_numbers(self, numbers: &[u32]) -> Result<(), BadAddress> {

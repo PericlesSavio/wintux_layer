@@ -6,7 +6,7 @@
 use wintux_core::uuid;
 
 use crate::api::com::{Failure, code, unsupported};
-use crate::api::{Export, amstream, ddraw, dplayx, dsound, export, quartz};
+use crate::api::{Export, amstream, ddraw, dplayx, dsound, export, quartz, shell_link};
 use crate::guest::Address;
 use crate::state;
 
@@ -21,6 +21,9 @@ pub fn exports() -> Vec<Export> {
         export("CoTaskMemFree", 4, co_task_mem_free as extern "stdcall" fn(_)),
         export("CoInitialize", 4, co_initialize as extern "stdcall" fn(_) -> _),
         export("OleInitialize", 4, co_initialize as extern "stdcall" fn(_) -> _),
+        export("CoDisconnectObject", 8, disconnect as extern "stdcall" fn(_, _) -> _),
+        export("StringFromCLSID", 8, text_of_class as extern "stdcall" fn(_, _) -> _),
+        export("StringFromGUID2", 12, write_class as extern "stdcall" fn(_, _, _) -> _),
         export("OleUninitialize", 0, co_uninitialize as extern "stdcall" fn()),
         export("CoUninitialize", 0, co_uninitialize as extern "stdcall" fn()),
     ]
@@ -92,6 +95,7 @@ extern "stdcall" fn co_create_instance(
     code(class.read(&mut id).and_then(|()| to.write_u32(0)).map_err(Failure::from).and_then(|()| {
         match id {
             dplayx::LOBBY_CLASS => return dplayx::new_lobby(to),
+            shell_link::CLASS => return shell_link::give(interface, to),
             dplayx::PLAY_CLASS => return dplayx::new_play(to),
             ddraw::CLASS | ddraw::CLASS7 => return ddraw::new_draw(interface, to),
             dsound::CLASS => return dsound::new_device(to),
@@ -103,4 +107,32 @@ extern "stdcall" fn co_create_instance(
         unsupported(&format!("COM class {name}"));
         Err(CLASS_NOT_REGISTERED)
     }))
+}
+
+/// No other program uses the objects.
+extern "stdcall" fn disconnect(_object: u32, _reserved: u32) -> u32 {
+    0
+}
+
+/// The number of a class between braces, with its zero.
+fn wide_name(class: Address) -> Result<Vec<u8>, Failure> {
+    let mut id = [0; 16];
+    class.read(&mut id)?;
+    Ok(format!("{{{}}}\0", uuid::write(&id).to_uppercase()).encode_utf16().flat_map(u16::to_le_bytes).collect())
+}
+
+/// In memory that the program gives back with `CoTaskMemFree`.
+extern "stdcall" fn text_of_class(class: Address, to: Address) -> u32 {
+    code(wide_name(class).and_then(|name| {
+        let block = state::get().heaps().take(u32::try_from(name.len()).unwrap_or(0))?;
+        Address(block).write(&name)?;
+        Ok(to.write_u32(block)?)
+    }))
+}
+
+/// Returns how many characters it wrote, with the zero.
+extern "stdcall" fn write_class(class: Address, to: Address, size: u32) -> u32 {
+    let Ok(name) = wide_name(class) else { return 0 };
+    let count = u32::try_from(name.len() / 2).unwrap_or(0);
+    if size >= count && to.write(&name).is_ok() { count } else { 0 }
 }

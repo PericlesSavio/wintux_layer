@@ -406,7 +406,11 @@ fn call_handler(handler: u32, record: Address, frame: u32, context: Address) -> 
     let mut link = [handlers, address_of(pass_on as *const ())];
     teb::set(teb::HANDLERS, address_of((&raw mut link).cast()));
     let answer = call_game(handler, [record.0, frame, context.0, other]);
-    teb::set(teb::HANDLERS, handlers);
+    // As in Windows, the list goes on after the newest frame that is there now. A handler of Delphi that raises the same
+    // exception again answers from the frame that it unwound to: the ones before it are done, and must not run again.
+    let newest = teb::get(teb::HANDLERS);
+    let next = if newest == teb::NO_HANDLER { None } else { Address(newest).read_u32().ok() };
+    teb::set(teb::HANDLERS, next.unwrap_or(handlers));
     // SAFETY: the variable is alive; the game wrote it through its address.
     (answer, unsafe { (&raw const other_frame).read_volatile() })
 }

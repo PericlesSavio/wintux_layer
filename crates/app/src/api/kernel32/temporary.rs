@@ -36,7 +36,7 @@ fn make_folder() -> Result<(), Error> {
 }
 
 /// Returns the size of the path without its zero, or the size needed with it.
-extern "stdcall" fn get_temp_path(size: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_temp_path(size: u32, to: Address) -> u32 {
     let needed = u32::try_from(TEMPORARY.len()).unwrap_or(u32::MAX);
     let answer = make_folder().and_then(|()| {
         if size < needed {
@@ -50,7 +50,7 @@ extern "stdcall" fn get_temp_path(size: u32, to: Address) -> u32 {
 
 /// The name of a file in a folder: three letters of a prefix, a number in hexadecimal and `.TMP`. With the number
 /// zero, a number that no file has is chosen and the file is made, empty. Returns the number.
-extern "stdcall" fn get_temp_file_name(folder: Address, prefix: Address, number: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_temp_file_name(folder: Address, prefix: Address, number: u32, to: Address) -> u32 {
     /// Where the numbers that are chosen start, as Windows does from the time.
     static NEXT: AtomicU16 = AtomicU16::new(0);
     let make = || {

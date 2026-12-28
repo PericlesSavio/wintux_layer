@@ -48,7 +48,7 @@ pub fn read_name(name: Address) -> Result<Name, Error> {
     }
 }
 
-extern "stdcall" fn find_resource_a(module: u32, name: Address, kind: Address) -> u32 {
+pub extern "stdcall" fn find_resource_a(module: u32, name: Address, kind: Address) -> u32 {
     let found = read_name(kind).and_then(|kind| find_resource(module, &kind, &read_name(name)?));
     value_or(0, found.map(|found| found.0))
 }

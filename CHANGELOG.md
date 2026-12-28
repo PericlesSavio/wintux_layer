@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.5.0 - 2026-12-28
+
+- Without a game, the window shows the games that were already played, with their icons, instead of a black screen.
+  There, each one is opened, has its profile changed or deleted, is renamed, tells its properties, or is
+  taken out of the grid, which also deletes its profile.
+- The menu is always complete. What needs a game that runs is gray without one.
+- A name is changed in the window itself, with the keyboard or the mouse, and has up to three lines under its icon.
+- A game of MS-DOS is refused with a message that says so, also after its installer ran.
+- **Close the game** ends the game and returns to that window. The games played last are not in the menu any more: they
+  are the first ones in the window.
+- **Save options** is now **Save the profile of the game**, and there is **Delete the profile of the game**.
+- The volume, the full screen and the pointer that new games start with can be chosen, in the menu without a game.
+- Direct3D of DirectX 6 places the corners that a game gives in its own world, cuts what is behind the eye, and lights
+  them with materials and lights: points, cones and from one side.
+- Games are told that there is a card for Direct3D, and what it can do. With `Software3D=No` in its `Revenant.ini`,
+  Revenant uses it: the flames of the candles have no black box behind them, and "Use Enhanced 3D Lighting" can be
+  chosen in its options.
+- Small letters of TrueType fonts, such as the ones that games ask for as Arial and Tahoma, are even and whole: the
+  programs inside the fonts, which fit the strokes to the dots at each size, are run. Texts may be a little wider or
+  narrower than before, as in Windows.
+- Anachronox, in its version of GOG, and Mayday: Conflict Earth are playable.
+- OpenGL 1.1 exists (`opengl32.dll`), drawn by the processor: matrices, textures, depth, mixed colors, fog, corners from
+  arrays and reading the screen. Lights, lists and places in textures that are made by OpenGL are not there yet: a
+  function that is missing ends the program with its name, but only when it is called.
+- Drawing in 3D takes less time: it uses SSE2, where the computer has it, and textures alone, layers of light and fog
+  have quicker ways.
+- Two triangles that share a side leave no line between them when the side goes far out of the screen.
+- Programs may write over the first bytes of a function of Windows, to be called in its place, as some patches do.
+- Installers made with Inno Setup 5, tested with the ones of Anachronox and Caesar II (GOG), are opened as a game is:
+  the window asks first, installs beside the installer or in another folder that is chosen, without the windows of the
+  installer, which are not drawn, and puts the game in the grid. They also run from a terminal, when they are asked to
+  show nothing (`/VERYSILENT`).
+- A program can start another one, and wait for its end (`CreateProcess`, `WinExec`). The other one runs in a `wintux`
+  of its own, with the same `C:`, and is not one more game of the window.
+- The videos of Duck TrueMotion 1 of 16 bits (`DUCK` and `PVEZ`) are shown, without the codec that came with the game.
+- DLLs are also looked for in `C:\WINDOWS\SYSTEM`, where installers put the ones that games share.
+- Texts with tabs are drawn (`TabbedTextOut`), and the mixer tells its details (`mixerGetDevCaps`).
+- The music of the disc says which format of times is in use.
+- An exception that a program made with Delphi raises again does not go back to handlers that already ended.
+- Programs that ask for a later Windows than the 98 are told that this is Windows XP.
+- The lists of Windows, alone or in a box, keep their texts and which one is chosen. They are not drawn.
+- The texts of 16 bits (`W`) are accepted by more than 80 other functions. The ones that convert texts know UTF-8 and
+  the code page 1250, the one of Central Europe.
+- Programs can draw in bitmaps of 2 and 16 colors in their own memory.
+- A window whose procedure was in a library that is gone does not stop the program.
+
 ## 0.4.3 - 2026-12-27
 
 - Revenant shows the descriptions of the items, which were empty: `DrawText` cut its text in the wrong place when the

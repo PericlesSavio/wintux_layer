@@ -55,7 +55,7 @@ pub enum Error {
     BadSection(u32),
 }
 
-const ONLY: &str = "For now, only 32-bit Windows programs are supported";
+const ONLY: &str = "Only 32-bit Windows programs are supported";
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

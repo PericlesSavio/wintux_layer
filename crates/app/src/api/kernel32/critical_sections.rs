@@ -3,6 +3,7 @@
 
 use std::sync::atomic::Ordering;
 
+use crate::api::error::TRUE;
 use crate::api::{Export, export};
 use crate::guest::{Address, BadAddress};
 use crate::linux;
@@ -14,6 +15,7 @@ pub fn exports() -> Vec<Export> {
         export("DeleteCriticalSection", 4, delete as extern "stdcall" fn(_) -> _),
         export("EnterCriticalSection", 4, enter as extern "stdcall" fn(_) -> _),
         export("InitializeCriticalSection", 4, initialize as extern "stdcall" fn(_) -> _),
+        export("InitializeCriticalSectionAndSpinCount", 8, initialize_with_spin as extern "stdcall" fn(_, _) -> _),
         export("LeaveCriticalSection", 4, leave as extern "stdcall" fn(_) -> _),
     ]
 }
@@ -48,6 +50,12 @@ extern "stdcall" fn initialize(section: Address) {
     must_work(section.write(&[0; SIZE]));
     // Windows counts from minus one.
     must_work(aligned(section).after(LOCK_COUNT).and_then(|count| count.write_u32(u32::MAX)));
+}
+
+/// How many times to try before sleeping makes no difference.
+extern "stdcall" fn initialize_with_spin(section: Address, _times: u32) -> i32 {
+    initialize(section);
+    TRUE
 }
 
 extern "stdcall" fn delete(section: Address) {

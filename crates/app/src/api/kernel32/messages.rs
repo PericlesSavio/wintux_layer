@@ -27,7 +27,7 @@ const WIDTH: u32 = 0xFF;
 const MAX_TEXT: u32 = 0x1_0000;
 
 /// Returns the length of the text, without its final zero. The language does not matter: there is only English.
-extern "stdcall" fn format_message(
+pub extern "stdcall" fn format_message(
     flags: u32,
     source: Address,
     code: u32,

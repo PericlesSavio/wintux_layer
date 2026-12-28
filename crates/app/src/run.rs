@@ -8,17 +8,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use wintux_core::path::WindowsPath;
-use wintux_core::settings::{CD, DISC_IN_REGISTRY, HIDE_POINTER, VOLUME, Value, WINDOW, yes_or_no};
+use wintux_core::path::{Drive, WindowsPath};
+use wintux_core::settings::{CD, DISC_IN_REGISTRY, HIDE_POINTER, NAME, VOLUME, Value, WINDOW, yes_or_no};
 use wintux_core::sound::Volume;
 use wintux_core::{command_line, text};
 
+use crate::api::kernel32::child::{self, Parent};
 use crate::cli::Options;
 use crate::folder::{Disc, GameFolder};
 use crate::guest::Address;
 use crate::linux::Access;
 use crate::memory::Memory;
 use crate::report::Report;
+use crate::settings::Section;
 use crate::state::{self, Program};
 use crate::thread::{self, Start};
 use crate::{capture, exception, modules, settings, window};
@@ -30,9 +32,32 @@ pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<I
     let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
         return Err("this is not a file".to_owned());
     };
-    let path = WindowsPath { parts: vec![known_text(name)?], ..WindowsPath::default() };
+    // An installer that was opened as a game is, with nothing said to it.
+    if arguments.is_empty()
+        && options.capture.is_none()
+        && !child::is_child()
+        && window::has_screen()
+        && window::install::is_installer(&file)
+    {
+        let Err(error) = choose_game(Some(&file));
+        return Err(error.to_string());
+    }
+    let parent = Parent::find();
+    // The installer is in the drive of the CD, as it was sold, and the game goes to the folder that the user chose.
+    let destination = window::installs_in().filter(|_| parent.is_none());
+    let folder = parent.as_ref().map(|parent| &parent.folder).or(destination.as_ref()).map_or(folder, PathBuf::as_path);
+    let path = match &parent {
+        Some(_) => GameFolder::new(folder.to_owned(), None).windows_path(&file).ok_or("it is not in the folder")?,
+        None => {
+            let drive = if destination.is_some() { Drive::Disc } else { Drive::Game };
+            WindowsPath { drive, parts: vec![known_text(name)?] }
+        }
+    };
     let known = arguments.iter().map(|argument| known_text(argument)).collect::<Result<Vec<_>, _>>()?;
-    let line = command_line::join(&path.to_string(), known.iter().map(String::as_str));
+    let line = match &parent {
+        Some(parent) => parent.line.clone(),
+        None => command_line::join(&path.to_string(), known.iter().map(String::as_str)),
+    };
 
     let (disc, in_window, volume, disc_in_registry, hide_pointer) = choose(&options, &file, folder)?;
     window::set_hides_pointer(hide_pointer);
@@ -46,13 +71,17 @@ pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<I
         stack_size: OnceLock::new(),
         command_line: OnceLock::new(),
     };
-    let folder = GameFolder::new(folder.to_owned(), disc.map(|(disc, _)| disc));
+    let root = folder.to_owned();
+    let folder = GameFolder::new(root.clone(), disc.map(|(disc, _)| disc));
     state::start(program, folder, Report::new(options.with_report), options.capture);
     state::get().sound().volume = volume;
     crate::api::advapi32::decide_disc_in_registry(disc_in_registry);
-    if let Some(folder) = file.parent() {
-        crate::api::advapi32::load(folder);
+    if let Some(parent) = &parent
+        && let Ok(current) = WindowsPath::parse(&parent.current, &WindowsPath::default())
+    {
+        *state::get().current_folder() = current;
     }
+    crate::api::advapi32::load(&root);
     if !crate::api::advapi32::ask_game_key() {
         std::process::exit(0);
     }
@@ -71,11 +100,11 @@ pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<I
     thread::run_first(Start { function: loaded.entry, argument: 0, stack_size: loaded.stack_size })
 }
 
-/// Shows the window without a game, for the user to choose one. Returns only if there is no window.
-pub fn choose_game() -> io::Result<Infallible> {
+/// Shows the window without a game, for the user to choose one, or to install one. Returns only if there is no window.
+pub fn choose_game(installer: Option<&Path>) -> io::Result<Infallible> {
     let program = Program { in_window: true, ..Program::default() };
     state::start(program, GameFolder::new(PathBuf::new(), None), Report::new(false), None);
-    window::run()
+    window::run(installer)
 }
 
 /// The disc with its path, whether the game is in a window, its volume, what the user decided of the fix of the disc
@@ -88,7 +117,7 @@ fn choose(options: &Options, program: &Path, folder: &Path) -> Result<Chosen, St
         save(options, program)?;
     }
     let file = settings::File::open().and_then(|file| file.map_err(|error| eprintln!("wintux: {error}")).ok());
-    let saved = file.as_ref().map(|file| file.settings(program)).unwrap_or_default();
+    let saved = file.as_ref().map(|file| file.settings(&Section::of(program))).unwrap_or_default();
     let disc = match (&options.disc, file, saved.cd) {
         (Some(disc), ..) => {
             let disc = absolute(disc)?;
@@ -110,28 +139,51 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 fn save(options: &Options, program: &Path) -> Result<(), String> {
     // The game may be opened from anywhere later, so the links in its path are not part of what is saved.
     let program = program.canonicalize().map_err(|error| error.to_string())?;
+    let file = save_in(options, &Section::of(&program))?;
+    eprintln!("wintux: saved for this game in {}", file.display());
+    Ok(())
+}
+
+/// As `save`, where the settings of a game are, or the ones of new games. Returns the file.
+pub fn save_in(options: &Options, section: &Section) -> Result<PathBuf, String> {
     let mut file = settings::File::open().ok_or("there is no folder for the settings: HOME is not set")??;
     if let Some(disc) = &options.disc {
         let disc = absolute(disc)?;
         // One that does not work is not saved.
         Disc::open(&disc)?;
-        file.set(&program, CD, disc.as_os_str())?;
+        file.set(section, CD, disc.as_os_str())?;
     }
     if let Some(window) = options.window {
-        file.set(&program, WINDOW, yes_or_no(window).as_ref())?;
+        file.set(section, WINDOW, yes_or_no(window).as_ref())?;
     }
     if let Some(volume) = options.volume {
-        file.set(&program, VOLUME, volume.to_string().as_ref())?;
+        file.set(section, VOLUME, volume.to_string().as_ref())?;
     }
     if let Some(is_on) = options.disc_in_registry {
-        file.set(&program, DISC_IN_REGISTRY, yes_or_no(is_on).as_ref())?;
+        file.set(section, DISC_IN_REGISTRY, yes_or_no(is_on).as_ref())?;
     }
     if let Some(is_hidden) = options.hide_pointer {
-        file.set(&program, HIDE_POINTER, yes_or_no(is_hidden).as_ref())?;
+        file.set(section, HIDE_POINTER, yes_or_no(is_hidden).as_ref())?;
     }
     file.save()?;
-    eprintln!("wintux: saved for this game in {}", file.path.display());
-    Ok(())
+    Ok(file.path)
+}
+
+/// Saves how the user calls a game. Without a name, it is the one of its folder again.
+pub fn rename(section: &Section, name: &str) -> Result<(), String> {
+    let mut file = settings::File::open().ok_or("there is no folder for the settings: HOME is not set")??;
+    match name {
+        "" => file.unset(section, NAME),
+        name => file.set(section, NAME, name.as_ref())?,
+    }
+    file.save()
+}
+
+/// Forgets what is saved for a game, which then has what new games have. Without its section it is not in the grid.
+pub fn delete_profile(section: &Section, keeps_section: bool) -> Result<(), String> {
+    let mut file = settings::File::open().ok_or("there is no folder for the settings: HOME is not set")??;
+    file.clear(section, keeps_section);
+    file.save()
 }
 
 /// Saves how the game is now: its volume, its window, its pointer and, if it was asked for, its disc.

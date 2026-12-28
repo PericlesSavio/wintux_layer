@@ -1,5 +1,6 @@
 //! Small pieces of code, in the memory of the game, that stand for a function of Windows: one that does not exist yet,
-//! which ends the program with an explanation when called, or one whose calls are being recorded for `--report`.
+//! which ends the program with an explanation when called, one whose calls are being recorded for `--report`, or any
+//! other one, since some programs write over its first bytes to be called in its place.
 
 use std::arch::naked_asm;
 use std::collections::BTreeMap;
@@ -10,7 +11,7 @@ use crate::memory;
 use crate::report;
 use crate::state;
 
-/// Each stub is `push number; jmp function`, padded.
+/// Each stub is `push number; jmp function`, or only the jump, padded.
 const STUB_SIZE: u32 = 16;
 const BLOCK_SIZE: u32 = 0x1_0000;
 
@@ -24,22 +25,29 @@ pub struct Stubs {
 impl Stubs {
     /// The address that stands for a function that does not exist.
     pub fn missing(&mut self, function: String) -> Result<u32, memory::Error> {
-        self.get(function, called_missing as *const (), |name| state::get().report.add_missing(name))
+        self.get(function, code_address(called_missing as *const ()), |name| {
+            Some(state::get().report.add_missing(name))
+        })
     }
 
     /// The address that records each call to a function and then goes to it.
     pub fn recorded(&mut self, function: String, address: u32, argument_count: usize) -> Result<u32, memory::Error> {
-        self.get(function, called_recorded as *const (), |name| {
-            state::get().report.add_recorded(name, address, argument_count)
+        self.get(function, code_address(called_recorded as *const ()), |name| {
+            Some(state::get().report.add_recorded(name, address, argument_count))
         })
+    }
+
+    /// The address that only goes to a function.
+    pub fn direct(&mut self, function: String, address: u32) -> Result<u32, memory::Error> {
+        self.get(function, address, |_| None)
     }
 
     /// The same function always has the same address, as programs expect.
     fn get(
         &mut self,
         function: String,
-        target: *const (),
-        number: impl FnOnce(&str) -> u32,
+        target: u32,
+        number: impl FnOnce(&str) -> Option<u32>,
     ) -> Result<u32, memory::Error> {
         if let Some(&address) = self.by_name.get(&function) {
             return Ok(address);
@@ -54,16 +62,24 @@ impl Stubs {
         self.free.start += STUB_SIZE;
         const PUSH: u8 = 0x68;
         const JUMP: u8 = 0xE9;
-        let mut code = vec![PUSH];
-        code.extend(number(&function).to_le_bytes());
+        let mut code = Vec::new();
+        let mut end = address + 5;
+        if let Some(number) = number(&function) {
+            code.push(PUSH);
+            code.extend(number.to_le_bytes());
+            end += 5;
+        }
         code.push(JUMP);
         // The distance is counted from the end of the instruction.
-        let distance = u32::try_from(target.addr()).unwrap_or_default().wrapping_sub(address + 10);
-        code.extend(distance.to_le_bytes());
+        code.extend(target.wrapping_sub(end).to_le_bytes());
         Address(address).write(&code).map_err(|BadAddress| memory::Error::InvalidAddress)?;
         self.by_name.insert(function, address);
         Ok(address)
     }
+}
+
+fn code_address(function: *const ()) -> u32 {
+    u32::try_from(function.addr()).unwrap_or_default()
 }
 
 /// Arrives here with the number and the return address on the stack, which become the arguments.

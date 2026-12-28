@@ -219,6 +219,8 @@ impl X11 {
         const ERROR: u8 = 0;
         const BUTTON_PRESS: u8 = 4;
         const BUTTON_RELEASE: u8 = 5;
+        /// How far each step of the wheel goes.
+        const WHEEL: i32 = 60;
         const MOTION: u8 = 6;
         const MOUSE_LEFT: u8 = 8;
         const LEFT: u8 = 10;
@@ -227,6 +229,8 @@ impl X11 {
         const FROM_ANOTHER_PROGRAM: u8 = 33;
         /// The mouse only went to a window inside of this one.
         const TO_INSIDE: u8 = 2;
+        const SHIFT: u16 = 0x01;
+        const CAPS_LOCK: u16 = 0x02;
         const CONTROL: u16 = 0x04;
         const ALT: u16 = 0x08;
         const NUM_LOCK: u16 = 0x10;
@@ -243,6 +247,8 @@ impl X11 {
                     is_down,
                     modifiers,
                     has_num_lock: state & NUM_LOCK != 0,
+                    has_shift: state & SHIFT != 0,
+                    has_caps_lock: state & CAPS_LOCK != 0,
                 })
             }
             BUTTON_PRESS | BUTTON_RELEASE => {
@@ -250,6 +256,10 @@ impl X11 {
                     1 => Button::Left,
                     2 => Button::Middle,
                     3 => Button::Right,
+                    // The wheel, up and down.
+                    4 | 5 if is_down => {
+                        return Ok(Some(Event::Wheel(if event[1] == 4 { -WHEEL } else { WHEEL })));
+                    }
                     _ => return Ok(None),
                 };
                 Some(Event::Button { button, is_down, x: at(24)?, y: at(26)? })

@@ -141,6 +141,32 @@ unsafe extern "C" fn ignore(record: *mut u32, _: u32, _: *mut u32, _: u32) -> u3
     CONTINUE_SEARCH
 }
 
+/// Unwinds to its own frame and then does not handle the exception, as the handlers of Delphi that raise it again.
+unsafe extern "C" fn pass_after_unwinding(record: *mut u32, frame: u32, _: *mut u32, _: u32) -> u32 {
+    // SAFETY: Windows gives the record and the frame, which is still in the stack.
+    unsafe {
+        if *record.add(1) & 6 == 0 {
+            RtlUnwind(frame, 0, record, 0);
+            // The exception itself is not an unwind for the handlers that come next.
+            *record.add(1) &= !6;
+        }
+    }
+    CONTINUE_SEARCH
+}
+
+extern "C" fn write_and_pass(address: u32) {
+    extern "C" fn inner() {
+        extern "C" fn innermost() {
+            write_to(0x30);
+        }
+        // SAFETY: the handler has the right type.
+        unsafe { guarded(innermost, ignore) };
+    }
+    check("argument of the second", address == 6);
+    // SAFETY: the handler has the right type.
+    unsafe { guarded(inner, pass_after_unwinding) };
+}
+
 /// Runs one instruction that fails, with its size in EBX, and checks that the rest of the registers survived.
 macro_rules! failing {
     ($name:literal, $size:literal, $eax:expr, $ecx:expr, $($code:literal),+) => {{
@@ -265,6 +291,8 @@ extern "C" fn start() -> ! {
         check("no handler was called for that", read_volatile(&raw const UNWOUND) == 0);
         check("leave three functions", catching(write_with_handlers, 5) == 0xC000_0005);
         check("both handlers were told", read_volatile(&raw const UNWOUND) == 2);
+        check("leave after another unwind", catching(write_and_pass, 6) == 0xC000_0005);
+        check("the first handler was told once", read_volatile(&raw const UNWOUND) == 3);
         check("call to nothing", catching(call_nothing, 0) == 0xC000_0005);
         check("raise", catching(raise, 0xE06D_7363) == 0xE06D_7363);
         check("raise that cannot continue", catching(raise_final, 0xE000_0002) == 0xE000_0002);

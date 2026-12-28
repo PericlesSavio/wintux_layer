@@ -5,9 +5,11 @@ Layer implements only its calls to Windows. It is not an emulator, and not a rep
 
 ![BHunter (1999) running in a window of WinTux Layer, with its menu bar](screenshots/bhunter.png)
 
+![The window without a game, with the games that were already played](screenshots/grid.png)
+
 ## Compatibility
 
-**39 games are playable: see the
+**41 games are playable: see the
 [compatibility list](https://github.com/PericlesSavio/wintux_layer/blob/main/docs/COMPATIBILITY.md)**, with what each one
 needs and what is missing. Other games are likely to stop at something that is not implemented yet.
 
@@ -23,7 +25,7 @@ tested and reviewed by the author.
 
 ## Use
 
-    wintux                                       # opens a window, where a game is chosen in the menu
+    wintux                                       # opens a window with your games, where one is chosen
     wintux GAME.EXE                              # plays, in a window whose size can be changed
     wintux --cd GAME.ISO GAME.EXE                # the same, with the disc of the game, an image or a folder, in drive D:
     wintux --full-screen GAME.EXE                # plays, in the full screen
@@ -38,8 +40,14 @@ for the game, and so is everything after `--`.
 
 ### In the window
 
-- The menu, in English, Portuguese or Spanish, opens a game (also one of the last played), chooses its disc, and changes
-  the sound, the screen, the fixes and the shortcuts.
+- The menu, in English, Portuguese or Spanish, opens a game, chooses its disc, and changes the sound, the screen, the
+  fixes and the shortcuts. **Close the game** returns to the games. What needs a game that runs is gray without one.
+- Without a game, the window shows the ones that were already played, with their icons, the last ones first. A click or
+  the arrows choose one, two clicks or Enter open it, and the right button has its menu, which also renames it, as F2
+  does, and tells its properties. A name is only for WinTux Layer: the folder of the game stays as it is. **Take out of
+  the grid** also deletes the profile of the game, and never its files.
+- An installer of GOG made with Inno Setup 5 can be opened as a game: the window asks first, installs the game beside it
+  or in another folder, and puts it in the grid. See [Installed games](docs/COMPATIBILITY.md#installed-games).
 - Shortcuts, which the game does not see: `Alt+Enter` full screen, `PageUp` and `PageDown` volume, `Delete` mute, `F12`
   a picture of the screen, in the folder `wintux` of your pictures. Other keys can be chosen in the menu **Shortcuts**.
 - Closing the window asks the game to close, so that it can save; closing it again ends it at once.
@@ -68,16 +76,23 @@ FluidR3 GM, from the package `fluid-soundfont-gm` (`soundfont-fluid` in Arch), o
 
 ## Settings
 
-Each game has a section in `~/.config/wintux/games.conf`, written by `--save` and when the game ends, and editable:
+Each game has its profile: its name, the disc, the volume, the screen, the pointer and the fixes. It is saved when the
+game ends, or by **Save the profile of the game** and `--save`. In the grid, the menus change the profile of the game
+that is chosen or, without one, what new games start with. **Delete the profile of the game** returns it to that, and
+keeps its name. The profiles are in `~/.config/wintux/games.conf`, which can be edited:
+
+    [new games]
+    volume = 50
 
     [/home/user/games/Game.exe]
+    name = The Game
     cd = /home/user/discs/Game.iso
     window = no
     volume = 27
     hide-pointer = yes
 
 `hide-pointer`, also in the menu **Screen**, hides the pointer of the system over games that draw their own. The command
-line wins over this file.
+line wins over this file, and the profile of a game over `[new games]`.
 
 The shortcuts are in `~/.config/wintux/shortcuts.conf`, for all the games. What a game keeps in the registry of Windows
 is written beside its program, in `wintux.reg`, in the format of the `.reg` files; the programs of a folder share it.
@@ -112,7 +127,7 @@ GPL-3.0-or-later. See [LICENSE](LICENSE). The letters of the menu, and the small
 [Spleen](https://github.com/fcambus/spleen), by Frederic Cambus, with [its own
 license](assets/fonts/spleen-LICENSE.txt). The TrueType fonts that games ask for, and do not bring, are drawn with
 [Liberation Sans](https://github.com/liberationfonts/liberation-fonts), under the [SIL Open Font
-License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media Video 9, of VP3 and of Indeo 3 are from
-[FFmpeg](https://ffmpeg.org), under the LGPL, version 2.1 or later.
+License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media Video 9, VP3, Indeo 3 and
+TrueMotion 1 are from [FFmpeg](https://ffmpeg.org), under the LGPL, version 2.1 or later.
 
 Copyright (C) 2026 Péricles S.

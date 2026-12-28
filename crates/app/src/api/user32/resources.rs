@@ -27,7 +27,7 @@ fn find(module: u32, kind: u32, name: u32) -> Result<(Address, u32), Error> {
 }
 
 /// Copies a text, cut to `size` with its final zero, and returns its length.
-extern "stdcall" fn load_string(module: u32, number: u32, to: Address, size: i32) -> i32 {
+pub extern "stdcall" fn load_string(module: u32, number: u32, to: Address, size: i32) -> i32 {
     // Only the lower half is used, as in Windows.
     let [low, high, ..] = number.to_le_bytes();
     let number = u16::from_le_bytes([low, high]);

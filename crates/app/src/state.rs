@@ -246,6 +246,7 @@ pub enum Object {
     /// The path of a key of the registry.
     Key(Arc<str>),
     Thread(Arc<Thread>),
+    Process(Arc<crate::api::kernel32::child::Child>),
     Mapping(Arc<crate::file::Mapping>),
     SharedMemory(Arc<crate::api::kernel32::mapping::SharedMemory>),
 }

@@ -1,6 +1,9 @@
 //! The registry; the rest of the library is in `crypt`. Each game has its own, kept beside it in `wintux.reg`, which starts empty. These functions return
 //! the error instead of leaving it for `GetLastError`.
 
+mod rights;
+mod wide;
+
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +40,8 @@ pub fn exports() -> Vec<Export> {
         export("RegSetValueExA", 24, set_value as extern "stdcall" fn(_, _, _, _, _, _) -> _),
     ];
     exports.extend(crypt::exports());
+    exports.extend(rights::exports());
+    exports.extend(wide::exports());
     exports
 }
 
@@ -47,7 +52,7 @@ const MAX_DATA: u32 = 0x10_0000;
 const STRING: u32 = 1;
 
 /// The user of Linux, when the game can write that name. Games use it as the name of the player.
-extern "stdcall" fn get_user_name(to: Address, size: Address) -> i32 {
+pub extern "stdcall" fn get_user_name(to: Address, size: Address) -> i32 {
     const OTHER: &str = "Player";
     let user = std::env::var("USER").ok().filter(|user| !user.is_empty() && user.len() < 64);
     let name = user.as_deref().and_then(text::encode).or_else(|| text::encode(OTHER)).unwrap_or_default();
@@ -239,7 +244,7 @@ fn give_key(path: String, to: Address) -> Result<(), Error> {
     Ok(to.write_u32(key)?)
 }
 
-extern "stdcall" fn create_key(
+pub extern "stdcall" fn create_key(
     parent: u32,
     name: Address,
     _reserved: u32,
@@ -265,7 +270,7 @@ extern "stdcall" fn create_key(
     }))
 }
 
-extern "stdcall" fn open_key(parent: u32, name: Address, _options: u32, _access: u32, to: Address) -> u32 {
+pub extern "stdcall" fn open_key(parent: u32, name: Address, _options: u32, _access: u32, to: Address) -> u32 {
     code(path_of(parent).and_then(|parent| {
         let path = registry::join(&parent, &read_name(name)?);
         if is_fixed_key(&path) || known::settings().exists(&path) {
@@ -319,7 +324,7 @@ extern "stdcall" fn close_key(key: u32) -> u32 {
     }))
 }
 
-extern "stdcall" fn set_value(key: u32, name: Address, _reserved: u32, kind: u32, data: Address, size: u32) -> u32 {
+pub extern "stdcall" fn set_value(key: u32, name: Address, _reserved: u32, kind: u32, data: Address, size: u32) -> u32 {
     code(path_of(key).and_then(|path| {
         if size > MAX_DATA {
             return Err(Error::INVALID_PARAMETER);
@@ -332,7 +337,7 @@ extern "stdcall" fn set_value(key: u32, name: Address, _reserved: u32, kind: u32
     }))
 }
 
-extern "stdcall" fn delete_value(key: u32, name: Address) -> u32 {
+pub extern "stdcall" fn delete_value(key: u32, name: Address) -> u32 {
     code(path_of(key).and_then(|path| {
         let name = read_name(name)?;
         let was_there = state::get().registry().remove(&path, &name);
@@ -340,7 +345,7 @@ extern "stdcall" fn delete_value(key: u32, name: Address) -> u32 {
     }))
 }
 
-extern "stdcall" fn query_value(
+pub extern "stdcall" fn query_value(
     key: u32,
     name: Address,
     _reserved: u32,

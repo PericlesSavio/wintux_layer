@@ -72,7 +72,10 @@ extern "C" fn start() -> ! {
         check("times in minutes", mciSendCommandA(device, PLAY, FROM | TO, play.as_mut_ptr()) == 293);
         let mut set = [0, TRACK_TIMES, 0];
         check("times in tracks", mciSendCommandA(device, SET, TIME_FORMAT | 2, set.as_mut_ptr()) == 0);
-        let mut status = [0, 0, 7, 0];
+        let mut status = [0, 0, 6, 0];
+        let answer = mciSendCommandA(device, 0x814, 0x100, status.as_mut_ptr());
+        check("the format of times", answer == 0 && status[1] == TRACK_TIMES);
+        status[2] = 7;
         check("ready", mciSendCommandA(device, 0x814, 0x102, status.as_mut_ptr()) == 0 && status[1] == 1);
         status[2] = 3;
         check("tracks", mciSendCommandA(device, 0x814, 0x102, status.as_mut_ptr()) == 0 && status[1] == 3);

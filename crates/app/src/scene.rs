@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 use wintux_core::pixels::Format;
-use wintux_core::raster::{Canvas, Corner, Limits, Painter, Point, Style, Texture};
+use wintux_core::raster::{Arithmetic, Canvas, Corner, Limits, Painter, Plain, Point, Style, Texture};
 
 use crate::display::Surface;
 use crate::guest::{Address, BadAddress};
+use crate::sse2::{self, Sse2};
 
 /// Something to draw, with everything as it was when the game asked for it.
 pub struct Drawing {
@@ -66,36 +67,75 @@ impl Scene {
         /// For less than this many points, another thread takes longer to start than to paint.
         const WORTH_A_THREAD: f32 = 40_000.0;
         const MOST_THREADS: usize = 8;
-        /// Rows that a thread takes at a time: few, because some parts of the screen have much more to paint.
-        const ROWS: u32 = 16;
-        let next = AtomicU32::new(0);
-        let work = || {
-            let mut painter = Painter::<P>::default();
-            let mut screen = Screen { colors, depths, bytes: Vec::new(), points: PhantomData };
-            loop {
-                let top = next.fetch_add(ROWS, Ordering::Relaxed);
-                if top >= colors.height {
-                    break;
-                }
-                for drawing in drawings {
-                    // Only a surface that is gone could fail, and there is nobody to tell.
-                    let _ = drawing.paint(&mut painter, &mut screen, &(top..top + ROWS));
-                }
-            }
-        };
         let points: f32 = drawings.iter().map(Drawing::size).sum();
         let most = thread::available_parallelism().map_or(1, usize::from).min(MOST_THREADS);
+        // The quick way needs a stack that is aligned, and the one of this thread is of the game: it only waits.
+        let is_quick = sse2::is_available();
+        let others = if points < WORTH_A_THREAD { 0 } else { most - usize::from(!is_quick) };
+        let next = AtomicU32::new(0);
         thread::scope(|scope| {
-            for _ in 1..most {
-                if points < WORTH_A_THREAD {
-                    break;
-                }
-                // Without another thread, this one does everything.
-                let _ = thread::Builder::new().spawn_scoped(scope, work);
+            let start = || {
+                let work = || paint_rows_on_our_stack::<P>(drawings, colors, depths, &next);
+                thread::Builder::new().spawn_scoped(scope, work).is_ok()
+            };
+            let started = (0..others).filter(|_| start()).count();
+            // Without another thread, this one does everything.
+            if !is_quick || started == 0 {
+                paint_rows::<P, Plain>(drawings, colors, depths, &next);
             }
-            work();
         });
     }
+}
+
+/// Paints some rows at a time, while there are any that no thread took.
+#[inline(always)]
+fn paint_rows<P: Point + Bytes, A: Arithmetic + Default>(
+    drawings: &[Drawing],
+    colors: &Surface,
+    depths: Option<&Surface>,
+    next: &AtomicU32,
+) {
+    /// Few, because some parts of the screen have much more to paint.
+    const ROWS: u32 = 16;
+    let mut painter = Painter::<P, A>::default();
+    let mut screen = Screen { colors, depths, bytes: Vec::new(), points: PhantomData };
+    loop {
+        let top = next.fetch_add(ROWS, Ordering::Relaxed);
+        if top >= colors.height {
+            break;
+        }
+        for drawing in drawings {
+            // Only a surface that is gone could fail, and there is nobody to tell.
+            let _ = drawing.paint(&mut painter, &mut screen, &(top..top + ROWS));
+        }
+    }
+}
+
+/// The same, in the quickest way of this computer. Only for threads that are ours from their start.
+#[expect(unsafe_code, reason = "it asks for SSE2, and knows that it is there")]
+fn paint_rows_on_our_stack<P: Point + Bytes>(
+    drawings: &[Drawing],
+    colors: &Surface,
+    depths: Option<&Surface>,
+    next: &AtomicU32,
+) {
+    if sse2::is_available() {
+        // SAFETY: the processor has these instructions, and the stack is aligned, since no game is below us in it.
+        unsafe { paint_rows_quickly::<P>(drawings, colors, depths, next) };
+    } else {
+        paint_rows::<P, Plain>(drawings, colors, depths, next);
+    }
+}
+
+/// The same with SSE2, which everything that becomes part of this function uses too.
+#[target_feature(enable = "sse2")]
+fn paint_rows_quickly<P: Point + Bytes>(
+    drawings: &[Drawing],
+    colors: &Surface,
+    depths: Option<&Surface>,
+    next: &AtomicU32,
+) {
+    paint_rows::<P, Sse2>(drawings, colors, depths, next);
 }
 
 impl Drawing {
@@ -111,9 +151,10 @@ impl Drawing {
     }
 
     /// Paints the part of it that is in these rows.
-    fn paint<P: Point + Bytes>(
+    #[inline(always)]
+    fn paint<P: Point + Bytes, A: Arithmetic>(
         &self,
-        painter: &mut Painter<P>,
+        painter: &mut Painter<P, A>,
         screen: &mut Screen<P>,
         rows: &Range<u32>,
     ) -> Result<(), BadAddress> {

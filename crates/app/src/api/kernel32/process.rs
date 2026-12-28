@@ -1,22 +1,26 @@
 //! The program itself: command line, folder, last error and end.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use wintux_core::path::WindowsPath;
 use wintux_core::text;
 
+use super::child::Child;
 use super::files::{locate, read_path, read_path_text};
+use super::threads::add;
 use crate::api::error::{Error, success, value_or};
 use crate::api::{Export, export};
 use crate::folder::Place;
 use crate::guest::Address;
 use crate::modules::{self, Reason};
 use crate::report;
-use crate::state;
+use crate::state::{self, Object};
 use crate::teb;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("OpenProcess", 12, open_process as extern "stdcall" fn(_, _, _) -> _),
         export("GetProcessVersion", 4, get_process_version as extern "stdcall" fn(_) -> _),
         export("CreateProcessA", 40, create_process as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _) -> _),
         export("FatalAppExitA", 8, fatal_app_exit as extern "stdcall" fn(_, _) -> _),
@@ -32,6 +36,7 @@ pub fn exports() -> Vec<Export> {
         export("GetSystemDirectoryA", 8, get_system_directory as extern "stdcall" fn(_, _) -> _),
         export("GetCurrentProcess", 0, get_current_process as extern "stdcall" fn() -> _),
         export("SetProcessWorkingSetSize", 12, set_memory_in_use as extern "stdcall" fn(_, _, _) -> _),
+        export("SetProcessAffinityMask", 8, set_priority_class as extern "stdcall" fn(_, _) -> _),
         export("SetPriorityClass", 8, set_priority_class as extern "stdcall" fn(_, _) -> _),
         export("TerminateProcess", 8, terminate_process as extern "stdcall" fn(_, _) -> _),
         export("GetCurrentProcessId", 0, get_current_process_id as extern "stdcall" fn() -> _),
@@ -55,21 +60,24 @@ extern "stdcall" fn get_current_process() -> u32 {
     THIS_PROCESS
 }
 
-/// Linux decides how long each process runs.
 /// How much of the memory of a program stays in the one of the computer: Linux knows better.
 extern "stdcall" fn set_memory_in_use(_process: u32, _least: u32, _most: u32) -> i32 {
     1
 }
 
+/// Which processors of the computer it uses, and how much of them, is up to Linux.
 extern "stdcall" fn set_priority_class(process: u32, _class: u32) -> i32 {
     success(if process == THIS_PROCESS { Ok(()) } else { Err(Error::INVALID_HANDLE) })
 }
 
-/// The only process is this one, which did not end.
+/// This process did not end; the others are the ones that it started.
 extern "stdcall" fn get_exit_code_process(process: u32, code: Address) -> i32 {
     const STILL_ACTIVE: u32 = 0x103;
-    let is_this = process == THIS_PROCESS;
-    success(if is_this { code.write_u32(STILL_ACTIVE).map_err(Error::from) } else { Err(Error::INVALID_HANDLE) })
+    let objects = state::get().objects();
+    let other = if let Some(Object::Process(other)) = objects.get(process) { Some(other.code()) } else { None };
+    drop(objects);
+    let found = if process == THIS_PROCESS { Some(STILL_ACTIVE) } else { other };
+    success(found.ok_or(Error::INVALID_HANDLE).and_then(|found| Ok(code.write_u32(found)?)))
 }
 
 /// Only the program itself can be ended: it runs alone.
@@ -201,12 +209,12 @@ extern "stdcall" fn search_path(
 }
 
 /// The same as in the environment, `windir`.
-extern "stdcall" fn get_windows_directory(buffer: Address, size: u32) -> u32 {
+pub extern "stdcall" fn get_windows_directory(buffer: Address, size: u32) -> u32 {
     give_folder(b"C:\\WINDOWS\0", buffer, size)
 }
 
 /// The folder of the libraries of Windows 95, which we have inside ourselves.
-extern "stdcall" fn get_system_directory(buffer: Address, size: u32) -> u32 {
+pub extern "stdcall" fn get_system_directory(buffer: Address, size: u32) -> u32 {
     give_folder(b"C:\\WINDOWS\\SYSTEM\0", buffer, size)
 }
 
@@ -269,7 +277,7 @@ fn length(text: &[u8]) -> u32 {
     u32::try_from(text.len()).expect("paths are short")
 }
 
-/// Only one program runs at a time, so starting another one always fails. Games say so and go on.
+/// Starts another program of the folder of the game.
 pub extern "stdcall" fn create_process(
     file: Address,
     command: Address,
@@ -278,21 +286,48 @@ pub extern "stdcall" fn create_process(
     _inherits: i32,
     _flags: u32,
     _environment: u32,
-    _folder: u32,
+    folder: Address,
     _start: u32,
-    _created: u32,
+    created: Address,
 ) -> i32 {
-    const LONGEST: u32 = 0x8000;
-    let name = [command, file].iter().find_map(|text| text.read_text(LONGEST).ok().flatten());
-    let name = name.map(|name| text::decode(&name)).unwrap_or_default();
-    state::get().report.add_not_found(format!("another program, which is not supported yet: {name}"));
-    success(Err(Error::FILE_NOT_FOUND))
+    let start = || {
+        let child = start_program(file, command, folder)?;
+        let id = child.id;
+        let handles = [Object::Process(Arc::clone(&child)), Object::Process(child)].map(add);
+        let [process, thread] = handles;
+        // `PROCESS_INFORMATION`.
+        Ok(created.write_numbers(&[process?, thread?, id, id])?)
+    };
+    success(start())
 }
 
-/// The oldest way to start another program. Returns an error below 32, which here is the one of a missing file.
+/// Starts the program that `file` names or, without it, the first word of the command line.
+fn start_program(file: Address, command: Address, folder: Address) -> Result<Arc<Child>, Error> {
+    const LONGEST: u32 = 0x8000;
+    let read = |text: Address| text.read_text(LONGEST).ok().flatten().map(|text| text::decode(&text));
+    let line = read(command).filter(|line| !line.is_empty());
+    let name = read(file).or_else(|| line.as_deref().map(first_word)).ok_or(Error::FILE_NOT_FOUND)?;
+    let current = if folder == Address(0) { state::get().current_folder().clone() } else { read_path(folder)? };
+    let program = WindowsPath::parse(&name, &state::get().current_folder().clone())?;
+    Child::start(&program, line.as_deref().unwrap_or(&name), &current).inspect_err(|_| {
+        state::get().report.add_not_found(format!("another program: {name}"));
+    })
+}
+
+/// The name of the program in a command line, with or without quotes.
+fn first_word(line: &str) -> String {
+    let end = |rest: &str, mark: char| rest.split(mark).next().unwrap_or_default().to_owned();
+    line.strip_prefix('"').map_or_else(|| end(line, ' '), |rest| end(rest, '"'))
+}
+
+/// The oldest way to start another program, for the ones that do not wait for its end. Its answers below 32 are errors.
 extern "stdcall" fn win_exec(command: Address, _shown: u32) -> u32 {
-    create_process(Address(0), command, 0, 0, 0, 0, 0, 0, 0, 0);
-    Error::FILE_NOT_FOUND.0
+    const STARTED: u32 = 33;
+    match start_program(Address(0), command, Address(0)) {
+        Ok(_) => STARTED,
+        Err(error) if error.0 < 32 => error.0,
+        Err(_) => Error::FILE_NOT_FOUND.0,
+    }
 }
 
 /// The same, from the time of the programs of 16 bits.
@@ -312,4 +347,9 @@ extern "stdcall" fn fatal_app_exit(_action: u32, message: Address) -> u32 {
 /// The version of Windows that a program was made for: 4.0, as all those of the time.
 extern "stdcall" fn get_process_version(_process: u32) -> u32 {
     4 << 16
+}
+
+/// Other programs are only known by the handle that `CreateProcessA` gave.
+extern "stdcall" fn open_process(_access: u32, _is_inherited: i32, id: u32) -> u32 {
+    value_or(0, if id == std::process::id() { Ok(THIS_PROCESS) } else { Err(Error::INVALID_PARAMETER) })
 }

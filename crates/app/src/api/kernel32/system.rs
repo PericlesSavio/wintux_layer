@@ -21,6 +21,7 @@ pub fn exports() -> Vec<Export> {
         export("GetStartupInfoA", 4, get_startup_info as extern "stdcall" fn(_) -> _),
         export("GetSystemInfo", 4, get_system_info as extern "stdcall" fn(_)),
         export("GetTickCount", 0, get_tick_count as extern "stdcall" fn() -> _),
+        export("GlobalMemoryStatusEx", 4, global_memory_status_ex as extern "stdcall" fn(_) -> _),
         export("GetComputerNameA", 8, get_computer_name as extern "stdcall" fn(_, _) -> _),
         export("GetVersion", 0, get_version as extern "stdcall" fn() -> _),
         export("GetVersionExA", 4, get_version_ex as extern "stdcall" fn(_) -> _),
@@ -38,18 +39,22 @@ pub fn exports() -> Vec<Export> {
     ]
 }
 
-/// Whether the program was made with the tools of 2003 (Visual C++ 7.1) or later, by the number that they leave in it.
-/// Its time already had Windows XP, whose memory these programs count on.
-fn is_for_windows_xp() -> bool {
+/// Whether the program was made with the tools of 2003 (Visual C++ 7.1) or later, by the number that they leave in it, or
+/// asks for a later Windows than the 98, which would refuse to open it. Its time already had Windows XP, whose memory
+/// these programs count on.
+pub fn is_for_windows_xp() -> bool {
     const HEADER: u32 = 60;
     const TOOLS: u32 = 26;
-    let read = || -> Result<(u8, u8), Error> {
+    const WINDOWS: u32 = 72;
+    let read = || -> Result<bool, Error> {
         let program = Address(libraries::get_module_handle(Address(0)));
-        let mut version = [0; 2];
-        program.after(program.after(HEADER)?.read_u32()?)?.after(TOOLS)?.read(&mut version)?;
-        Ok((version[0], version[1]))
+        let header = program.after(program.after(HEADER)?.read_u32()?)?;
+        let (mut tools, mut windows) = ([0; 2], [0; 2]);
+        header.after(TOOLS)?.read(&mut tools)?;
+        header.after(WINDOWS)?.read(&mut windows)?;
+        Ok(tools >= [7, 10] || u16::from_le_bytes(windows) >= 5)
     };
-    read().is_ok_and(|version| version >= (7, 10))
+    read().unwrap_or(false)
 }
 
 /// 5.1, of Windows XP, or 4.10, of Windows 98, where the highest bits say that it is not Windows NT.
@@ -238,7 +243,7 @@ pub extern "stdcall" fn set_environment_variable(name: Address, value: Address) 
 }
 
 /// The size of the value without its end, or, when it does not fit, the size that it needs with its end.
-extern "stdcall" fn get_environment_variable(name: Address, to: Address, size: u32) -> u32 {
+pub extern "stdcall" fn get_environment_variable(name: Address, to: Address, size: u32) -> u32 {
     let give = || {
         let name = read_variable(name)?;
         let value = environment().get(&name).ok_or(Error::ENVVAR_NOT_FOUND)?.to_vec();
@@ -259,7 +264,7 @@ extern "stdcall" fn free_environment_strings(strings: u32) -> i32 {
 }
 
 /// The same name for every computer: games only show it, or use it in their network games.
-extern "stdcall" fn get_computer_name(to: Address, size: Address) -> i32 {
+pub extern "stdcall" fn get_computer_name(to: Address, size: Address) -> i32 {
     success(give_name(b"WINTUX", to, size, false, Error::BUFFER_OVERFLOW))
 }
 
@@ -306,6 +311,15 @@ extern "stdcall" fn is_debugger_present() -> i32 {
 /// undoes the other.
 extern "stdcall" fn same_pointer(pointer: u32) -> u32 {
     pointer
+}
+
+/// `MEMORYSTATUSEX`: the same as in `GlobalMemoryStatus`, with sizes of 64 bits.
+extern "stdcall" fn global_memory_status_ex(to: Address) -> i32 {
+    const SIZE: u32 = 64;
+    const MB: u32 = 0x10_0000;
+    let sizes = [128, 64, 512, 448, 2044, 1536, 0].map(|size| [size * MB, 0]);
+    let status = [&[SIZE, 50][..], sizes.as_flattened()].concat();
+    success(to.write_numbers(&status).map_err(Error::from))
 }
 
 #[cfg(test)]

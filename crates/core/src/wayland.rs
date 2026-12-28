@@ -164,6 +164,12 @@ fn character(symbol: &str) -> Option<u8> {
     })
 }
 
+/// The accent for the next letter, when the symbol is one.
+fn accent(symbol: &str) -> Option<u8> {
+    let number = symbol.strip_prefix("0x").and_then(|code| u32::from_str_radix(code, 16).ok());
+    number.and_then(input::accent).or_else(|| input::accent_named(symbol))
+}
+
 /// What each key writes alone and with Shift, by the position that Linux gives to it.
 #[must_use]
 pub fn characters(keyboard: &str) -> Vec<Written> {
@@ -186,7 +192,7 @@ pub fn characters(keyboard: &str) -> Vec<Written> {
         let list =
             body.split_once("symbols[").and_then(|(_, rest)| rest.split_once('=')).map_or(body, |(_, list)| list);
         let list = list.split_once('[').and_then(|(_, list)| list.split_once(']')).map_or("", |(list, _)| list);
-        let mut levels = list.split(',').map(|symbol| character(symbol.trim()));
+        let mut levels = list.split(',').map(|symbol| character(symbol.trim()).or_else(|| accent(symbol.trim())));
         let (alone, with_shift) = (levels.next().flatten(), levels.next().flatten());
         let position = numbers.get(name).and_then(|number| number.checked_sub(FIRST_KEY));
         if let Some(written) = position.and_then(|position| characters.get_mut(position)) {
@@ -243,6 +249,7 @@ mod tests {
         ] {
             assert_eq!(character(symbol), Some(expected), "{symbol}");
         }
+        assert_eq!(["0xfe53", "dead_tilde", "a", "0x61"].map(accent), [Some(0x83), Some(0x83), None, None]);
         for symbol in ["0xfe51", "0xff1b", "0x1b", "dead_acute", "Escape", "U20AC", "NoSymbol", "U0007", ""] {
             assert_eq!(character(symbol), None, "{symbol}");
         }

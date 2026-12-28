@@ -530,6 +530,9 @@ impl Wayland {
         const LEFT: u16 = 1;
         const MOVED: u16 = 2;
         const BUTTON: u16 = 3;
+        const AXIS: u16 = 4;
+        /// Most desktops give 15 for each step of the wheel.
+        const TIMES: i32 = 4;
         let pointer = &mut self.pointer;
         match code {
             ENTERED | MOVED => {
@@ -557,6 +560,13 @@ impl Wayland {
                     _ => return Ok(false),
                 };
                 self.events.push(Event::Button { button, is_down: is_down != 0, x: pointer.x, y: pointer.y });
+            }
+            AXIS => {
+                const VERTICAL: u32 = 0;
+                let (_, axis, dots) = (event.number()?, event.number()?, event.fixed()?);
+                if axis == VERTICAL {
+                    self.events.push(Event::Wheel(dots * TIMES));
+                }
             }
             _ => {}
         }
@@ -608,6 +618,8 @@ impl Memory {
 impl Keyboard {
     fn event(&self, position: u8, is_down: bool) -> Event {
         // The first ones have the same meaning everywhere.
+        const SHIFT: u32 = 0x01;
+        const CAPS_LOCK: u32 = 0x02;
         const CONTROL: u32 = 0x04;
         const ALT: u32 = 0x08;
         const NUM_LOCK: u32 = 0x10;
@@ -617,6 +629,8 @@ impl Keyboard {
             is_down,
             modifiers: Modifiers { control: self.modifiers & CONTROL != 0, alt: self.modifiers & ALT != 0 },
             has_num_lock: self.modifiers & NUM_LOCK != 0,
+            has_shift: self.modifiers & SHIFT != 0,
+            has_caps_lock: self.modifiers & CAPS_LOCK != 0,
         }
     }
 

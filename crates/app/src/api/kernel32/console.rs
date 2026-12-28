@@ -13,6 +13,12 @@ pub fn exports() -> Vec<Export> {
         export("GetConsoleCP", 0, get_oem_cp as extern "stdcall" fn() -> _),
         export("GetConsoleMode", 8, no_console_2 as extern "stdcall" fn(_, _) -> _),
         export("GetConsoleOutputCP", 0, get_oem_cp as extern "stdcall" fn() -> _),
+        export("GetConsoleScreenBufferInfo", 8, no_console_2 as extern "stdcall" fn(_, _) -> _),
+        export("GetLargestConsoleWindowSize", 4, no_size as extern "stdcall" fn(_) -> _),
+        export("ReadConsoleOutputCharacterA", 20, no_console_5 as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("SetConsoleScreenBufferSize", 8, no_console_2 as extern "stdcall" fn(_, _) -> _),
+        export("SetConsoleWindowInfo", 12, no_console_3 as extern "stdcall" fn(_, _, _) -> _),
+        export("WriteConsoleInputA", 16, no_console_4 as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetNumberOfConsoleInputEvents", 8, no_console_2 as extern "stdcall" fn(_, _) -> _),
         export("PeekConsoleInputA", 16, no_console_input as extern "stdcall" fn(_, _, _, _) -> _),
         export("PeekNamedPipe", 24, no_pipe_to_read as extern "stdcall" fn(_, _, _, _, _, _) -> _),
@@ -41,6 +47,15 @@ extern "stdcall" fn no_console_input(console: u32, events: u32, room: u32, count
     // An address that is not good changes nothing: the function fails anyway.
     let _ = count.write_u32(0);
     no_console_4(console, events, room, count.0)
+}
+
+extern "stdcall" fn no_console_3(_: u32, _: u32, _: u32) -> i32 {
+    success(Err(Error::INVALID_HANDLE))
+}
+
+/// A size of zero by zero is a failure.
+extern "stdcall" fn no_size(_console: u32) -> u32 {
+    success(Err(Error::INVALID_HANDLE)).cast_unsigned()
 }
 
 extern "stdcall" fn no_console_4(_: u32, _: u32, _: u32, _: u32) -> i32 {

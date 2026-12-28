@@ -55,6 +55,62 @@ pub fn encode_known(text: &str) -> (Vec<u8>, bool) {
     (bytes, has_unknown)
 }
 
+/// What 0x80 to 0xFF mean in code page 1250 (Central European). The five bytes without a character keep their number.
+/// Source: Unicode Consortium, `CP1250.TXT`.
+const HIGH_CENTRAL: &str = "€\u{81}‚\u{83}„…†‡\u{88}‰Š‹ŚŤŽŹ\u{90}‘’“”•–—\u{98}™š›śťžź\u{A0}ˇ˘Ł¤Ą¦§¨©Ş«¬\u{AD}®Ż°±˛ł´µ¶·¸ąş»Ľ˝ľżŔ\
+    ÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙";
+
+/// The code pages that texts can be turned from and to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// 1252, the one of everything else here.
+    Western,
+    /// 1250, in which some installers keep their own texts.
+    Central,
+    Utf8,
+}
+
+impl Page {
+    /// By its number, or zero for the one of the system.
+    pub const fn from_number(number: u32) -> Option<Self> {
+        match number {
+            0 | 1252 => Some(Self::Western),
+            1250 => Some(Self::Central),
+            65001 => Some(Self::Utf8),
+            _ => None,
+        }
+    }
+
+    pub fn decode(self, bytes: &[u8]) -> String {
+        let central = |&byte: &u8| {
+            let high = usize::from(byte).checked_sub(0x80).and_then(|index| HIGH_CENTRAL.chars().nth(index));
+            high.unwrap_or_else(|| char::from(byte))
+        };
+        match self {
+            Self::Western => decode(bytes),
+            Self::Central => bytes.iter().map(central).collect(),
+            Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        }
+    }
+
+    /// As the function `encode_known`.
+    pub fn encode_known(self, text: &str) -> (Vec<u8>, bool) {
+        let central = |character: char| {
+            let position = HIGH_CENTRAL.chars().position(|high| high == character);
+            let high = position.and_then(|position| u8::try_from(position + 0x80).ok());
+            high.or_else(|| u8::try_from(character).ok().filter(u8::is_ascii))
+        };
+        match self {
+            Self::Western => encode_known(text),
+            Self::Central => {
+                let bytes: Vec<Option<u8>> = text.chars().map(central).collect();
+                (bytes.iter().map(|byte| byte.unwrap_or(b'?')).collect(), bytes.contains(&None))
+            }
+            Self::Utf8 => (text.as_bytes().to_vec(), false),
+        }
+    }
+}
+
 /// Whether two names are the same for Windows, which ignores case.
 pub fn same_name(a: &str, b: &str) -> bool {
     a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
@@ -123,6 +179,16 @@ mod tests {
         assert_eq!(encode("Ação€"), Some(vec![b'A', 0xE7, 0xE3, b'o', 0x80]));
         assert_eq!(encode("日本"), None);
         assert_eq!(encode_known("日é"), (vec![b'?', 0xE9], true));
+    }
+
+    #[test]
+    fn code_page_1250_goes_and_comes_back() {
+        assert_eq!(HIGH_CENTRAL.chars().count(), 128);
+        let all: Vec<u8> = (0..=u8::MAX).collect();
+        assert_eq!(Page::Central.encode_known(&Page::Central.decode(&all)), (all, false));
+        assert_eq!(Page::Central.decode(&[b'a', 0xB9, 0xB3, 0x9C]), "aąłś");
+        assert_eq!(Page::Central.encode_known("łã"), (vec![0xB3, b'?'], true));
+        assert_eq!([0, 1250, 437].map(Page::from_number), [Some(Page::Western), Some(Page::Central), None]);
     }
 
     #[test]

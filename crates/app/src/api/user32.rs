@@ -1,11 +1,13 @@
 //! Windows and messages.
 
-mod bars;
+mod application;
+pub mod bars;
 mod controls;
 mod desktop;
 mod dialogs;
 mod edit;
 mod leftovers;
+mod lists;
 mod menus;
 mod modes;
 mod rects;
@@ -152,6 +154,7 @@ pub fn exports() -> Vec<Export> {
     all.extend(modes::exports());
     all.extend(rects::exports());
     all.extend(text::exports());
+    all.extend(application::exports());
     all.extend(wide::exports());
     all
 }
@@ -301,6 +304,17 @@ fn tell_created(handle: u32, details: &[u32; 12]) -> Result<u32, Error> {
     Err(Error(0))
 }
 
+/// Calls the procedure of a window. When it was in a library that is gone, as the ones of some installers when they
+/// end, the message has the usual answer: Windows of 64 bits also hides that failure.
+fn call_procedure(procedure: u32, message: [u32; 4]) -> u32 {
+    if Address(procedure).read(&mut [0]).is_err() {
+        state::get().report.add_not_found(format!("user32.dll: the procedure {procedure:#x} of a window is gone"));
+        let [window, number, first, second] = message;
+        return def_window_proc(window, number, first, second);
+    }
+    call_game(procedure, message)
+}
+
 /// Calls the program with a message and returns its answer. Zero when there is no such window.
 fn send(window: u32, number: u32, first: u32, second: u32) -> u32 {
     let found = state::get().windows().get(window).map(|window| (window.procedure, window.thread));
@@ -308,7 +322,7 @@ fn send(window: u32, number: u32, first: u32, second: u32) -> u32 {
     if owner != thread() {
         return send_to_other(owner, Message { window, number, first, second, ..Message::default() });
     }
-    call_game(procedure, [window, number, first, second])
+    call_procedure(procedure, [window, number, first, second])
 }
 
 /// Waits until the thread of the window answers. Meanwhile, this one answers what others send to it, which may be

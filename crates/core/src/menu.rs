@@ -75,25 +75,68 @@ pub struct Texts {
     game: &'static str,
     open: &'static str,
     cd: &'static str,
-    no_cd: &'static str,
+    pub no_cd: &'static str,
     disc: &'static str,
     disc_folder: &'static str,
     restart: &'static str,
+    close_game: &'static str,
+    /// While the game was asked to close, and may be saving or asking something.
+    pub closing: &'static str,
     save: &'static str,
+    delete_profile: &'static str,
+    open_chosen: &'static str,
+    pub rename: &'static str,
+    pub new_name: &'static str,
+    remove: &'static str,
+    properties: &'static str,
+    pub name_is: &'static str,
+    pub program_is: &'static str,
+    pub folder_is: &'static str,
+    pub folder_size: &'static str,
+    pub changed_on: &'static str,
+    /// How a date is written, as Windows says it.
+    pub date_model: &'static str,
+    pub screen_is: &'static str,
+    pub pointer_is: &'static str,
     about: &'static str,
     quit: &'static str,
     /// What this program is, its author and its license.
     pub about_text: &'static str,
     sound: &'static str,
-    volume: &'static str,
+    pub volume: &'static str,
+    volume_of_new: &'static str,
     louder: &'static str,
     quieter: &'static str,
     mute: &'static str,
     screen: &'static str,
     help: &'static str,
-    full_screen: &'static str,
+    pub full_screen: &'static str,
+    /// The same as the one before, for the games without settings. Also in the title.
+    pub full_screen_of_new: &'static str,
     /// Also in the title, when it is turned on or off.
     pub hide_pointer: &'static str,
+    /// The same as the one before, for the games without settings. Also in the title.
+    pub hide_pointer_of_new: &'static str,
+    /// What is said of the game that is chosen in the grid.
+    pub in_window: &'static str,
+    pub new_games: &'static str,
+    /// Instead of the grid, before the first game.
+    pub no_games: &'static str,
+    pub missing: &'static str,
+    /// What is asked and told when a game is installed.
+    pub installer: &'static str,
+    pub install: &'static str,
+    pub install_in: &'static str,
+    pub other_folder: &'static str,
+    pub choose_install_folder: &'static str,
+    pub license: &'static str,
+    pub installing: &'static str,
+    pub wait: &'static str,
+    pub installed: &'static str,
+    pub not_installed: &'static str,
+    pub no_program: &'static str,
+    pub nothing_installed: &'static str,
+    pub cannot_write: &'static str,
     capture: &'static str,
     /// In the title, before the file where the picture was saved.
     pub captured: &'static str,
@@ -114,6 +157,7 @@ pub struct Texts {
     /// The button that the boxes of the game get, to choose the disc while it waits.
     pub change_disc: &'static str,
     pub saved: &'static str,
+    pub deleted: &'static str,
     pub not_saved: &'static str,
     /// The title of the window where a game is chosen.
     pub choose: &'static str,
@@ -148,6 +192,9 @@ pub struct Texts {
     dll: &'static str,
     only_32_bits: &'static str,
     this_is: &'static str,
+    /// The same, of a game that was just installed.
+    game_is: &'static str,
+    not_supported: &'static str,
     /// The buttons of the message boxes of Windows.
     pub ok: &'static str,
     pub cancel: &'static str,
@@ -165,20 +212,56 @@ static ENGLISH: Texts = Texts {
     disc: "Image (.iso, .cue)...",
     disc_folder: "Folder...",
     restart: "Restart",
+    close_game: "Close the game",
+    closing: "closing; if it goes on, close it again to end it now",
     open: "Open...",
-    save: "Save options",
+    save: "Save the profile of the game",
+    delete_profile: "Delete the profile of the game",
+    open_chosen: "Open",
+    rename: "Rename...",
+    new_name: "Name of the game (empty for the one of its folder):",
+    remove: "Take out of the grid",
+    properties: "Properties",
+    name_is: "Name",
+    program_is: "Program",
+    folder_is: "Folder",
+    folder_size: "Size of the folder",
+    changed_on: "Program changed on",
+    date_model: "yyyy-MM-dd HH:mm",
+    screen_is: "Starts in",
+    pointer_is: "Hidden pointer",
     about: "About",
     quit: "Quit",
     about_text: "Runs 32-bit Windows games from the 95 to the XP era on Linux.\n\nPéricles S.\nLicense: GPL-3.0-or-later. Free software, without any warranty.",
     sound: "Sound",
     volume: "Volume",
+    volume_of_new: "Volume of new games",
     louder: "Louder",
     quieter: "Quieter",
     mute: "Mute",
     screen: "Screen",
     help: "Help",
     full_screen: "Full screen",
+    full_screen_of_new: "New games in full screen",
     hide_pointer: "Hide the mouse pointer",
+    hide_pointer_of_new: "Hide the mouse pointer in new games",
+    in_window: "Window",
+    new_games: "New games",
+    no_games: "Open a game in Game > Open...",
+    missing: "not found",
+    installer: "Installer",
+    install: "Install",
+    license: "Installing accepts the license of the game.",
+    install_in: "Install in",
+    other_folder: "Other folder",
+    choose_install_folder: "Choose where to install the game",
+    installing: "Installing",
+    wait: "This may take some minutes.",
+    installed: "Installed",
+    not_installed: "Not installed",
+    no_program: "The program of the game was not found. Choose it in Game > Open...",
+    nothing_installed: "The installer ended without installing. Its file may be incomplete or damaged.",
+    cannot_write: "Files cannot be written in this folder. Choose another one.",
     capture: "Save a picture of the screen",
     captured: "picture saved in",
     not_captured: "the picture was not saved",
@@ -194,6 +277,7 @@ static ENGLISH: Texts = Texts {
     disc_in_registry: "Disc path in the registry",
     change_disc: "Change disc...",
     saved: "options saved",
+    deleted: "profile deleted",
     not_saved: "the options were not saved",
     choose_disc: "Choose the CD",
     choose_disc_again: "Choose the CD (the game will start again)",
@@ -218,8 +302,10 @@ static ENGLISH: Texts = Texts {
     other_processor: "a program for another kind of processor",
     dot_net: "a .NET program",
     dll: "a DLL, not a program",
-    only_32_bits: "For now, only 32-bit Windows programs are supported.",
+    only_32_bits: "Only 32-bit Windows programs are supported.",
     this_is: "This is",
+    game_is: "The game is",
+    not_supported: "It is not supported.",
     ok: "OK",
     cancel: "Cancel",
     abort: "Abort",
@@ -232,6 +318,16 @@ static ENGLISH: Texts = Texts {
 impl Texts {
     /// Why a file cannot be opened, for the user to read.
     pub fn refusal(&self, error: &pe::Error) -> String {
+        self.refusal_of(self.this_is, error)
+    }
+
+    /// The same, for a game that an installer left.
+    #[must_use]
+    pub fn refusal_of_game(&self, error: &pe::Error) -> String {
+        self.refusal_of(self.game_is, error)
+    }
+
+    fn refusal_of(&self, start: &str, error: &pe::Error) -> String {
         let kind = match error {
             pe::Error::Dos | pe::Error::Linear => self.dos,
             pe::Error::Win16 => self.win16,
@@ -241,7 +337,7 @@ impl Texts {
             pe::Error::Dll => self.dll,
             _ => return self.only_32_bits.to_owned(),
         };
-        format!("{} {kind}. {}", self.this_is, self.only_32_bits)
+        format!("{start} {kind}. {}", self.not_supported)
     }
 
     /// For a language as Linux writes it, such as `pt_BR.UTF-8`.
@@ -285,20 +381,56 @@ impl Texts {
             "disc" => &mut self.disc,
             "disc_folder" => &mut self.disc_folder,
             "restart" => &mut self.restart,
+            "close_game" => &mut self.close_game,
+            "closing" => &mut self.closing,
             "open" => &mut self.open,
             "save" => &mut self.save,
+            "delete_profile" => &mut self.delete_profile,
+            "open_chosen" => &mut self.open_chosen,
+            "rename" => &mut self.rename,
+            "new_name" => &mut self.new_name,
+            "remove" => &mut self.remove,
+            "properties" => &mut self.properties,
+            "name_is" => &mut self.name_is,
+            "program_is" => &mut self.program_is,
+            "folder_is" => &mut self.folder_is,
+            "folder_size" => &mut self.folder_size,
+            "changed_on" => &mut self.changed_on,
+            "date_model" => &mut self.date_model,
+            "screen_is" => &mut self.screen_is,
+            "pointer_is" => &mut self.pointer_is,
             "about" => &mut self.about,
             "quit" => &mut self.quit,
             "about_text" => &mut self.about_text,
             "sound" => &mut self.sound,
             "volume" => &mut self.volume,
+            "volume_of_new" => &mut self.volume_of_new,
             "louder" => &mut self.louder,
             "quieter" => &mut self.quieter,
             "mute" => &mut self.mute,
             "screen" => &mut self.screen,
             "help" => &mut self.help,
             "full_screen" => &mut self.full_screen,
+            "full_screen_of_new" => &mut self.full_screen_of_new,
             "hide_pointer" => &mut self.hide_pointer,
+            "hide_pointer_of_new" => &mut self.hide_pointer_of_new,
+            "in_window" => &mut self.in_window,
+            "new_games" => &mut self.new_games,
+            "no_games" => &mut self.no_games,
+            "missing" => &mut self.missing,
+            "installer" => &mut self.installer,
+            "install" => &mut self.install,
+            "license" => &mut self.license,
+            "install_in" => &mut self.install_in,
+            "other_folder" => &mut self.other_folder,
+            "choose_install_folder" => &mut self.choose_install_folder,
+            "installing" => &mut self.installing,
+            "wait" => &mut self.wait,
+            "installed" => &mut self.installed,
+            "not_installed" => &mut self.not_installed,
+            "no_program" => &mut self.no_program,
+            "nothing_installed" => &mut self.nothing_installed,
+            "cannot_write" => &mut self.cannot_write,
             "capture" => &mut self.capture,
             "captured" => &mut self.captured,
             "not_captured" => &mut self.not_captured,
@@ -314,6 +446,7 @@ impl Texts {
             "disc_in_registry" => &mut self.disc_in_registry,
             "change_disc" => &mut self.change_disc,
             "saved" => &mut self.saved,
+            "deleted" => &mut self.deleted,
             "not_saved" => &mut self.not_saved,
             "choose_disc" => &mut self.choose_disc,
             "choose_disc_again" => &mut self.choose_disc_again,
@@ -339,6 +472,8 @@ impl Texts {
             "dll" => &mut self.dll,
             "only_32_bits" => &mut self.only_32_bits,
             "this_is" => &mut self.this_is,
+            "game_is" => &mut self.game_is,
+            "not_supported" => &mut self.not_supported,
             "ok" => &mut self.ok,
             "cancel" => &mut self.cancel,
             "abort" => &mut self.abort,
@@ -358,22 +493,42 @@ struct Item {
     action: Option<Action>,
 }
 
+/// What the options of the menu are of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    /// The game that runs.
+    Running,
+    /// The game that is chosen in the grid.
+    Chosen,
+    /// The games that have no settings yet.
+    New,
+}
+
 pub struct Menu {
     pub texts: &'static Texts,
-    /// Without a game, there is only what does not need one.
-    has_game: bool,
+    /// What the options are of.
+    pub subject: Subject,
     /// The name of the disc in the drive, or of the one for the game that will be chosen.
     pub disc: Option<String>,
     /// Whether the fix of the same name is on.
     pub disc_in_registry: bool,
     /// Whether the pointer of the mouse is hidden over the game.
     pub hide_pointer: bool,
-    /// The names of the games played last, newest first, without the one that runs.
-    pub recent: Vec<String>,
+    /// Whether the game starts in the full screen. It is not told of the one that runs.
+    pub starts_full: bool,
     /// The keys of the shortcuts.
     pub keys: Keys,
     open: Option<usize>,
+    /// Where the menu of the game that is chosen in the grid is open.
+    context: Option<(u32, u32)>,
     hovered: Option<usize>,
+}
+
+impl Item {
+    /// Without a shortcut.
+    fn plain(label: &str, action: Option<Action>) -> Self {
+        Self { label: label.to_owned(), shortcut: String::new(), action }
+    }
 }
 
 /// A long name would make the menu wider than the window.
@@ -409,18 +564,21 @@ enum Kind {
     Help,
 }
 
+const KINDS: [Kind; 7] = [Kind::Game, Kind::Disc, Kind::Sound, Kind::Screen, Kind::Fixes, Kind::Shortcuts, Kind::Help];
+
 impl Menu {
     #[must_use]
-    pub fn new(texts: &'static Texts, has_game: bool) -> Self {
+    pub fn new(texts: &'static Texts, subject: Subject) -> Self {
         Self {
             texts,
-            has_game,
+            subject,
             disc: None,
             disc_in_registry: false,
             hide_pointer: false,
-            recent: Vec::new(),
+            starts_full: false,
             keys: Keys::default(),
             open: None,
+            context: None,
             hovered: None,
         }
     }
@@ -433,26 +591,27 @@ impl Menu {
 
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.open.is_some()
+        self.open.is_some() || self.context.is_some()
     }
 
     /// Returns whether it was open.
     pub fn close(&mut self) -> bool {
         self.hovered = None;
-        self.open.take().is_some()
+        // Both, whichever is open.
+        self.open.take().is_some() | self.context.take().is_some()
+    }
+
+    /// Opens the menu of the game that is chosen in the grid, at a position of a window of this size.
+    pub fn open_context(&mut self, (x, y): (u32, u32), (width, height): (u32, u32)) {
+        self.close();
+        self.context = Some((x, y));
+        if let Some(place) = self.popup() {
+            self.context = Some((x.min(width.saturating_sub(place.width)), y.min(height.saturating_sub(place.height))));
+        }
     }
 
     fn text_width(&self, text: &str) -> u32 {
         u32::try_from(text.chars().count()).unwrap_or(0) * LETTER_WIDTH
-    }
-
-    /// Without a game, only what does not need one.
-    fn kinds(&self) -> &'static [Kind] {
-        if self.has_game {
-            &[Kind::Game, Kind::Disc, Kind::Sound, Kind::Screen, Kind::Fixes, Kind::Shortcuts, Kind::Help]
-        } else {
-            &[Kind::Game, Kind::Disc, Kind::Help]
-        }
     }
 
     /// The names in the bar, with where they are.
@@ -472,58 +631,88 @@ impl Menu {
             x += place.width;
             (name, place)
         };
-        self.kinds().iter().map(place).collect()
+        KINDS.iter().map(place).collect()
+    }
+
+    /// The entries of the menu that is open.
+    fn open_items(&self, volume: u8) -> Vec<Item> {
+        match (self.context, self.open) {
+            (Some(_), _) => self.context_items(),
+            (None, Some(open)) => self.items(open, volume),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    fn context_items(&self) -> Vec<Item> {
+        let texts = self.texts;
+        let entries = [
+            (texts.open_chosen, Action::OpenChosen),
+            (texts.rename, Action::RenameChosen),
+            (texts.delete_profile, Action::DeleteProfile),
+            (texts.remove, Action::RemoveChosen),
+            (texts.properties, Action::ShowProperties),
+        ];
+        entries.map(|(label, action)| Item::plain(label, Some(action))).into()
     }
 
     fn items(&self, menu: usize, volume: u8) -> Vec<Item> {
         let texts = self.texts;
+        let is_running = self.subject == Subject::Running;
+        let of_new = |new, one| if self.subject == Subject::New { new } else { one };
         let item = |label: &str, shortcut: String, action| Item { label: label.to_owned(), shortcut, action };
-        let plain = |label: &str, action| item(label, String::new(), Some(action));
+        let plain = |label: &str, action| Item::plain(label, Some(action));
+        // What needs a game is told without one, but cannot be chosen.
+        let of_running = |action| is_running.then_some(action);
+        let marked = |is_on: bool, label: &str| format!("{} {label}", if is_on { "[x]" } else { "[ ]" });
         let keys = |name| self.keys.of(name).to_string();
         let sound = |label: &str, name, change| item(label, keys(name), Some(Action::Volume(change)));
-        match self.kinds()[menu] {
+        match KINDS[menu] {
             Kind::Game => {
-                let mut items = vec![plain(texts.open, Action::Open)];
-                // Below the one that opens any game, each one that was played last, by its name.
-                let recent = self.recent.iter().enumerate();
-                items.extend(
-                    recent.map(|(index, name)| plain(&format!("  {}", shorten(name)), Action::OpenRecent(index))),
-                );
-                if self.has_game {
-                    items.extend([plain(texts.restart, Action::Restart), plain(texts.save, Action::Save)]);
-                }
-                items.push(plain(texts.quit, Action::Quit));
-                items
+                let has_profile = self.subject != Subject::New;
+                vec![
+                    plain(texts.open, Action::Open),
+                    Item::plain(texts.restart, of_running(Action::Restart)),
+                    Item::plain(texts.close_game, of_running(Action::CloseGame)),
+                    Item::plain(texts.save, of_running(Action::Save)),
+                    Item::plain(texts.delete_profile, has_profile.then_some(Action::DeleteProfile)),
+                    plain(texts.quit, Action::Quit),
+                ]
             }
             Kind::Disc => {
                 let name = self.disc.as_deref().map(shorten);
                 let told = name.map_or_else(|| texts.no_cd.to_owned(), |name| format!("{}: {name}", texts.cd));
                 vec![
-                    item(&told, String::new(), None),
+                    Item::plain(&told, None),
                     plain(texts.disc, Action::Disc),
                     plain(texts.disc_folder, Action::DiscFolder),
                 ]
             }
             Kind::Sound => vec![
-                item(&format!("{}: {volume}%", texts.volume), String::new(), None),
+                Item::plain(&format!("{}: {volume}%", of_new(texts.volume_of_new, texts.volume)), None),
                 sound(texts.louder, Name::Louder, VolumeChange::Louder),
                 sound(texts.quieter, Name::Quieter, VolumeChange::Quieter),
                 sound(texts.mute, Name::Mute, VolumeChange::Mute),
             ],
             Kind::Screen => {
-                let mark = if self.hide_pointer { "[x]" } else { "[ ]" };
+                let full_screen = if is_running {
+                    texts.full_screen.to_owned()
+                } else {
+                    marked(self.starts_full, of_new(texts.full_screen_of_new, texts.full_screen))
+                };
+                let pointer = marked(self.hide_pointer, of_new(texts.hide_pointer_of_new, texts.hide_pointer));
                 vec![
-                    item(texts.full_screen, keys(Name::FullScreen), Some(Action::FullScreen)),
-                    plain(&format!("{mark} {}", texts.hide_pointer), Action::HidePointer),
-                    item(texts.capture, keys(Name::Capture), Some(Action::Capture)),
+                    item(&full_screen, keys(Name::FullScreen), Some(Action::FullScreen)),
+                    plain(&pointer, Action::HidePointer),
+                    item(texts.capture, keys(Name::Capture), of_running(Action::Capture)),
                 ]
             }
             Kind::Fixes => {
-                let mark = if self.disc_in_registry { "[x]" } else { "[ ]" };
-                vec![plain(&format!("{mark} {}", texts.disc_in_registry), Action::DiscInRegistry)]
+                let has_game = self.subject != Subject::New;
+                let label = marked(self.disc_in_registry, texts.disc_in_registry);
+                vec![Item::plain(&label, has_game.then_some(Action::DiscInRegistry))]
             }
             Kind::Shortcuts => {
-                let mut items = vec![item(texts.click_to_change, String::new(), None)];
+                let mut items = vec![Item::plain(texts.click_to_change, None)];
                 let shortcut = |name| item(&self.shortcut_name(name), keys(name), Some(Action::ChangeShortcut(name)));
                 items.extend(Name::ALL.map(shortcut));
                 items.push(plain(texts.default_shortcuts, Action::DefaultShortcuts));
@@ -537,18 +726,16 @@ impl Menu {
     #[must_use]
     pub fn popup(&self) -> Option<Place> {
         const WHOLE: u8 = 100;
-        let open = self.open?;
-        let items = self.items(open, WHOLE);
+        let corner = match (self.context, self.open) {
+            (Some(corner), _) => corner,
+            (None, open) => (self.names()[open?].1.x, self.height()),
+        };
+        let items = self.open_items(WHOLE);
         let widest = |text: fn(&Item) -> &str| items.iter().map(|item| self.text_width(text(item))).max().unwrap_or(0);
         let (label, shortcut) = (widest(|item| &item.label), widest(|item| &item.shortcut));
         let between = if shortcut == 0 { 0 } else { 3 * SPACE };
         let width = label + between + shortcut + 2 * SPACE;
-        Some(Place {
-            x: self.names()[open].1.x,
-            y: self.height(),
-            width,
-            height: self.height() * u32::try_from(items.len()).unwrap_or(0),
-        })
+        Some(Place { x: corner.0, y: corner.1, width, height: self.height() * u32::try_from(items.len()).unwrap_or(0) })
     }
 
     fn name_at(&self, x: u32, y: u32) -> Option<usize> {
@@ -563,7 +750,7 @@ impl Menu {
     pub fn hover(&mut self, x: u32, y: u32) -> bool {
         let before = (self.open, self.hovered);
         // With one menu open, the mouse opens the others.
-        if let (true, Some(name)) = (self.is_open(), self.name_at(x, y)) {
+        if let (true, Some(name)) = (self.open.is_some(), self.name_at(x, y)) {
             self.open = Some(name);
         }
         self.hovered = self.item_at(x, y);
@@ -574,11 +761,12 @@ impl Menu {
     pub fn press(&mut self, x: u32, y: u32) -> Click {
         if let Some(name) = self.name_at(x, y) {
             self.hovered = None;
+            self.context = None;
             self.open = if self.open == Some(name) { None } else { Some(name) };
             return Click::Inside;
         }
-        if let (Some(open), Some(item)) = (self.open, self.item_at(x, y)) {
-            let action = self.items(open, 0).into_iter().nth(item).and_then(|item| item.action);
+        if let Some(item) = self.item_at(x, y) {
+            let action = self.open_items(0).into_iter().nth(item).and_then(|item| item.action);
             let Some(action) = action else { return Click::Inside };
             // The volume is often changed more than once.
             if !matches!(action, Action::Volume(_)) {
@@ -654,9 +842,9 @@ impl Menu {
 
     /// From the corner of the open menu.
     fn items_of_popup(&self, volume: u8) -> Vec<Shape> {
-        let (Some(open), Some(place)) = (self.open, self.popup()) else { return Vec::new() };
+        let Some(place) = self.popup() else { return Vec::new() };
         let mut shapes = Vec::new();
-        for (index, item) in self.items(open, volume).into_iter().enumerate() {
+        for (index, item) in self.open_items(volume).into_iter().enumerate() {
             let top = self.height() * u32::try_from(index).unwrap_or(0);
             let is_chosen = self.hovered == Some(index) && item.action.is_some();
             let color = if is_chosen { CHOSEN } else { BACKGROUND };
@@ -678,7 +866,7 @@ mod tests {
 
     /// The letters are 8x16, so everything is 24 high.
     fn menu(language: &str) -> Menu {
-        Menu::new(Texts::of(language), true)
+        Menu::new(Texts::of(language), Subject::Running)
     }
 
     #[test]
@@ -687,8 +875,8 @@ mod tests {
         assert_eq!(menu.press(300, 100), Click::Outside);
         // `Game` has 4 letters and 8 on each side.
         assert_eq!((menu.press(47, 23), menu.open), (Click::Inside, Some(0)));
-        // The longest is `Save options`.
-        assert_eq!(menu.popup(), Some(Place { x: 0, y: 24, width: 12 * 8 + 16, height: 96 }));
+        // The longest is `Delete the profile of the game`.
+        assert_eq!(menu.popup(), Some(Place { x: 0, y: 24, width: 30 * 8 + 16, height: 144 }));
         assert_eq!((menu.press(5, 30), menu.is_open()), (Click::Do(Action::Open), false));
         menu.press(5, 5);
         assert_eq!((menu.press(5, 5), menu.is_open()), (Click::Inside, false));
@@ -698,22 +886,61 @@ mod tests {
     }
 
     #[test]
-    fn without_a_game_there_is_only_what_opens_one() {
+    fn without_a_game_what_needs_one_is_only_told() {
         let mut menu = menu("en");
-        menu.has_game = false;
-        for (y, action) in [(24, Action::Open), (48, Action::Quit)] {
-            menu.press(5, 5);
-            assert_eq!(menu.press(5, y), Click::Do(action));
-        }
-        // The disc can be chosen for the next game.
-        for (y, action) in [(48, Action::Disc), (72, Action::DiscFolder)] {
-            menu.press(60, 5);
-            assert_eq!(menu.press(60, y), Click::Do(action));
-        }
-        // `Help` is right after `CD`, and nothing after it.
-        menu.press(90, 5);
-        assert_eq!(menu.press(90, 24), Click::Do(Action::About));
-        assert_eq!((menu.press(140, 5), menu.is_open()), (Click::Inside, false));
+        let places = menu.names();
+        let actions = |menu: &Menu| -> Vec<Option<Action>> {
+            (0..KINDS.len()).flat_map(|kind| menu.items(kind, 0)).map(|item| item.action).collect()
+        };
+        let with_game = actions(&menu);
+        let not_in = |others: &[Option<Action>]| -> Vec<Action> {
+            with_game.iter().filter(|action| !others.contains(action)).flatten().copied().collect()
+        };
+        menu.subject = Subject::Chosen;
+        assert_eq!(not_in(&actions(&menu)), [Action::Restart, Action::CloseGame, Action::Save, Action::Capture]);
+        menu.subject = Subject::New;
+        let missing = [
+            Action::Restart,
+            Action::CloseGame,
+            Action::Save,
+            Action::DeleteProfile,
+            Action::Capture,
+            Action::DiscInRegistry,
+        ];
+        assert_eq!(not_in(&actions(&menu)), missing);
+        // Everything is at the same place.
+        assert_eq!((menu.names(), actions(&menu).len()), (places, with_game.len()));
+        menu.press(5, 5);
+        assert_eq!((menu.press(5, 49), menu.is_open()), (Click::Inside, true));
+    }
+
+    #[test]
+    fn options_say_which_games_they_are_of() {
+        let mut menu = menu("en");
+        let labels = |menu: &Menu| [(2, 0), (3, 0), (3, 1)].map(|(kind, item)| menu.items(kind, 5)[item].label.clone());
+        assert_eq!(labels(&menu), ["Volume: 5%", "Full screen", "[ ] Hide the mouse pointer"]);
+        menu.subject = Subject::Chosen;
+        menu.starts_full = true;
+        assert_eq!(labels(&menu), ["Volume: 5%", "[x] Full screen", "[ ] Hide the mouse pointer"]);
+        menu.subject = Subject::New;
+        let expected =
+            ["Volume of new games: 5%", "[x] New games in full screen", "[ ] Hide the mouse pointer in new games"];
+        assert_eq!(labels(&menu), expected);
+    }
+
+    #[test]
+    fn game_of_the_grid_has_its_own_menu() {
+        let mut menu = menu("en");
+        menu.open_context((630, 470), (640, 480));
+        let place = menu.popup().unwrap();
+        assert_eq!((place.x + place.width, place.y + place.height), (640, 480));
+        assert!(menu.hover(place.x, place.y + 48) && menu.hovered == Some(2) && menu.is_open());
+        assert_eq!(menu.press(place.x, place.y + 48), Click::Do(Action::DeleteProfile));
+        assert!(!menu.is_open());
+        menu.open_context((100, 100), (640, 480));
+        assert_eq!((menu.press(5, 5), menu.open), (Click::Inside, Some(0)));
+        menu.open_context((100, 100), (640, 480));
+        assert_eq!((menu.press(5, 400), menu.is_open()), (Click::Inside, false));
     }
 
     #[test]
@@ -742,16 +969,24 @@ mod tests {
 
     #[test]
     fn refusal_says_what_the_file_is() {
-        let only = "Por enquanto, só há suporte a programas de Windows de 32 bits.";
+        let only = "Só há suporte a programas de Windows de 32 bits.";
         let refusal = |error| Texts::of("pt_BR.UTF-8").refusal(&error);
-        assert_eq!(refusal(pe::Error::Win16), format!("Este arquivo é um programa de Windows de 16 bits. {only}"));
+        assert_eq!(refusal(pe::Error::Win16), "Este arquivo é um programa de Windows de 16 bits. Não é suportado.");
+        let game = Texts::of("pt_BR.UTF-8").refusal_of_game(&pe::Error::Dos);
+        assert_eq!(game, "O jogo é um programa de MS-DOS. Não é suportado.");
         assert_eq!(refusal(pe::Error::NotExecutable), only);
     }
 
     #[test]
     fn game_has_all_its_choices() {
         let mut menu = menu("pt");
-        for (y, action) in [(24, Action::Open), (48, Action::Restart), (72, Action::Save), (96, Action::Quit)] {
+        for (y, action) in [
+            (24, Action::Open),
+            (48, Action::Restart),
+            (72, Action::CloseGame),
+            (96, Action::Save),
+            (120, Action::DeleteProfile),
+        ] {
             menu.press(5, 5);
             assert_eq!(menu.press(5, y), Click::Do(action));
         }
@@ -819,20 +1054,56 @@ mod tests {
             "disc",
             "disc_folder",
             "restart",
+            "close_game",
+            "closing",
             "open",
             "save",
+            "delete_profile",
+            "open_chosen",
+            "rename",
+            "new_name",
+            "remove",
+            "properties",
+            "name_is",
+            "program_is",
+            "folder_is",
+            "folder_size",
+            "changed_on",
+            "date_model",
+            "screen_is",
+            "pointer_is",
             "about",
             "quit",
             "about_text",
             "sound",
             "volume",
+            "volume_of_new",
             "louder",
             "quieter",
             "mute",
             "screen",
             "help",
             "full_screen",
+            "full_screen_of_new",
             "hide_pointer",
+            "hide_pointer_of_new",
+            "in_window",
+            "new_games",
+            "no_games",
+            "missing",
+            "installer",
+            "install",
+            "license",
+            "install_in",
+            "other_folder",
+            "choose_install_folder",
+            "installing",
+            "wait",
+            "installed",
+            "not_installed",
+            "no_program",
+            "nothing_installed",
+            "cannot_write",
             "capture",
             "captured",
             "not_captured",
@@ -848,6 +1119,7 @@ mod tests {
             "disc_in_registry",
             "change_disc",
             "saved",
+            "deleted",
             "not_saved",
             "choose_disc",
             "choose_disc_again",
@@ -873,6 +1145,8 @@ mod tests {
             "dll",
             "only_32_bits",
             "this_is",
+            "game_is",
+            "not_supported",
             "ok",
             "cancel",
             "abort",
@@ -945,18 +1219,6 @@ mod tests {
         }
         let texts: Vec<String> = menu.items(5, 0).into_iter().map(|item| item.shortcut).collect();
         assert_eq!(texts[1..4], ["Delete", "PageDown", "PageUp"]);
-    }
-
-    #[test]
-    fn games_played_last_are_under_open() {
-        let mut menu = menu("en");
-        menu.recent = vec!["StarCraft.exe".to_owned(), "Hexplore.exe".to_owned()];
-        for (y, action) in
-            [(24, Action::Open), (48, Action::OpenRecent(0)), (72, Action::OpenRecent(1)), (96, Action::Restart)]
-        {
-            menu.press(5, 5);
-            assert_eq!(menu.press(5, y), Click::Do(action));
-        }
     }
 
     #[test]

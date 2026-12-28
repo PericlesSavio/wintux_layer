@@ -2,7 +2,7 @@
 //! they only do what every window does: some programs have one just to receive the keyboard. They are not drawn yet,
 //! so the program ends, telling which one it was, when one would be seen.
 
-use super::{def_window_proc, is_window_visible};
+use super::{def_window_proc, is_window_visible, lists};
 use crate::api::error::FALSE;
 use crate::call::call_game;
 use crate::messages::WM_PAINT;
@@ -21,7 +21,8 @@ extern "stdcall" fn procedure(window: u32, number: u32, first: u32, second: u32)
             return call_game(missing, [window, number, first, second]);
         }
     }
-    def_window_proc(window, number, first, second)
+    lists::answer(window, number, first, second, false)
+        .unwrap_or_else(|| def_window_proc(window, number, first, second))
 }
 
 fn is_seen(window: u32) -> bool {

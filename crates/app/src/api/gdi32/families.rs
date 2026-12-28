@@ -4,8 +4,10 @@ use wintux_core::font::{self, Font};
 use wintux_core::text;
 
 use super::text::metrics;
+use super::wide::widen_metrics;
 use crate::api::error::{Error, success, value_or};
 use crate::api::kernel32::{locate_existing, read_path};
+use crate::api::wide::{narrow, widen};
 use crate::api::{Export, export};
 use crate::call::call_game;
 use crate::guest::Address;
@@ -16,13 +18,16 @@ pub fn exports() -> Vec<Export> {
         export("AddFontMemResourceEx", 16, add_font_memory as extern "stdcall" fn(_, _, _, _) -> _),
         export("AddFontResourceA", 4, add_font_resource as extern "stdcall" fn(_) -> _),
         export("EnumFontFamiliesA", 16, enum_font_families as extern "stdcall" fn(_, _, _, _) -> _),
+        export("EnumFontFamiliesW", 16, enum_wide_fonts as extern "stdcall" fn(_, _, _, _) -> _),
+        export("EnumFontsA", 16, enum_font_families as extern "stdcall" fn(_, _, _, _) -> _),
+        export("EnumFontsW", 16, enum_wide_fonts as extern "stdcall" fn(_, _, _, _) -> _),
         export("RemoveFontMemResourceEx", 4, remove_font_memory as extern "stdcall" fn(_) -> _),
         export("RemoveFontResourceA", 4, remove_font_resource as extern "stdcall" fn(_) -> _),
     ]
 }
 
 /// Returns how many fonts the file has.
-extern "stdcall" fn add_font_resource(path: Address) -> u32 {
+pub extern "stdcall" fn add_font_resource(path: Address) -> u32 {
     let add = || {
         let path = read_path(path)?;
         let data = locate_existing(&path)?.read()?;
@@ -63,7 +68,7 @@ extern "stdcall" fn remove_font_memory(font: u32) -> i32 {
     success(place.map(font::remove_file).ok_or(Error::INVALID_HANDLE))
 }
 
-extern "stdcall" fn remove_font_resource(path: Address) -> i32 {
+pub extern "stdcall" fn remove_font_resource(path: Address) -> i32 {
     let remove = || {
         let path = read_path(path)?.to_string();
         let mut gdi = state::get().gdi();
@@ -78,15 +83,26 @@ extern "stdcall" fn remove_font_resource(path: Address) -> i32 {
 /// Tells the program about each font, or about the one with this name, until it returns zero. Returns the last value
 /// that the program returned.
 extern "stdcall" fn enum_font_families(_context: u32, name: Address, callback: u32, value: u32) -> u32 {
+    enumerate(name, callback, value, false)
+}
+
+extern "stdcall" fn enum_wide_fonts(_context: u32, name: Address, callback: u32, value: u32) -> u32 {
+    enumerate(narrow(name).at(), callback, value, true)
+}
+
+fn enumerate(name: Address, callback: u32, value: u32, is_wide: bool) -> u32 {
     const NAME_SIZE: u32 = 0x100;
     const RASTER: u32 = 1;
     const TRUETYPE: u32 = 4;
-    // `ENUMLOGFONTA`: `LOGFONTA`, the whole name of the font, and its style. Then its measures.
+    // `ENUMLOGFONTA`: `LOGFONTA`, the whole name of the font, and its style. Then its measures. The texts of
+    // `ENUMLOGFONTW` take twice the room.
     const FACE: usize = 28;
     const WHOLE_NAME: usize = 60;
     const STYLE: usize = 124;
-    const METRICS: u32 = 156;
-    const SIZE: u32 = METRICS + 96;
+    const END: usize = 156;
+    let place_of = |at: usize| if is_wide { FACE + (at - FACE) * 2 } else { at };
+    let measures_at = u32::try_from(place_of(END)).unwrap_or(0);
+    let size = measures_at + 96;
     let name = if name == Address(0) { None } else { name.read_text(NAME_SIZE).ok().flatten() };
     let name = name.map(|name| text::decode(&name)).filter(|name| !name.is_empty());
     let mut answer = 1;
@@ -95,24 +111,25 @@ extern "stdcall" fn enum_font_families(_context: u32, name: Address, callback: u
             let font = Font::named(&name, 0, 0, 400);
             (font, metrics(&font))
         });
-        let mut description = vec![0; SIZE as usize];
+        let mut description = vec![0; size as usize];
         let mut put = |at: usize, bytes: &[u8]| description[at..at + bytes.len()].copy_from_slice(bytes);
         for (at, number) in [(0, font.height), (4, font.widths().0), (16, 400)] {
             put(at, &number.to_le_bytes());
         }
         // The kind of font: with letters of any width, as in the measures.
         put(27, &measures[51..52]);
+        let turn = |text: &[u8]| if is_wide { widen(text) } else { text.to_vec() };
         let mut letters = text::encode(&name).unwrap_or_default();
         letters.truncate(31);
-        put(FACE, &letters);
-        put(WHOLE_NAME, &letters);
-        put(STYLE, b"Regular");
-        put(METRICS as usize, &measures);
-        let Ok(place) = state::get().heaps().take(SIZE) else { return value_or(0, Err(Error::NOT_ENOUGH_MEMORY)) };
+        put(FACE, &turn(&letters));
+        put(place_of(WHOLE_NAME), &turn(&letters));
+        put(place_of(STYLE), &turn(b"Regular"));
+        put(measures_at as usize, &if is_wide { widen_metrics(&measures) } else { measures.to_vec() });
+        let Ok(place) = state::get().heaps().take(size) else { return value_or(0, Err(Error::NOT_ENOUGH_MEMORY)) };
         let written = Address(place).write(&description);
         if written.is_ok() {
             let kind = if font.is_truetype() { TRUETYPE } else { RASTER };
-            answer = call_game(callback, [place, place + METRICS, kind, value]);
+            answer = call_game(callback, [place, place + measures_at, kind, value]);
         }
         state::get().heaps().give_back(place);
         if answer == 0 || written.is_err() {

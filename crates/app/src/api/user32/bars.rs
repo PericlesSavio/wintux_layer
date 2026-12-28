@@ -55,7 +55,7 @@ const HAS_POSITION: u32 = 4;
 const HAS_DRAGGED: u32 = 16;
 
 /// Returns the position.
-extern "stdcall" fn set_scroll_info(window: u32, kind: u32, from: Address, _is_drawn: i32) -> i32 {
+pub extern "stdcall" fn set_scroll_info(window: u32, kind: u32, from: Address, _is_drawn: i32) -> i32 {
     let set = || {
         let [_, which, first, last, page, position] = from.read_numbers()?;
         with_bar(window, kind, |bar| {
@@ -73,7 +73,7 @@ extern "stdcall" fn set_scroll_info(window: u32, kind: u32, from: Address, _is_d
     value_or(0, set())
 }
 
-extern "stdcall" fn get_scroll_info(window: u32, kind: u32, to: Address) -> i32 {
+pub extern "stdcall" fn get_scroll_info(window: u32, kind: u32, to: Address) -> i32 {
     let get = || {
         let [size, which] = to.read_numbers()?;
         let bar = with_bar(window, kind, |bar| *bar)?;
@@ -94,11 +94,11 @@ extern "stdcall" fn get_scroll_info(window: u32, kind: u32, to: Address) -> i32 
     success(get())
 }
 
-extern "stdcall" fn get_scroll_position(window: u32, kind: u32) -> i32 {
+pub extern "stdcall" fn get_scroll_position(window: u32, kind: u32) -> i32 {
     value_or(0, with_bar(window, kind, |bar| bar.position))
 }
 
-extern "stdcall" fn get_scroll_range(window: u32, kind: u32, first: Address, last: Address) -> i32 {
+pub extern "stdcall" fn get_scroll_range(window: u32, kind: u32, first: Address, last: Address) -> i32 {
     let get = || {
         let bar = with_bar(window, kind, |bar| *bar)?;
         first.write_u32(bar.first.cast_unsigned())?;
@@ -108,14 +108,14 @@ extern "stdcall" fn get_scroll_range(window: u32, kind: u32, first: Address, las
 }
 
 /// Returns where the bar was.
-extern "stdcall" fn set_scroll_position(window: u32, kind: u32, position: i32, _is_drawn: i32) -> i32 {
+pub extern "stdcall" fn set_scroll_position(window: u32, kind: u32, position: i32, _is_drawn: i32) -> i32 {
     value_or(0, with_bar(window, kind, |bar| std::mem::replace(&mut bar.position, position)))
 }
 
-extern "stdcall" fn set_scroll_range(window: u32, kind: u32, first: i32, last: i32, _is_drawn: i32) -> i32 {
+pub extern "stdcall" fn set_scroll_range(window: u32, kind: u32, first: i32, last: i32, _is_drawn: i32) -> i32 {
     success(with_bar(window, kind, |bar| (bar.first, bar.last) = (first, last)))
 }
 
-extern "stdcall" fn show_scroll_bar(window: u32, _kind: u32, _is_shown: i32) -> i32 {
+pub extern "stdcall" fn show_scroll_bar(window: u32, _kind: u32, _is_shown: i32) -> i32 {
     success(exists(window))
 }

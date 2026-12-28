@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::api::error::{Error, success, value_or};
+use crate::api::error::{Error, TRUE, success, value_or};
 use crate::api::kernel32::process::THIS_PROCESS;
 use crate::api::{Export, export};
 use crate::guest::Address;
@@ -39,6 +39,9 @@ pub fn exports() -> Vec<Export> {
         export("ReleaseMutex", 4, release_mutex as extern "stdcall" fn(_) -> _),
         export("ResetEvent", 4, reset_event as extern "stdcall" fn(_) -> _),
         export("PulseEvent", 4, pulse_event as extern "stdcall" fn(_) -> _),
+        export("SwitchToThread", 0, switch_to_thread as extern "stdcall" fn() -> _),
+        export("WaitForMultipleObjectsEx", 20, wait_for_many as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("SignalObjectAndWait", 16, signal_and_wait as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetEvent", 4, set_event as extern "stdcall" fn(_) -> _),
         export("GetThreadPriority", 4, get_thread_priority as extern "stdcall" fn(_) -> _),
         export("SetThreadPriority", 8, set_thread_priority as extern "stdcall" fn(_, _) -> _),
@@ -79,7 +82,7 @@ extern "stdcall" fn create_thread(
     value_or(0, created.and_then(|thread| add(Object::Thread(thread))))
 }
 
-fn add(object: Object) -> Result<u32, Error> {
+pub fn add(object: Object) -> Result<u32, Error> {
     state::get().objects().add(object).ok_or(Error::NOT_ENOUGH_MEMORY)
 }
 
@@ -171,6 +174,14 @@ extern "stdcall" fn set_event(handle: u32) -> i32 {
     success(event(handle).map(|event| event.set()))
 }
 
+/// Lets others go on, and waits.
+extern "stdcall" fn signal_and_wait(first: u32, second: u32, milliseconds: u32, _is_alertable: i32) -> u32 {
+    if set_event(first) == 0 {
+        return WAIT_FAILED;
+    }
+    wait_for_single_object(second, milliseconds)
+}
+
 extern "stdcall" fn reset_event(handle: u32) -> i32 {
     success(event(handle).map(|event| event.reset()))
 }
@@ -186,7 +197,7 @@ extern "stdcall" fn create_mutex(_security: Address, is_owned: i32, _name: Addre
 }
 
 /// Games ask for the mutex, or the semaphore, of another copy of themselves, or of their installer, to know whether it is running.
-extern "stdcall" fn open_mutex(_access: u32, _is_inherited: i32, _name: Address) -> u32 {
+pub extern "stdcall" fn open_mutex(_access: u32, _is_inherited: i32, _name: Address) -> u32 {
     value_or(0, Err(Error::FILE_NOT_FOUND))
 }
 
@@ -296,6 +307,7 @@ extern "stdcall" fn wait_for_multiple_objects(count: u32, handles: Address, all:
 pub enum Waited {
     Event(Arc<Signal>),
     Thread(Arc<thread::Thread>),
+    Process(Arc<super::child::Child>),
 }
 
 impl Waited {
@@ -303,6 +315,7 @@ impl Waited {
         match self {
             Self::Event(event) => event,
             Self::Thread(thread) => &thread.ended,
+            Self::Process(process) => &process.ended,
         }
     }
 }
@@ -318,6 +331,7 @@ pub fn read_signals(count: u32, handles: Address) -> Result<Vec<Waited>, Error> 
         match object {
             Some(Object::Event(event) | Object::Semaphore(event, _)) => Ok(Waited::Event(event)),
             Some(Object::Thread(thread)) => Ok(Waited::Thread(thread)),
+            Some(Object::Process(process)) => Ok(Waited::Process(process)),
             Some(Object::Lock(_)) => {
                 state::get().report.add_not_found("WaitForMultipleObjects with a mutex".to_owned());
                 Err(Error::INVALID_HANDLE)
@@ -336,6 +350,7 @@ extern "stdcall" fn wait_for_single_object(handle: u32, milliseconds: u32) -> u3
         Some(Object::Event(event) | Object::Semaphore(event, _)) => thread::waiting(|| event.wait(limit)),
         Some(Object::Lock(lock)) => thread::waiting(|| lock.take(get_current_thread_id(), limit)),
         Some(Object::Thread(other)) => thread::waiting(|| other.ended.wait(limit)),
+        Some(Object::Process(other)) => thread::waiting(|| other.ended.wait(limit)),
         _ => return value_or(WAIT_FAILED, Err(Error::INVALID_HANDLE)),
     };
     if done { WAIT_OBJECT_0 } else { WAIT_TIMEOUT }
@@ -393,4 +408,14 @@ extern "stdcall" fn tls_set_value(index: u32, value: u32) -> i32 {
     }
     teb::set(teb::slot(index), value);
     success(Ok(()))
+}
+
+extern "stdcall" fn switch_to_thread() -> i32 {
+    std::thread::yield_now();
+    TRUE
+}
+
+/// No function is ever called while a thread waits.
+extern "stdcall" fn wait_for_many(count: u32, handles: Address, all: i32, milliseconds: u32, _alertable: i32) -> u32 {
+    wait_for_multiple_objects(count, handles, all, milliseconds)
 }

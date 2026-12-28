@@ -272,7 +272,14 @@ impl Modules {
         let module = self.find(base)?;
         let export = match &module.contents {
             Contents::File(exports) => return Some(exports.find(function).map(|rva| base.wrapping_add(rva))),
-            Contents::Windows { dll } => api::find(dll, function).map(|export| (dll.clone(), export)),
+            Contents::Windows { dll } => {
+                let export = api::find(dll, function).map(|export| (dll.clone(), export));
+                if export.is_none() && api::is_promised(dll, function) {
+                    let name = format!("{dll}: {function}");
+                    return Some(self.stubs.missing(name).ok());
+                }
+                export
+            }
         };
         Some(export.and_then(|(dll, export)| self.address_of(&dll, export).ok()))
     }
@@ -305,10 +312,14 @@ impl Modules {
 
     /// Where the program must go to call a function of ours.
     fn address_of(&mut self, dll: &str, export: &api::Export) -> Result<u32, LoadError> {
-        if export.is_data || !state::get().report.is_wanted {
+        if export.is_data {
             return Ok(export.address);
         }
-        Ok(self.stubs.recorded(format!("{dll}: {}", export.name), export.address, export.argument_count())?)
+        let name = format!("{dll}: {}", export.name);
+        if !state::get().report.is_wanted {
+            return Ok(self.stubs.direct(name, export.address)?);
+        }
+        Ok(self.stubs.recorded(name, export.address, export.argument_count())?)
     }
 
     /// The modules that did not start yet, in the order in which they must: each one after the ones that it uses.
@@ -345,8 +356,10 @@ impl Modules {
         }
         let folder = written.strip_suffix(written.rsplit(['\\', '/', ':']).next().unwrap_or(written)).unwrap_or("");
         let current = state::get().current_folder().clone();
-        // Windows looks next to the program and then in the current folder.
-        let places = if folder.is_empty() { vec![WindowsPath::default(), current] } else { vec![current] };
+        // Windows looks next to the program, in the current folder and then in its own, where installers put DLLs.
+        let system = ["WINDOWS", "SYSTEM"].map(str::to_owned).to_vec();
+        let system = WindowsPath { parts: system, ..WindowsPath::default() };
+        let places = if folder.is_empty() { vec![WindowsPath::default(), current, system] } else { vec![current] };
         for place in places {
             let path = WindowsPath::parse(&format!("{folder}{name}"), &place).map_err(|_| not_found())?;
             let located =

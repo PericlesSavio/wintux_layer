@@ -9,6 +9,7 @@ use wintux_core::path::WindowsPath;
 
 use crate::api::error::{TRUE, success};
 use crate::api::kernel32::files;
+use crate::api::wide::narrow;
 use crate::api::{Error, Export, export, version};
 use crate::file::Item;
 use crate::folder::Place;
@@ -18,6 +19,7 @@ use crate::state;
 pub fn exports() -> Vec<Export> {
     vec![
         export("GetPrivateProfileSectionA", 16, get_private_profile_section as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetPrivateProfileIntW", 16, get_wide_profile_int as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetPrivateProfileIntA", 16, get_private_profile_int as extern "stdcall" fn(_, _, _, _) -> _),
         export(
             "GetPrivateProfileStringA",
@@ -75,7 +77,7 @@ fn give_list(to: Address, size: u32, names: &[&[u8]]) -> u32 {
 }
 
 /// Without a section, gives the names of the sections; without a name, the names in the section.
-extern "stdcall" fn get_private_profile_string(
+pub extern "stdcall" fn get_private_profile_string(
     section: Address,
     name: Address,
     usual: Address,
@@ -115,6 +117,11 @@ fn moved_folder(section: &[u8], name: &[u8], value: &[u8]) -> Option<&'static st
     Some(moved.to)
 }
 
+extern "stdcall" fn get_wide_profile_int(section: Address, name: Address, usual: u32, file: Address) -> u32 {
+    let (section, name, file) = (narrow(section), narrow(name), narrow(file));
+    get_private_profile_int(section.at(), name.at(), usual, file.at())
+}
+
 extern "stdcall" fn get_private_profile_int(section: Address, name: Address, usual: u32, file: Address) -> u32 {
     let (Some(section), Some(name)) = (read(section), read(name)) else { return usual };
     let text = path_of(file).map(|path| text_of(&path)).unwrap_or_default();
@@ -125,7 +132,13 @@ extern "stdcall" fn get_private_profile_int(section: Address, name: Address, usu
 }
 
 /// From `WIN.INI`, the choices of the user in old programs. There is no such file here.
-extern "stdcall" fn get_profile_string(section: Address, name: Address, usual: Address, to: Address, size: u32) -> u32 {
+pub extern "stdcall" fn get_profile_string(
+    section: Address,
+    name: Address,
+    usual: Address,
+    to: Address,
+    size: u32,
+) -> u32 {
     let shown = |from: Address| read(from).map(|text| wintux_core::text::decode(&text)).unwrap_or_default();
     state::get().report.add_not_found(format!("WIN.INI: [{}] {}", shown(section), shown(name)));
     give(to, size, read(usual).unwrap_or_default().trim_ascii_end())
@@ -133,7 +146,7 @@ extern "stdcall" fn get_profile_string(section: Address, name: Address, usual: A
 
 /// Sets a value; without a value, removes the name; without a name, removes the section. Without a section, there is
 /// nothing to do: Windows would write what it kept in memory.
-extern "stdcall" fn write_private_profile_string(
+pub extern "stdcall" fn write_private_profile_string(
     section: Address,
     name: Address,
     value: Address,

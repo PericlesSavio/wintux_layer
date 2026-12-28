@@ -29,7 +29,7 @@ pub fn exports() -> Vec<Export> {
 
 /// Writes a text in a rectangle. Returns its height, or zero. With `DT_CALCRECT` only measures it, and writes the
 /// rectangle that it takes.
-extern "stdcall" fn draw_text(context: u32, text: Address, count: i32, rect: Address, flags: u32) -> i32 {
+pub extern "stdcall" fn draw_text(context: u32, text: Address, count: i32, rect: Address, flags: u32) -> i32 {
     value_or((0, 0), write_in_rect(context, text, count, rect, flags)).0
 }
 
@@ -54,7 +54,7 @@ fn write_in_rect(context: u32, text: Address, count: i32, rect: Address, flags: 
 
 /// The same, with a `DRAWTEXTPARAMS`: its size, the size of the tabs, the two margins, and the place for how much of
 /// the text was written. With it, Revenant shows a long description in parts.
-extern "stdcall" fn draw_text_ex(
+pub extern "stdcall" fn draw_text_ex(
     context: u32,
     text: Address,
     count: i32,

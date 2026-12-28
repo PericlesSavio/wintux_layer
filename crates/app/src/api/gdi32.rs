@@ -6,10 +6,12 @@ mod memory;
 mod screen;
 mod shapes;
 mod text;
+mod wide;
 
 pub use dib::bitmap_from_picture;
+pub use memory::create_bitmap;
 pub use screen::{change_screen, close_screen};
-pub use text::{draw_box, draw_text, tabbed_size};
+pub use text::{draw_box, draw_tabbed, draw_text, tabbed_size};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::MutexGuard;
@@ -17,11 +19,11 @@ use std::sync::MutexGuard;
 use wintux_core::font::Font;
 use wintux_core::gdi::{self, ColorRef};
 use wintux_core::path::WindowsPath;
-use wintux_core::pixels::{Format, Palette};
+use wintux_core::pixels::{self, Format, Palette};
 
 use crate::api::error::{Error, success, value_or};
-use crate::api::user32;
 use crate::api::{Export, export};
+use crate::api::{opengl32, user32};
 use crate::display::{Area, Surface};
 use crate::guest::Address;
 use crate::state;
@@ -59,6 +61,15 @@ pub fn exports() -> Vec<Export> {
         export("SelectPalette", 12, select_palette as extern "stdcall" fn(_, _, _) -> _),
         export("SetPaletteEntries", 16, set_palette_entries as extern "stdcall" fn(_, _, _, _) -> _),
     ];
+    all.extend([
+        export("ChoosePixelFormat", 8, opengl32::choose_pixel_format as extern "stdcall" fn(_, _) -> _),
+        export("DescribePixelFormat", 16, opengl32::describe_pixel_format as extern "stdcall" fn(_, _, _, _) -> _),
+        export("GetPixelFormat", 4, opengl32::get_pixel_format as extern "stdcall" fn(_) -> _),
+        export("SetPixelFormat", 12, opengl32::set_pixel_format as extern "stdcall" fn(_, _, _) -> _),
+        export("SwapBuffers", 4, opengl32::swap_buffers as extern "stdcall" fn(_) -> _),
+        export("GetDeviceGammaRamp", 8, no_gamma_ramp as extern "stdcall" fn(_, _) -> _),
+        export("SetDeviceGammaRamp", 8, no_gamma_ramp as extern "stdcall" fn(_, _) -> _),
+    ]);
     all.extend(blit::exports());
     all.extend(dib::exports());
     all.extend(figures::exports());
@@ -66,7 +77,13 @@ pub fn exports() -> Vec<Export> {
     all.extend(memory::exports());
     all.extend(shapes::exports());
     all.extend(text::exports());
+    all.extend(wide::exports());
     all
+}
+
+/// The card does not change the colors of the screen: games then make their own pictures lighter.
+extern "stdcall" fn no_gamma_ramp(_context: u32, _ramp: Address) -> i32 {
+    success(Err(Error::NOT_SUPPORTED))
 }
 
 extern "stdcall" fn set_viewport_org(context: u32, x: i32, y: i32, old: Address) -> i32 {
@@ -150,6 +167,54 @@ impl Bitmap {
     const fn place(&self, x: u32, y: u32) -> usize {
         let y = if self.is_upside_down { self.height - 1 - y } else { y };
         y as usize * self.row + (x * self.bits / 8) as usize
+    }
+
+    /// Bits of a point, when several of them share a byte and are drawn as if they had one each.
+    fn shared_bits(&self) -> Option<u32> {
+        Some(self.bits).filter(|&bits| bits < 8 && self.format == Some(Format::Indexed))
+    }
+
+    /// Bytes from a point on, as they are kept.
+    fn read_bytes(&self, x: u32, y: u32, bytes: &mut [u8]) -> Result<(), Error> {
+        match self.address(x, y)? {
+            Some(address) => address.read(bytes)?,
+            None => bytes.copy_from_slice(&self.data[self.place(x, y)..][..bytes.len()]),
+        }
+        Ok(())
+    }
+
+    fn write_bytes(&mut self, x: u32, y: u32, bytes: &[u8]) -> Result<(), Error> {
+        if let Some(address) = self.address(x, y)? {
+            address.write(bytes)?;
+        } else {
+            let place = self.place(x, y);
+            self.data[place..][..bytes.len()].copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    /// The bytes that these dots share, and how many dots of the first byte come before them.
+    fn read_shared(&self, x: u32, y: u32, count: usize, bits: u32) -> Result<(Vec<u8>, u32), Error> {
+        let skipped = x % (8 / bits);
+        let mut bytes = vec![0; ((skipped as usize + count) * bits as usize).div_ceil(8)];
+        self.read_bytes(x, y, &mut bytes)?;
+        Ok((bytes, skipped))
+    }
+
+    /// Reads dots of a row, which are all inside.
+    fn read_dots(&self, x: u32, y: u32, dots: &mut [u8]) -> Result<(), Error> {
+        let Some(bits) = self.shared_bits() else { return self.read_bytes(x, y, dots) };
+        let (bytes, skipped) = self.read_shared(x, y, dots.len(), bits)?;
+        pixels::unpack(bits, skipped, &bytes, dots);
+        Ok(())
+    }
+
+    /// Writes dots of a row, which are all inside.
+    fn write_dots(&mut self, x: u32, y: u32, dots: &[u8]) -> Result<(), Error> {
+        let Some(bits) = self.shared_bits() else { return self.write_bytes(x, y, dots) };
+        let (mut bytes, skipped) = self.read_shared(x, y, dots.len(), bits)?;
+        pixels::pack(bits, skipped, dots, &mut bytes);
+        self.write_bytes(x, y, &bytes)
     }
 
     /// Where a point is in the memory of the program, if it is there.
@@ -301,6 +366,11 @@ pub fn window_context(owner: u32, place: [i32; 4]) -> u32 {
     handle
 }
 
+/// The window of a context. `None` for the context of the screen.
+pub fn window_of(context: u32) -> Option<u32> {
+    state::get().gdi().contexts.get(&context).map(|context| context.owner).filter(|&owner| owner != 0)
+}
+
 /// The windows that have contexts.
 pub fn window_owners() -> BTreeSet<u32> {
     state::get().gdi().contexts.values().map(|context| context.owner).filter(|&owner| owner != 0).collect()
@@ -338,10 +408,7 @@ impl Target<'_> {
     fn read(&self, x: u32, y: u32, dots: &mut [u8]) -> Result<(), Error> {
         match self {
             Self::Surface(surface) => surface.address(x, y)?.read(dots)?,
-            Self::Bitmap(bitmap) => match bitmap.address(x, y)? {
-                Some(address) => address.read(dots)?,
-                None => dots.copy_from_slice(&bitmap.data[bitmap.place(x, y)..][..dots.len()]),
-            },
+            Self::Bitmap(bitmap) => bitmap.read_dots(x, y, dots)?,
         }
         Ok(())
     }
@@ -350,13 +417,7 @@ impl Target<'_> {
     fn write(&mut self, x: u32, y: u32, dots: &[u8]) -> Result<(), Error> {
         match self {
             Self::Surface(surface) => surface.address(x, y)?.write(dots)?,
-            Self::Bitmap(bitmap) => match bitmap.address(x, y)? {
-                Some(address) => address.write(dots)?,
-                None => {
-                    let place = bitmap.place(x, y);
-                    bitmap.data[place..][..dots.len()].copy_from_slice(dots);
-                }
-            },
+            Self::Bitmap(bitmap) => bitmap.write_dots(x, y, dots)?,
         }
         Ok(())
     }

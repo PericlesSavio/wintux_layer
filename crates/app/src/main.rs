@@ -29,6 +29,7 @@ mod sequencer;
 mod settings;
 mod signal;
 mod sound;
+mod sse2;
 mod state;
 mod stubs;
 mod teb;
@@ -54,7 +55,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         Command::Choose => {
-            let Err(error) = run::choose_game();
+            let Err(error) = run::choose_game(None);
             eprintln!("wintux: {error}\nTry 'wintux --help'.");
             return ExitCode::FAILURE;
         }

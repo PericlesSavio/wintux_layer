@@ -1,16 +1,16 @@
 # Compatibility
 
-Windows games tested with WinTux Layer, and some that were not worked on yet. Last updated: 2026-12-27. The names lead
+Windows games tested with WinTux Layer, and some that were not worked on yet. Last updated: 2026-12-28. The names lead
 to the page of each game on MobyGames or, when it is not there, on another site; some names and years there are
 different.
 
 | Game | Year | Version | Status | Test | Date | Graphics | Sound | Input | Saves | Functions | Missing |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| [Age of Empires](https://www.mobygames.com/game/384/age-of-empires/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes | 253 | 3 |
+| [Age of Empires](https://www.mobygames.com/game/384/age-of-empires/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes | 253 | 1 |
 | [Age of Empires: The Rise of Rome](https://www.mobygames.com/game/1249/age-of-empires-the-rise-of-rome/) | 1998 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes | 241 | 0 |
 | [Akuma: Demon Spawn](https://www.mobygames.com/game/2865/akuma-demon-spawn/) | 1999 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes | 139 | 0 |
-| [Alter A.I.L.A.](https://tropedia.fandom.com/wiki/Alter_AILA) (RPG Maker 2003) | 2007 | 0.4.3 | Playable, no bugs found | Quick | 2026-12-27 | DirectDraw 2, 320x240, 16 bits | DirectSound, MIDI music | Keyboard | Yes | 417 | 78 |
-| [Anachronox](https://www.mobygames.com/game/4499/anachronox/) | 2001 | - | Not supported yet | - | - | - | - | - | - | - | - |
+| [Alter A.I.L.A.](https://tropedia.fandom.com/wiki/Alter_AILA) (RPG Maker 2003) | 2007 | 0.4.3 | Playable, no bugs found | Quick | 2026-12-27 | DirectDraw 2, 320x240, 16 bits | DirectSound, MIDI music | Keyboard | Yes | 417 | 62 |
+| [Anachronox](https://www.mobygames.com/game/4499/anachronox/) (GOG) | 2001 | 0.5.0 | Playable, no bugs found | Quick | 2026-12-27 | OpenGL, 640x480 | DirectSound (Miles) | Keyboard and mouse | Not tested | 380 | 54 |
 | [Ancient Evil](https://www.mobygames.com/game/5044/ancient-evil/) | 1998 | 0.3.0 | Playable, minor bugs | Quick | 2026-12-23 | DirectDraw, 640x480, `Rpg.exe` | DirectSound, CD music | Keyboard and mouse | Yes | 137 | 0 |
 | [Anito: Defend a Land Enraged](https://www.mobygames.com/game/19928/anito-defend-a-land-enraged/) | 2003 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Arcanum: Of Steamworks & Magick Obscura](https://www.mobygames.com/game/4498/arcanum-of-steamworks-magick-obscura/) | 2001 | - | Not supported yet | - | - | - | - | - | - | - | - |
@@ -39,13 +39,14 @@ different.
 | [Hazard](https://www.mobygames.com/game/36971/hazard/) | 1998 | 0.4.2 | Playable, no bugs found | Quick | 2026-12-26 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Not tested | Packed | Packed |
 | [Hexplore](https://www.mobygames.com/game/3304/hexplore/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes | 154 | 0 |
 | [Icarus: Sanctuary of the Gods](https://www.mobygames.com/game/3278/icarus-sanctuary-of-the-gods/) | 1998 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 640x480, 16 bits, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes | 136 | 0 |
-| [Icewind Dale](https://www.mobygames.com/game/1898/icewind-dale/) | 2000 | 0.4.2 | Playable, no bugs found | Quick | 2026-12-26 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes | 343 | 29 |
-| [King's Quest: Mask of Eternity](https://www.mobygames.com/game/136/kings-quest-mask-of-eternity/) | 1998 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 8 bits, software 3D | DirectSound | Keyboard and mouse | Yes | 255 | 3 |
+| [Icewind Dale](https://www.mobygames.com/game/1898/icewind-dale/) | 2000 | 0.4.2 | Playable, no bugs found | Quick | 2026-12-26 | DirectDraw, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes | 343 | 19 |
+| [King's Quest: Mask of Eternity](https://www.mobygames.com/game/136/kings-quest-mask-of-eternity/) | 1998 | 0.4.1 | Playable, no bugs found | Quick | 2026-12-25 | DirectDraw, 640x480, 8 bits, software 3D | DirectSound | Keyboard and mouse | Yes | 255 | 2 |
 | [KKND: Krush Kill 'N Destroy Xtreme](https://www.mobygames.com/game/8336/kknd-krush-kill-n-destroy-xtreme/) | 1997 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Kult: Heretic Kingdoms](https://www.mobygames.com/game/15291/heretic-kingdoms-the-inquisition/) | 2004 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Legend of the Ancient Dragon](https://www.mobygames.com/game/3768/legend-of-the-ancient-dragon/) | 1997 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x200 | DirectSound | Keyboard | Not tested | 94 | 0 |
 | [Lionheart: Legacy of the Crusader](https://www.mobygames.com/game/8635/lionheart-legacy-of-the-crusader/) | 2003 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Magic & Mayhem](https://www.mobygames.com/game/557/magic-mayhem/) | 1998 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7, 640x480 | DirectSound, CD music | Keyboard and mouse | Yes | 166 | 0 |
+| [Mayday: Conflict Earth](https://www.mobygames.com/game/3324/mayday-conflict-earth/) | 1998 | 0.5.0 | Playable, no bugs found | Quick | 2026-12-28 | DirectDraw, 640x480, 16 bits, TrueMotion 1 videos | DirectSound, CD music | Keyboard and mouse | Yes | 235 | 4 |
 | [MetalHeart: Replicants Rampage](https://www.mobygames.com/game/21886/metalheart-replicants-rampage/) | 2005 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | Direct3D 8, 1024x768, 32 bits, Windows Media Video 9 videos | DirectSound | DirectInput keyboard and mouse | Yes | 291 | 0 |
 | [NightStone](https://www.mobygames.com/game/7057/nightstone/) | 2002 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 640x480, 16 bits | DirectSound | Keyboard and mouse | Yes | 146 | 0 |
 | [Noitu Love](https://www.mobygames.com/game/33304/noitu-love/) | 2006 | 0.3.0 | Playable, minor bugs | Quick | 2026-12-23 | GDI, 320x224 | DirectSound | Keyboard | Not tested | 334 | 0 |
@@ -55,15 +56,15 @@ different.
 | [Prince of Qin](https://www.mobygames.com/game/8958/prince-of-qin/) | 2002 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Railroad Tycoon II](https://www.mobygames.com/game/238/railroad-tycoon-ii/) | 1998 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 1024x768, 8 bits, Smacker videos | DirectSound | Keyboard and mouse | Yes | 183 | 0 |
 | [Restricted Area](https://www.mobygames.com/game/15479/restricted-area/) (ReBuild 1.13) | 2004 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 1024x768, 32 bits, VP3 videos | DirectSound (FMOD) | Keyboard and mouse | Yes | 195 | 0 |
-| [Revenant](https://www.mobygames.com/game/1099/revenant/) (GOG) | 1999 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 16 bits, software 3D, Smacker videos | DirectSound (Miles), music in Ogg Vorbis | Keyboard and mouse | Yes | 459 | 94 |
+| [Revenant](https://www.mobygames.com/game/1099/revenant/) (GOG) | 1999 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 16 bits, software 3D or Direct3D (DirectX 6), Smacker videos | DirectSound (Miles), music in Ogg Vorbis | Keyboard and mouse | Yes | 459 | 91 |
 | [Rising Lands](https://www.mobygames.com/game/12269/rising-lands/) | 1997 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 800x600, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes | 106 | 0 |
-| [Space Funeral](https://thecatamites.itch.io/space-funeral) (RPG Maker 2003) | 2010 | 0.4.3 | Playable, no bugs found | Quick | 2026-12-27 | Windows (GDI), 640x480 in a window | DirectSound, music in MP3 (DirectShow) and MIDI | Keyboard | Yes | 417 | 78 |
+| [Space Funeral](https://thecatamites.itch.io/space-funeral) (RPG Maker 2003) | 2010 | 0.4.3 | Playable, no bugs found | Quick | 2026-12-27 | Windows (GDI), 640x480 in a window | DirectSound, music in MP3 (DirectShow) and MIDI | Keyboard | Yes | 417 | 62 |
 | [SpellForce: The Order of Dawn](https://www.mobygames.com/game/11742/spellforce-the-order-of-dawn/) | 2003 | - | Not supported yet | - | - | - | - | - | - | - | - |
-| [StarCraft](https://www.mobygames.com/game/378/starcraft/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes | 286 | 13 |
+| [StarCraft](https://www.mobygames.com/game/378/starcraft/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes | 286 | 11 |
 | [Starships Unlimited v3](https://www.matrixgames.com/game/starships-unlimited-v3) | 2005 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 800x600, 16 bits | DirectSound, music in Ogg Vorbis | Keyboard and mouse | Yes | 138 | 0 |
 | [Syndicate 2049](https://kliktopia.org/details/Syndicate%202049%20-%202002%20Release%20%28HT%20Software%29.html) | 2002 | 0.3.0 | Playable, minor bugs | Complete | 2026-12-23 | DirectDraw, 320x240, 16 bits | DirectSound | Keyboard and mouse | None | 334 | 0 |
 | [System Shock 2](https://www.mobygames.com/game/590/system-shock-2/) | 1999 | - | Not supported yet | - | - | - | - | - | - | - | - |
-| [Take No Prisoners](https://www.mobygames.com/game/2548/take-no-prisoners/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 8 bits, AVI videos | DirectSound, CD and MIDI music | DirectInput keyboard, mouse | Yes | 202 | 5 |
+| [Take No Prisoners](https://www.mobygames.com/game/2548/take-no-prisoners/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 8 bits, AVI videos | DirectSound, CD and MIDI music | DirectInput keyboard, mouse | Yes | 202 | 3 |
 | [The Broken Land](https://www.mobygames.com/game/16208/the-broken-land/) | 2000 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 2, 640x480, AVI videos | DirectSound, CD music | Keyboard and mouse | Not tested | 130 | 0 |
 | [The Elder Scrolls III: Morrowind](https://www.mobygames.com/game/6280/the-elder-scrolls-iii-morrowind/) | 2002 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [The Reap](https://www.mobygames.com/game/6234/the-reap/) | 1997 | 0.3.0 | Playable, no bugs found | Quick | 2026-12-23 | DirectDraw, 320x200, 16 bits | DirectSound (MIDAS) | Keyboard and mouse | None | 230 | 0 |
@@ -78,16 +79,16 @@ different.
 
 **Version**: the one of WinTux Layer in which the game was tested. **Status**: *minor bugs*, something is wrong while it
 is played; what is only missing, such as a film, does not count, and is in the notes and in [Concessions](#concessions);
-*Not supported yet*, the game was neither worked on nor tested, so its other columns are empty.
-There is no network yet: the games are played alone. **Saves**: *Yes*, saving and loading were tested; *None*, the game
-does not save. **Test**: *Quick*, a short session, so later parts of the game may still have defects; *Complete*, played
-to its end.
+*Not supported yet*, the game was neither worked on nor tested, so its other columns are empty. There is no network yet:
+the games are played alone. **Saves**: *Yes*, saving and loading were tested; *None*, the game does not save. **Test**:
+*Quick*, a short session, so later parts of the game may still have defects; *Complete*, played to its end.
 
 **Functions**: how many functions of Windows the program and the DLLs in its folder name, as `wintux --check` counts
-them, in the version 0.4.3. **Missing**: how many of them WinTux Layer does not have yet. None was called while the game
+them, in the version 0.5.0. **Missing**: how many of them WinTux Layer does not have yet. None was called while the game
 was tested: if one is, the game stops, and its report tells the name. Most of the ones of Revenant are named only by
-`_inmm.dll`, a DLL that comes with its music. The number does not have what a program asks for only while it runs, nor
-what is inside of DirectX. *Packed*: the program hides what it needs, and it cannot be counted.
+`_inmm.dll`, a DLL that comes with its music, and all the ones of Anachronox by `metagl.dll`, which it does not use. The
+number does not have what a program asks for only while it runs, nor what is inside of DirectX. *Packed*: the program
+hides what it needs, and it cannot be counted.
 
 ## Notes on the games
 
@@ -101,6 +102,9 @@ what is inside of DirectX. *Packed*: the program hides what it needs, and it can
 - **Alter A.I.L.A.**: only its start and one battle were tested, with `RPG_RT.exe` of the version 1.0 of March 2010, in
   English. F4 changes between the full screen and a window, and F5 the size of the window. Other games made with RPG
   Maker 2003 may need more: their `RPG_RT.exe` is not always the same.
+- **Anachronox**: only its start was tested, with the version of GOG (1.02, build 46). The one of the discs is protected
+  and does not run. The processor draws it: 30 to 60 frames per second at 640x480, on a Ryzen 7 8700G. Other sizes, its
+  battles, its shops and its films were not tested. The game has no key to jump.
 - **Ancient Evil**: only its start was tested. It closes without its disc. As a `.cue` with its `.bin`, the disc has the
   music too; without it, the folder of the game serves as one, with no music: `wintux --cd FOLDER FOLDER/Rpg.exe`.
   `rpg3dfx.exe` needs Glide, which WinTux Layer does not have. Minor bugs: small defects in the graphics, not studied
@@ -137,6 +141,9 @@ what is inside of DirectX. *Packed*: the program hides what it needs, and it can
   says.
 - **Magic & Mayhem**: only its start was tested. It asks for its disc, tested as a `.cue` with its `.bin`, which has the
   music. The two films of its opening are not shown.
+- **Mayday: Conflict Earth**: only its start was tested, up to the first mission of the campaign, with its disc as a
+  `.cue` with its `.bin`. Esc skips its films. The four functions that are missing are for writing files of sound and
+  in the library of pictures that comes with it.
 - **MetalHeart**: only its start was tested: its films, the first dialogs, saving and loading. Its battles were not. Esc
   skips the dialogs and opens the menu.
 - **NightStone**: only its start was tested, with its disc as an `.iso`. The films before its menu are not shown; the
@@ -151,13 +158,17 @@ what is inside of DirectX. *Packed*: the program hides what it needs, and it can
   saving and loading. Its battles were not. The original edition does not run: it is protected by StarForce. Esc skips
   the films. Open it only once at a time: two from the same folder ask for the DVD.
 - **Revenant**: the GOG version (1.22) works as it comes, with its music in Ogg Vorbis and its videos. The disc version,
-  also with the patch 1.22, does not run: it is protected by SafeDisc.
+  also with the patch 1.22, does not run: it is protected by SafeDisc. The GOG version is set to draw its 3D by itself,
+  which leaves a black box behind the flames of the candles. To draw them right, with Direct3D, close the game, open
+  `Revenant.ini`, in its folder, with a text editor, and change `Software3D=Yes` to `Software3D=No`: the options of the
+  game do not have this choice. Then "Use Enhanced 3D Lighting", which could not be chosen in them, can be. Only a house
+  was tested this way.
 - **Rising Lands**: only its start was tested. It runs without its disc, but with no films and no music, which is in the
   audio tracks of the disc, as a `.cue` with its `.bin`. The game knows its disc by the name, which starts with
   `RISING`. Esc skips its films.
 - **Space Funeral**: only its start was tested: its first room, saving and loading. Its `RPG_RT.exe` is a later one than
   the one of Alter A.I.L.A., modified to use `ultimate_rt_eb.dll`. With this DLL and `Harmony.dll`, which it opens only
-  while it runs, it names 539 functions, of which 105 are missing. It starts in a window, and F4 changes to the full
+  while it runs, it names 539 functions, of which 85 are missing. It starts in a window, and F4 changes to the full
   screen.
 - **StarCraft**: needs its disc. The campaign editor does not open; multiplayer was not tested.
 - **Syndicate 2049**: the game itself was never finished, and ends early. Its *Load game* does nothing, and no save was
@@ -196,11 +207,11 @@ What was left for later, with no date.
 
 Still to be tested:
 
-- **Saving**: Arcturus, Atria II, BHunter, Eternal Daughter, Hazard, Legend of the Ancient Dragon, Noitu Love and The
-  Broken Land.
+- **Saving**: Anachronox, Arcturus, Atria II, BHunter, Eternal Daughter, Hazard, Legend of the Ancient Dragon, Noitu
+  Love and The Broken Land.
 - **The second disc**: Broken Sword. **The change of disc**: Total Annihilation.
-- **Battles**: Arcturus, Icewind Dale, King's Quest: Mask of Eternity, MetalHeart, Restricted Area, Space Funeral,
-  Starships Unlimited, Total Annihilation and Valhalla Chronicles.
+- **Battles**: Anachronox, Arcturus, Icewind Dale, King's Quest: Mask of Eternity, MetalHeart, Restricted Area, Space
+  Funeral, Starships Unlimited, Total Annihilation and Valhalla Chronicles.
 - **The missions of Battle Tactics**: Total Annihilation.
 - **The mouse**: Take No Prisoners. **The passwords**: The Reap. **The music of the disc**: Enemy Infestation.
 
@@ -225,8 +236,8 @@ These are not for one game only, but some games go on just because of them, with
 
 | Game | What is missing | What the game gets | What is lost |
 |---|---|---|---|
-| Valhalla Chronicles | The start of other programs | A refusal, as when the program is not found | Its opening film, played by `binkplay.exe` |
-| Akuma: Demon Spawn | The start of other programs | A refusal, as when the program is not found | Its films, `img/*.avi`, played by `MCIPlay.exe` |
+| Valhalla Chronicles | `waveOutPause`, for `binkplay.exe` | That program ends at once, and the game goes on | Its opening film, played by `binkplay.exe` |
+| Akuma: Demon Spawn | The windows of films of `msvfw32.dll` (`MCIWndCreate`), for `MCIPlay.exe` | That program ends at once, and the game goes on | Its films, `img/*.avi`, played by `MCIPlay.exe` |
 | The Broken Land, Total Annihilation | Sounds with a place in space (DirectSound 3D) | Objects that keep the place, and do not change the sound | From which side the sounds come |
 | The Broken Land | Cursors from files (`LoadCursorFromFile`) | The arrow of Windows | Its own cursor |
 | The Reap | Dialog boxes with lists | Only the texts and the buttons of the box | Choosing the video mode, which stays in `DATA/XFACTOR.CFG` |
@@ -235,15 +246,16 @@ These are not for one game only, but some games go on just because of them, with
 | Age of Empires, The Rise of Rome, Akuma: Demon Spawn, Dark Colony, Enemy Infestation, Rising Lands, Take No Prisoners, Total Annihilation | DirectPlay | An empty list of the ways to connect, or a refusal | Playing in a network |
 | Outlive | DirectPlay, which it uses even with one player | The answer that there is no session | Playing in a network |
 | Icewind Dale | DirectPlay, which it prepares even for one player | A connection to nobody. Any other one is refused | Playing in a network |
-| Age of Empires, The Rise of Rome, Dark Colony, Nox, Outlive, Railroad Tycoon II, Restricted Area, Take No Prisoners, Warrior Dragon | The network (`wsock32.dll`) | The answer that it is down | Playing in a network |
+| Age of Empires, The Rise of Rome, Dark Colony, Mayday: Conflict Earth, Nox, Outlive, Railroad Tycoon II, Restricted Area, Take No Prisoners, Warrior Dragon | The network (`wsock32.dll`) | The answer that it is down | Playing in a network |
 | Arcturus | Its films, in Indeo 5, that it plays with DirectShow without seeing whether the player exists | A player that says that every film is over before its first frame | Its films, `movie/*.avi` |
 | NightStone | Videos in MPEG-1 | The answer that there is no player for them | Its opening films, in files `.vid` |
 | Ancient Evil | Videos in Indeo 5 | The answer that there is no codec for them | Its films, `CINEMA/*.AVI` and two in `GAMEDAT` |
 | King's Quest: Mask of Eternity | Videos in Indeo 5, that it plays with a window of MCI | The answer that there is no window, and that the film stopped | Its films, `W32opn_1.dll`, `W32mdl_1.dll` and `W32ndg_1.dll` |
 | Magic & Mayhem | Videos in Indeo 4 | The answer that there is no player for them | The two films of its opening, `FMV/Intro0.avi` and `FMV/Intro1.avi` |
 | Atria II | The mixer of the sound card, for the volume of the disc | A mixer with no volumes to change | Nothing: the volume is the one of WinTux Layer |
+| Mayday: Conflict Earth | Programs of 16 bits, for `Intro.exe` | That program is refused, and the game goes on | Its opening, played by `Intro.exe` |
 | Total Annihilation | DirectX installed, whose version Windows writes in the registry | Every game is told that it is DirectX 8.1 | Nothing |
-| MetalHeart | Windows XP. This is Windows 98 for all the others | Any program made with Visual C++ 2003 or later is told that it is Windows XP | Nothing |
+| MetalHeart | Windows XP. This is Windows 98 for all the others | Any program made with Visual C++ 2003 or later, or that asks for a later Windows than the 98, is told that it is Windows XP | Nothing |
 | MetalHeart | Zeros after the end of a block of memory, where it reads by mistake | 32 bytes of zeros after every block, in every game | Nothing |
 
 ## Disc path in the registry
@@ -254,10 +266,21 @@ turns on by itself when a game shows that it needs it. Needed by BHunter, Age of
 
 ## Installed games
 
+Installers of GOG made with Inno Setup 5 were tested with the ones of Anachronox (2.0.0.28) and Caesar II (1.0a). Open
+the installer as a game, in **Game > Open...** or with `wintux SETUP.EXE`: the window asks first. Enter
+installs, F2 chooses another folder and Esc cancels. The game goes in `GOG Games`, inside the folder of the installer or
+the one that was chosen, and then in the grid. The windows of the installer are not shown, so its license is accepted
+without being read there. From a terminal, always beside the installer:
+
+    wintux SETUP.EXE -- /VERYSILENT /SUPPRESSMSGBOXES
+
+Caesar II is only an example: it is a game of MS-DOS, which does not run here, and the window says so after installing.
+It stays installed, out of the grid.
+
 Age of Empires and The Rise of Rome must be installed: their installers give the files of the disc their long names,
 such as `Sumeria Catapults.ai` for `SUMERI_1.AI`, or `languagex.dll` for `LANGUA_1.DLL`. Copied from the disc, Age of
 Empires stops on "Starting new game...", and the expansion shows an empty message; WinTux Layer then says that the
-folder was not installed. The installers do not run in WinTux Layer yet.
+folder was not installed. These installers do not run in WinTux Layer yet.
 
 Total Annihilation must be installed too: its program is in a compressed file of its disc 1, `totala3.hpi`, which only
 its installer opens. That installer was not tested here. Its expansions are not compressed: the files of the folder `CC`

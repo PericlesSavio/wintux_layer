@@ -14,6 +14,9 @@ pub struct Error(pub u32);
 
 impl Error {
     pub const FILE_NOT_FOUND: Self = Self(2);
+    /// `CRYPT_E_NO_MATCH`.
+    pub const NO_SIGNATURE: Self = Self(0x8009_2009);
+    pub const NO_TOKEN: Self = Self(1008);
     pub const PATH_NOT_FOUND: Self = Self(3);
     pub const ACCESS_DENIED: Self = Self(5);
     pub const INVALID_HANDLE: Self = Self(6);

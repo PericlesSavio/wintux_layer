@@ -1,7 +1,7 @@
 //! The games that were played last, newest first: one path in each line of a file.
 
 /// How many are kept.
-pub const MOST: usize = 8;
+const MOST: usize = 500;
 
 /// The paths of a file of this list, without empty lines and repeated ones, up to `MOST`.
 #[must_use]
@@ -25,6 +25,12 @@ pub fn played(text: &str, path: &str) -> String {
     paths.iter().map(|path| format!("{path}\n")).collect()
 }
 
+/// The text of the list without a game.
+#[must_use]
+pub fn without(text: &str, is_game: impl Fn(&str) -> bool) -> String {
+    read(text).iter().filter(|path| !is_game(path)).map(|path| format!("{path}\n")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,10 +41,11 @@ mod tests {
         assert_eq!(text, "/games/a.exe\n");
         let text = played(&played(&text, "/games/b.exe"), "/games/a.exe");
         assert_eq!(read(&text), ["/games/a.exe", "/games/b.exe"]);
-        let many: String = (0..20).map(|number| format!("/games/{number}.exe\n\n")).collect();
+        let many: String = (0..600).map(|number| format!("/games/{number}.exe\n\n")).collect();
         let text = played(&many, "/games/new.exe");
         assert_eq!(text.lines().count(), MOST);
         assert_eq!(read(&text)[..2], ["/games/new.exe", "/games/0.exe"]);
+        assert_eq!(without("/a\n/b\n/c\n", |path| path == "/b"), "/a\n/c\n");
         assert_eq!(read("/a\n/a\n  /b  \n"), ["/a", "/b"]);
     }
 }

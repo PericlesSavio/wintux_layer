@@ -37,7 +37,7 @@ pub extern "stdcall" fn load_library(name: Address) -> u32 {
 }
 
 /// The flags say to only read the DLL, or where to look for the others that it needs: it is loaded as any other.
-extern "stdcall" fn load_library_ex(name: Address, _file: u32, _flags: u32) -> u32 {
+pub extern "stdcall" fn load_library_ex(name: Address, _file: u32, _flags: u32) -> u32 {
     load_library(name)
 }
 

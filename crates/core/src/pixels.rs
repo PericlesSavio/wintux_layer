@@ -25,6 +25,24 @@ pub enum Format {
 /// Colors as `0x00RRGGBB`.
 pub type Palette = [u32; 256];
 
+/// Takes numbers of colors out of bytes that keep several of them, of 1 or 4 bits each, the first one in the highest
+/// bits. The first `skipped` ones are left out.
+pub fn unpack(bits: u32, skipped: u32, bytes: &[u8], numbers: &mut [u8]) {
+    for (number, place) in numbers.iter_mut().zip(skipped..) {
+        let byte = bytes.get((place * bits / 8) as usize).copied().unwrap_or(0);
+        *number = byte >> (8 - bits - place * bits % 8) & ((1 << bits) - 1);
+    }
+}
+
+/// The way back, which leaves the other numbers of the bytes as they are.
+pub fn pack(bits: u32, skipped: u32, numbers: &[u8], bytes: &mut [u8]) {
+    for (number, place) in numbers.iter().zip(skipped..) {
+        let Some(byte) = bytes.get_mut((place * bits / 8) as usize) else { return };
+        let (shift, mask) = (8 - bits - place * bits % 8, (1 << bits) - 1);
+        *byte = *byte & !(mask << shift) | (number & mask) << shift;
+    }
+}
+
 /// Something to show, with colors as `0x00RRGGBB`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
@@ -185,6 +203,20 @@ impl Format {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_of_few_bits_share_their_bytes() {
+        let mut numbers = [0; 3];
+        unpack(4, 1, &[0x12, 0x34], &mut numbers);
+        assert_eq!(numbers, [2, 3, 4]);
+        unpack(1, 6, &[0b10, 0b1000_0000], &mut numbers);
+        assert_eq!(numbers, [1, 0, 1]);
+        let mut bytes = [0x12, 0x34];
+        pack(4, 1, &[0xA, 0xB], &mut bytes);
+        assert_eq!(bytes, [0x1A, 0xB4]);
+        pack(1, 7, &[1, 0], &mut bytes);
+        assert_eq!(bytes, [0x1B, 0x34]);
+    }
 
     #[test]
     fn colors_use_the_whole_range() {

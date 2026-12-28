@@ -21,6 +21,7 @@ pub fn exports() -> Vec<Export> {
         export("VirtualAlloc", 16, virtual_alloc as extern "stdcall" fn(_, _, _, _) -> _),
         export("VirtualFree", 12, virtual_free as extern "stdcall" fn(_, _, _) -> _),
         export("VirtualProtect", 16, virtual_protect as extern "stdcall" fn(_, _, _, _) -> _),
+        export("VirtualQueryEx", 16, virtual_query_ex as extern "stdcall" fn(_, _, _, _) -> _),
         export("VirtualQuery", 12, virtual_query as extern "stdcall" fn(_, _, _) -> _),
     ]
 }
@@ -114,6 +115,11 @@ extern "stdcall" fn is_bad_write_ptr(address: u32, size: u32) -> i32 {
 /// Memory that can be read can run, as in the Windows of the time.
 extern "stdcall" fn is_bad_code_ptr(address: u32) -> i32 {
     is_bad(address, 1, 0)
+}
+
+/// Only of this process.
+extern "stdcall" fn virtual_query_ex(_process: u32, address: u32, to: Address, size: u32) -> u32 {
+    virtual_query(address, to, size)
 }
 
 extern "stdcall" fn virtual_query(address: u32, to: Address, size: u32) -> u32 {

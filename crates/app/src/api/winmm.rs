@@ -58,6 +58,7 @@ pub fn exports() -> Vec<Export> {
         export("mixerGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
         export("mixerOpen", 20, mixer::mixer_open as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("mixerClose", 4, mixer::mixer_close as extern "stdcall" fn(_) -> _),
+        export("mixerGetDevCapsA", 12, mixer::mixer_details as extern "stdcall" fn(_, _, _) -> _),
         export("mixerGetLineInfoA", 12, mixer::mixer_get_line_info as extern "stdcall" fn(_, _, _) -> _),
         export("mixerGetLineControlsA", 12, mixer::no_control as extern "stdcall" fn(_, _, _) -> _),
         export("mixerGetControlDetailsA", 12, mixer::no_control as extern "stdcall" fn(_, _, _) -> _),
@@ -100,6 +101,7 @@ pub fn exports() -> Vec<Export> {
         export("waveOutClose", 4, wave_out::wave_out_close as extern "stdcall" fn(_) -> _),
         export("waveOutOpen", 24, wave_out::wave_out_open as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("waveOutPrepareHeader", 12, wave_out::wave_out_prepare_header as extern "stdcall" fn(_, _, _) -> _),
+        export("waveOutMessage", 16, ask_driver as extern "stdcall" fn(_, _, _, _) -> _),
         export("waveOutReset", 4, wave_out::wave_out_reset as extern "stdcall" fn(_) -> _),
         export("waveOutUnprepareHeader", 12, wave_out::wave_out_unprepare_header as extern "stdcall" fn(_, _, _) -> _),
         export("waveOutWrite", 12, wave_out::wave_out_write as extern "stdcall" fn(_, _, _) -> _),
@@ -206,4 +208,10 @@ extern "stdcall" fn time_kill_event(number: u32) -> u32 {
     const DONE: u32 = 0;
     const INVALID: u32 = 11;
     if timers::end(number) { DONE } else { INVALID }
+}
+
+/// What only the driver of the sound card knows: there is none.
+extern "stdcall" fn ask_driver(_device: u32, _what: u32, _first: u32, _second: u32) -> u32 {
+    const NOT_SUPPORTED: u32 = 8;
+    NOT_SUPPORTED
 }

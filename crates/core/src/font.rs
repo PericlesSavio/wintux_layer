@@ -310,8 +310,16 @@ impl Font {
         let glyph = text::decode(&[letter]).chars().next().map_or(0, |character| face.glyph(character));
         let scale = self.scale();
         let (ascent, _) = self.ascent_and_descent();
-        let bitmap: Bitmap = draw(&face.contours(glyph), scale, float(ascent));
-        let mut advance = dots_of(f32::from(face.advance(glyph)) * scale.0);
+        // The programs of a font fit letters that are as wide as they were made. Wider or thinner ones are only drawn.
+        let size = dots_of(scale.1 * f32::from(face.units_per_em));
+        let fitted = if self.width == 0 { face.fitted(glyph, u16::try_from(size).unwrap_or(0)) } else { None };
+        let (bitmap, mut advance): (Bitmap, u32) = if let Some((contours, advance)) = fitted {
+            const PART: f32 = 1.0 / 64.0;
+            (draw(&contours, (PART, PART), float(ascent)), advance)
+        } else {
+            let advance = dots_of(f32::from(face.advance(glyph)) * scale.0);
+            (draw(&face.contours(glyph), scale, float(ascent)), advance)
+        };
         let mut dots: Vec<_> = bitmap.set_dots().collect();
         if self.is_bold && !face.is_bold {
             // Windows makes the bold letters of a font without them one dot wider.

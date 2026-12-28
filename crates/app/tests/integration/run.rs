@@ -71,6 +71,11 @@ fn missing_function_is_named_only_when_called() {
         output.status.code() == Some(1) && error.contains("the program called winmm.dll: midiInGetNumDevs"),
         "{error}"
     );
+    // The same where installers put the DLLs that games share.
+    std::fs::create_dir_all(folder.join("WINDOWS/SYSTEM")).unwrap();
+    std::fs::rename(folder.join("helper.dll"), folder.join("WINDOWS/SYSTEM/HELPER.DLL")).unwrap();
+    let error = wintux([&program]).stderr;
+    assert!(String::from_utf8_lossy(&error).contains("the program called winmm.dll: midiInGetNumDevs"));
 }
 
 #[test]
@@ -160,6 +165,12 @@ fn threads_run_together_and_wait_for_each_other() {
 fn float_precision_is_the_one_of_windows() {
     let folder = empty_folder("run_float");
     assert_ends(&wintux([compile_exe("float", &folder)]), 0, "ok");
+}
+
+#[test]
+fn a_program_starts_another_and_waits_for_it() {
+    let folder = empty_folder("run_starts");
+    assert_ends(&wintux([compile_exe("starts", &folder)]), 3, "ok");
 }
 
 #[test]

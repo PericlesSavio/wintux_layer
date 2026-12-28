@@ -13,6 +13,7 @@ pub fn exports() -> Vec<Export> {
         export("SysAllocStringByteLen", 8, sys_alloc_string_byte_len as extern "stdcall" fn(_, _) -> _),
         export("SysAllocStringLen", 8, sys_alloc_string_len as extern "stdcall" fn(_, _) -> _),
         export("SysFreeString", 4, sys_free_string as extern "stdcall" fn(_)),
+        export("SysReAllocStringLen", 12, sys_realloc_string_len as extern "stdcall" fn(_, _, _) -> _),
         export("SysStringLen", 4, sys_string_len as extern "stdcall" fn(_) -> _),
         export("VariantClear", 4, variant_clear as extern "stdcall" fn(_) -> _),
         export("VariantInit", 4, variant_init as extern "stdcall" fn(_)),
@@ -24,6 +25,7 @@ pub const fn name_of_ordinal(number: u16) -> Option<&'static str> {
     match number {
         2 => Some("SysAllocString"),
         4 => Some("SysAllocStringLen"),
+        5 => Some("SysReAllocStringLen"),
         6 => Some("SysFreeString"),
         7 => Some("SysStringLen"),
         8 => Some("VariantInit"),
@@ -62,6 +64,14 @@ extern "stdcall" fn sys_alloc_string(from: Address) -> u32 {
 
 extern "stdcall" fn sys_alloc_string_len(from: Address, units: u32) -> u32 {
     units.checked_mul(2).map_or(0, |size| new_text(from, size))
+}
+
+/// Puts a new text in the place of another one, which may be part of it.
+extern "stdcall" fn sys_realloc_string_len(place: Address, from: Address, units: u32) -> i32 {
+    let new = sys_alloc_string_len(from, units);
+    let Some(old) = place.read_u32().ok().filter(|_| new != 0) else { return 0 };
+    sys_free_string(old);
+    place.write_u32(new).is_ok().into()
 }
 
 extern "stdcall" fn sys_alloc_string_byte_len(from: Address, size: u32) -> u32 {

@@ -29,7 +29,9 @@ pub fn exports() -> Vec<Export> {
             56,
             create_wide_font as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _, _, _, _, _) -> _,
         ),
+        export("GetTextExtentPointW", 16, get_wide_text_extent as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetTextExtentPoint32W", 16, get_wide_text_extent as extern "stdcall" fn(_, _, _, _) -> _),
+        export("TextOutW", 20, wide_text_out as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("ExtTextOutW", 32, ext_wide_text_out as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
         export("SetMapMode", 8, set_map_mode as extern "stdcall" fn(_, _) -> _),
         export("SetTextAlign", 8, set_text_align as extern "stdcall" fn(_, _) -> _),
@@ -41,7 +43,7 @@ pub fn exports() -> Vec<Export> {
 const MAX_TEXT: u32 = 0x1_0000;
 
 /// From a `LOGFONTA`: its height, width, weight and the name of its face are in use. Angles are not.
-extern "stdcall" fn create_font_indirect(from: Address) -> u32 {
+pub extern "stdcall" fn create_font_indirect(from: Address) -> u32 {
     const NAME: u32 = 28;
     const NAME_SIZE: usize = 32;
     let Ok([height, width, _, _, weight]) = from.read_numbers().map(|numbers| numbers.map(u32::cast_signed)) else {
@@ -154,6 +156,46 @@ extern "stdcall" fn get_char_width(context: u32, first: u32, last: u32, to: Addr
 /// The width and height of a line of text, as `SIZE`, whose tabs go to the next of the places given in `stops`. With one
 /// place, the others repeat its distance; without any, they are eight letters apart.
 pub fn tabbed_size(context: u32, text: &[u8], stops: &[i32]) -> Result<[i32; 2], Error> {
+    place_tabbed(context, text, stops, 0).map(|(_, size)| size)
+}
+
+/// The same line, drawn from its point. The places of the tabs start at `origin`. Returns its size.
+pub fn draw_tabbed(
+    context: u32,
+    (x, y): (i32, i32),
+    text: &[u8],
+    stops: &[i32],
+    origin: i32,
+) -> Result<[i32; 2], Error> {
+    let (pieces, size) = place_tabbed(context, text, stops, x.saturating_sub(origin))?;
+    let chosen = state::get().gdi().context(context)?.clone();
+    let ascent = {
+        let (font, _) = font_of(context)?;
+        i32::try_from(thread::with_whole_precision(|| font.ascent_and_descent()).0).unwrap_or(0)
+    };
+    let ((left, top), _) = gdi::place_text(chosen.text_align, (x, y), size.into(), ascent);
+    if !chosen.is_transparent {
+        let [width, height] = size;
+        let whole = [left, top, left.saturating_add(width), top.saturating_add(height)];
+        draw(&chosen, |canvas| canvas.fill(whole, chosen.back_color))?;
+    }
+    for (start, piece) in pieces {
+        draw_line(context, left.saturating_add(start), top, piece)?;
+    }
+    Ok(size)
+}
+
+/// Where a piece of a line starts, and its text.
+type Piece<'a> = (i32, &'a [u8]);
+
+/// The pieces between the tabs, with where each one starts, and the size of the whole line. It starts `offset` after
+/// the point from which the places of the tabs are counted.
+fn place_tabbed<'a>(
+    context: u32,
+    text: &'a [u8],
+    stops: &[i32],
+    offset: i32,
+) -> Result<(Vec<Piece<'a>>, [i32; 2]), Error> {
     const LETTERS: i32 = 8;
     let (font, extra) = font_of(context)?;
     let distance = match stops {
@@ -161,15 +203,17 @@ pub fn tabbed_size(context: u32, text: &[u8], stops: &[i32]) -> Result<[i32; 2],
         [distance, ..] => *distance,
     }
     .max(1);
-    let mut width = 0;
+    let mut at = offset;
+    let mut pieces = Vec::new();
     for (index, piece) in text.split(|&byte| byte == b'\t').enumerate() {
         if index > 0 {
-            let next = stops.iter().copied().find(|&stop| stops.len() > 1 && stop > width);
-            width = next.unwrap_or((width / distance + 1) * distance);
+            let next = stops.iter().copied().find(|&stop| stops.len() > 1 && stop > at);
+            at = next.unwrap_or_else(|| at.div_euclid(distance).saturating_add(1).saturating_mul(distance));
         }
-        width += width_of(&font, extra, piece);
+        pieces.push((at.saturating_sub(offset), piece));
+        at = at.saturating_add(width_of(&font, extra, piece));
     }
-    Ok([width, i32::try_from(font.height).unwrap_or(0)])
+    Ok((pieces, [at.saturating_sub(offset), i32::try_from(font.height).unwrap_or(0)]))
 }
 
 /// The width and height of a line of text, as `SIZE`.
@@ -217,7 +261,7 @@ pub fn metrics(font: &Font) -> Vec<u8> {
     numbers.into_iter().flat_map(u32::to_le_bytes).chain(bytes).collect()
 }
 
-extern "stdcall" fn get_text_metrics(context: u32, to: Address) -> i32 {
+pub extern "stdcall" fn get_text_metrics(context: u32, to: Address) -> i32 {
     let font = state::get().gdi().font(context);
     success(font.and_then(|font| Ok(to.write(&thread::with_whole_precision(|| metrics(&font)))?)))
 }
@@ -265,6 +309,13 @@ extern "stdcall" fn ext_text_out(
         let _ = with_context(context, |context| context.clip = clip);
     }
     result
+}
+
+extern "stdcall" fn wide_text_out(context: u32, x: i32, y: i32, text: Address, count: i32) -> i32 {
+    match narrow_part(text, count) {
+        Ok(text) => text_out(context, x, y, address_of(&text), length_of(&text)),
+        Err(error) => success(Err(error.into())),
+    }
 }
 
 extern "stdcall" fn ext_wide_text_out(

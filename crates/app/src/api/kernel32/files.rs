@@ -24,6 +24,7 @@ pub fn exports() -> Vec<Export> {
         export("CreateDirectoryA", 8, create_directory as extern "stdcall" fn(_, _) -> _),
         export("CreateFileA", 28, create_file as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
         export("MoveFileA", 8, move_file as extern "stdcall" fn(_, _) -> _),
+        export("GetFileSizeEx", 8, get_long_size as extern "stdcall" fn(_, _) -> _),
         export("CopyFileA", 12, copy_file as extern "stdcall" fn(_, _, _) -> _),
         export("DeleteFileA", 4, delete_file as extern "stdcall" fn(_) -> _),
         export("GetFileAttributesA", 4, get_file_attributes as extern "stdcall" fn(_) -> _),
@@ -46,7 +47,7 @@ pub fn exports() -> Vec<Export> {
 }
 
 pub const INVALID_HANDLE_VALUE: u32 = u32::MAX;
-const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+pub const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
 /// `INVALID_FILE_SIZE` and `INVALID_SET_FILE_POINTER`. Also a valid lower half of a large number, which is
 /// why the functions that return it clear the last error when they succeed.
 const INVALID_LOW: u32 = u32::MAX;
@@ -483,7 +484,7 @@ pub extern "stdcall" fn move_file(from: Address, to: Address) -> i32 {
 }
 
 /// Copies a file, over the one that is there unless the program does not want it.
-extern "stdcall" fn copy_file(from: Address, to: Address, must_be_new: i32) -> i32 {
+pub extern "stdcall" fn copy_file(from: Address, to: Address, must_be_new: i32) -> i32 {
     let copy = || {
         let (from, to) = (read_path(from)?, read_path(to)?);
         let from = locate_existing(&from)?;
@@ -522,11 +523,26 @@ pub extern "stdcall" fn remove_directory(path: Address) -> i32 {
 }
 
 pub extern "stdcall" fn create_directory(path: Address, _security: Address) -> i32 {
-    success(read_path(path).and_then(|path| match locate(&path)? {
-        Place::Absent(place) => Ok(fs::create_dir(place.ok_or(Error::WRITE_PROTECT)?)?),
-        Place::Exists(_) => Err(Error::ALREADY_EXISTS),
-        Place::NoFolder => Err(Error::PATH_NOT_FOUND),
+    success(read_path(path).and_then(|path| {
+        make_windows_folder(&path)?;
+        match locate(&path)? {
+            Place::Absent(place) => Ok(fs::create_dir(place.ok_or(Error::WRITE_PROTECT)?)?),
+            Place::Exists(_) => Err(Error::ALREADY_EXISTS),
+            Place::NoFolder => Err(Error::PATH_NOT_FOUND),
+        }
     }))
+}
+
+/// Makes a folder with all the ones that it is in, when they are not there.
+pub fn make_folders(path: &str) -> Result<(), Error> {
+    let path = WindowsPath::parse(path, &WindowsPath::default())?;
+    for count in 1..=path.parts.len() {
+        let parts = path.parts.get(..count).unwrap_or_default().to_vec();
+        if let Place::Absent(Some(new)) = locate(&WindowsPath { drive: path.drive, parts })? {
+            fs::create_dir(new)?;
+        }
+    }
+    Ok(())
 }
 
 pub extern "stdcall" fn get_file_attributes(path: Address) -> u32 {
@@ -561,6 +577,13 @@ pub extern "stdcall" fn set_file_attributes(path: Address, attributes: u32) -> i
 pub fn attributes(details: &Details, drive: Drive) -> u32 {
     let kind = if details.is_folder { ATTRIBUTE_DIRECTORY } else { ATTRIBUTE_ARCHIVE };
     if details.is_read_only || drive == Drive::Disc { kind | ATTRIBUTE_READONLY } else { kind }
+}
+
+extern "stdcall" fn get_long_size(file: u32, to: Address) -> i32 {
+    success(open_file(file).and_then(|file| {
+        let (low, high) = halves(file.size()?);
+        Ok(to.write_numbers(&[low, high])?)
+    }))
 }
 
 #[cfg(test)]

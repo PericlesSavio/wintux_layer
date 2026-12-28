@@ -56,6 +56,16 @@ impl Registry {
     }
 
     #[must_use]
+    /// Removes a key with its values. Returns whether it was there.
+    pub fn remove_key(&mut self, path: &str) -> bool {
+        self.keys.remove(path).is_some()
+    }
+
+    /// The name of one of the values of a key, by its number.
+    pub fn value_name(&self, path: &str, index: usize) -> Option<&str> {
+        self.keys.get(path)?.keys().nth(index).map(String::as_str)
+    }
+
     pub fn get(&self, path: &str, name: &str) -> Option<&Value> {
         self.keys.get(path)?.get(&name.to_lowercase())
     }

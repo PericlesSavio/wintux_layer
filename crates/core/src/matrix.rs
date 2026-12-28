@@ -13,6 +13,19 @@ pub fn multiply(first: &Matrix, second: &Matrix) -> Matrix {
     })
 }
 
+/// Turns a direction as the matrix says, without moving it.
+#[must_use]
+pub fn turned(direction: [f32; 3], matrix: &Matrix) -> [f32; 3] {
+    std::array::from_fn(|column| (0..3).map(|row| direction[row] * matrix[row * 4 + column]).sum())
+}
+
+/// Where the matrix puts a point.
+#[must_use]
+pub fn moved(point: [f32; 3], matrix: &Matrix) -> [f32; 3] {
+    let turned = turned(point, matrix);
+    std::array::from_fn(|column| turned[column] + matrix[12 + column])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

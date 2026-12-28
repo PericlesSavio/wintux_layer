@@ -19,6 +19,7 @@ pub fn exports() -> Vec<Export> {
         export("LoadBitmapA", 8, load_bitmap as extern "stdcall" fn(_, _) -> _),
         export("OemToCharA", 8, oem_to_char as extern "stdcall" fn(_, _) -> _),
         export("ShowCaret", 4, show_caret as extern "stdcall" fn(_) -> _),
+        export("TabbedTextOutA", 32, tabbed_text_out as extern "stdcall" fn(_, _, _, _, _, _, _, _) -> _),
         export("TranslateMDISysAccel", 8, translate_inside_keys as extern "stdcall" fn(_, _) -> _),
         export("WinHelpA", 16, win_help as extern "stdcall" fn(_, _, _, _) -> _),
     ]
@@ -63,19 +64,43 @@ extern "stdcall" fn get_tabbed_text_extent(
     stops: i32,
     places: Address,
 ) -> u32 {
-    const LONGEST: i32 = 0x1000;
     let measure = || {
-        let [count, stops] = [count, stops].map(|count| usize::try_from(count.min(LONGEST)));
-        let (Ok(count), Ok(stops)) = (count, stops) else { return Err(Error::INVALID_PARAMETER) };
-        let mut line = vec![0; count];
-        from.read(&mut line)?;
-        let mut bytes = vec![0; stops * 4];
-        places.read(&mut bytes)?;
-        let stops: Vec<i32> = bytes.as_chunks::<4>().0.iter().map(|&bytes| i32::from_le_bytes(bytes)).collect();
+        let (line, stops) = read_tabbed(from, count, stops, places)?;
         let [width, height] = gdi32::tabbed_size(context, &line, &stops)?;
         Ok(crate::messages::pair(width, height))
     };
     value_or(0, measure())
+}
+
+/// Draws that line, and returns its size. The places of the tabs are counted from `origin`.
+extern "stdcall" fn tabbed_text_out(
+    context: u32,
+    x: i32,
+    y: i32,
+    from: Address,
+    count: i32,
+    stops: i32,
+    places: Address,
+    origin: i32,
+) -> u32 {
+    let draw = || {
+        let (line, stops) = read_tabbed(from, count, stops, places)?;
+        let [width, height] = gdi32::draw_tabbed(context, (x, y), &line, &stops, origin)?;
+        Ok(crate::messages::pair(width, height))
+    };
+    value_or(0, draw())
+}
+
+/// A line of text and the places of its tabs.
+fn read_tabbed(from: Address, count: i32, stops: i32, places: Address) -> Result<(Vec<u8>, Vec<i32>), Error> {
+    const LONGEST: i32 = 0x1000;
+    let [count, stops] = [count, stops].map(|count| usize::try_from(count.min(LONGEST)));
+    let (Ok(count), Ok(stops)) = (count, stops) else { return Err(Error::INVALID_PARAMETER) };
+    let mut line = vec![0; count];
+    from.read(&mut line)?;
+    let mut bytes = vec![0; stops * 4];
+    places.read(&mut bytes)?;
+    Ok((line, bytes.as_chunks::<4>().0.iter().map(|&bytes| i32::from_le_bytes(bytes)).collect()))
 }
 
 extern "stdcall" fn hide_caret(window: u32) -> i32 {
@@ -86,7 +111,7 @@ extern "stdcall" fn show_caret(window: u32) -> i32 {
     success(exists(window).map(|()| edit::change_caret(window, false)))
 }
 
-extern "stdcall" fn load_bitmap(module: u32, name: Address) -> u32 {
+pub extern "stdcall" fn load_bitmap(module: u32, name: Address) -> u32 {
     load_bitmap_image(module, name, 0)
 }
 

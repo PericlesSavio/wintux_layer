@@ -430,7 +430,7 @@ extern "stdcall" fn is_button_checked(handle: u32, id: u32) -> u32 {
 }
 
 /// The messages of a box go to the desktop, which shows it, and not to the program.
-extern "stdcall" fn is_dialog_message(_handle: u32, _message: Address) -> i32 {
+pub extern "stdcall" fn is_dialog_message(_handle: u32, _message: Address) -> i32 {
     FALSE
 }
 

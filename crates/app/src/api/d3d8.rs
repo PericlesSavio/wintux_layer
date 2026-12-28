@@ -867,7 +867,7 @@ fn corners_in_use(device: u32, first: u32, count: u32) -> Result<Corners, Failur
         return Err(INVALID_CALL);
     }
     let format = state_of(device, Group::Corners, 0);
-    Ok(Corners { format, from: Address(buffer.memory).after(start)?, count, size: Some(size) })
+    Ok(Corners { format, from: Address(buffer.memory).after(start)?, count, size: Some(size), flags: 0 })
 }
 
 extern "stdcall" fn draw_primitive(device: u32, kind: u32, first: u32, shapes: u32) -> u32 {
@@ -894,7 +894,7 @@ extern "stdcall" fn draw_indexed(device: u32, kind: u32, first: u32, count: u32,
 /// The corners are where the game says, and not in a buffer.
 extern "stdcall" fn draw_given(device: u32, kind: u32, shapes: u32, from: Address, size: u32) -> u32 {
     let format = state_of(device, Group::Corners, 0);
-    let corners = corner_count(kind, shapes).map(|count| Corners { format, from, count, size: Some(size) });
+    let corners = corner_count(kind, shapes).map(|count| Corners { format, from, count, size: Some(size), flags: 0 });
     code(corners.and_then(|corners| d3d_draw::draw(device, kind, corners, None)))
 }
 
@@ -914,7 +914,7 @@ extern "stdcall" fn draw_given_indexed(
             return Err(unsupported("Direct3D 8: corners by numbers of 32 bits"));
         }
         let from = from.after(first.saturating_mul(size))?;
-        let corners = Corners { format: state_of(device, Group::Corners, 0), from, count, size: Some(size) };
+        let corners = Corners { format: state_of(device, Group::Corners, 0), from, count, size: Some(size), flags: 0 };
         let order = Order { from: order, count: corner_count(kind, shapes)?, first };
         d3d_draw::draw(device, kind, corners, Some(order))
     };

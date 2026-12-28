@@ -34,6 +34,8 @@ pub(super) const OPEN_TYPE: u32 = 0x2000;
 pub(super) const SET_TIME_FORMAT: u32 = 0x400;
 
 const MILLISECONDS: u32 = 0;
+/// Minutes, seconds and sectors: the format of a disc that was just opened.
+const MINUTES: u32 = 2;
 /// The format of times that has the track, then minutes, seconds and sectors in it.
 const TRACK_TIMES: u32 = 10;
 const CD_AUDIO: u32 = 516;
@@ -123,6 +125,7 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
             const NUMBER_OF_TRACKS: u32 = 3;
             const MODE: u32 = 4;
             const HAS_DISC: u32 = 5;
+            const TIME_FORMAT: u32 = 6;
             const READY: u32 = 7;
             const CURRENT_TRACK: u32 = 8;
             const STOPPED: u32 = 525;
@@ -172,6 +175,9 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
                     let at = player.place(&disc).unwrap_or_default();
                     disc.music.get(at.track).map_or(0, |track| track.number.into())
                 }
+                TIME_FORMAT if player.has_track_times => TRACK_TIMES,
+                TIME_FORMAT if player.has_milliseconds => MILLISECONDS,
+                TIME_FORMAT => MINUTES,
                 READY => TRUE.cast_unsigned(),
                 _ => {
                     not_found(&format!(
