@@ -4,6 +4,7 @@
 use crate::font::{Font, LETTER_HEIGHT, LETTER_WIDTH};
 use crate::icon::Icon;
 use crate::input;
+use crate::keys::{ENTER, ESCAPE};
 use crate::line::{Line, Way};
 use crate::pixels::Picture;
 use crate::text;
@@ -80,8 +81,6 @@ impl Naming {
 
     /// Uses what a key wrote, which may be an accent.
     pub fn write(&mut self, character: u8) -> Named {
-        const ENTER: u8 = 0x0D;
-        const ESCAPE: u8 = 0x1B;
         match character {
             ENTER => return Named::Done(text::decode(&self.line.text).trim().to_owned()),
             ESCAPE => return Named::GaveUp,
@@ -123,20 +122,20 @@ const LINES: usize = 3;
 /// The line below the grid, about the game that is chosen.
 const FOOT: u32 = LETTER_HEIGHT + 2 * 4;
 
-const BACKGROUND: u32 = 0x1E_1E1E;
+pub(crate) const BACKGROUND: u32 = 0x1E_1E1E;
 const FOOT_BACKGROUND: u32 = 0x2D_2D2D;
 const CHOSEN: u32 = 0x40_4040;
 const NO_ICON: u32 = 0x3A_3A3A;
 /// Behind the icons that are almost black.
 const BEHIND_DARK: u32 = 0x8A_8A8A;
-const LETTERS: u32 = 0xE0_E0E0;
-const THUMB: u32 = 0x5A_5A5A;
+pub(crate) const LETTERS: u32 = 0xE0_E0E0;
+pub(crate) const THUMB: u32 = 0x5A_5A5A;
 const HELD_THUMB: u32 = 0x7A_7A7A;
 const FAINT: u32 = 0x7A_7A7A;
 /// Of the boxes over the grid, which must stand out from it.
-const BOX: u32 = 0x3E_3E3E;
-const BOX_BORDER: u32 = 0xA8_A8A8;
-const BOX_NAMES: u32 = 0xB4_B4B4;
+pub(crate) const BOX: u32 = 0x3E_3E3E;
+pub(crate) const BOX_BORDER: u32 = 0xA8_A8A8;
+pub(crate) const BOX_NAMES: u32 = 0xB4_B4B4;
 
 /// Where the games go.
 struct Layout {
@@ -331,7 +330,7 @@ impl Grid {
 }
 
 /// All of a sentence, in lines of up to `most` letters. A word that is longer is cut.
-fn lines_of_words(sentence: &str, most: usize) -> Vec<String> {
+pub(crate) fn lines_of_words(sentence: &str, most: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for (index, word) in sentence.split(' ').enumerate() {
@@ -514,7 +513,7 @@ fn dot(picture: &mut Picture, x: i32, y: i32) -> Option<&mut u32> {
     (x < picture.width).then(|| picture.colors.get_mut((y * picture.width + x) as usize)).flatten()
 }
 
-fn fill(picture: &mut Picture, (left, top): (i32, i32), (width, height): (u32, u32), color: u32) {
+pub(crate) fn fill(picture: &mut Picture, (left, top): (i32, i32), (width, height): (u32, u32), color: u32) {
     for y in (top..).take(height as usize) {
         for x in (left..).take(width as usize) {
             if let Some(dot) = dot(picture, x, y) {
@@ -524,11 +523,11 @@ fn fill(picture: &mut Picture, (left, top): (i32, i32), (width, height): (u32, u
     }
 }
 
-fn width_of(text: &str) -> u32 {
+pub(crate) fn width_of(text: &str) -> u32 {
     small(text.chars().count()) * LETTER_WIDTH
 }
 
-fn write(picture: &mut Picture, text: &str, (left, top): (i32, i32), color: u32) {
+pub(crate) fn write(picture: &mut Picture, text: &str, (left, top): (i32, i32), color: u32) {
     for (letter, start) in text::encode_known(text).0.into_iter().zip((left..).step_by(LETTER_WIDTH as usize)) {
         for (x, y) in Font::default().dots(letter) {
             if let Some(dot) = dot(picture, start + x.cast_signed(), top + y.cast_signed()) {
@@ -551,7 +550,7 @@ fn draw_large(picture: &mut Picture, letter: &str, (left, top): (i32, i32), colo
 }
 
 /// A text with at most this many letters.
-fn cut(text: &str, most: usize) -> String {
+pub(crate) fn cut(text: &str, most: usize) -> String {
     const MORE: &str = "...";
     if text.chars().count() <= most {
         return text.to_owned();

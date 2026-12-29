@@ -38,6 +38,12 @@ impl Holder {
         false
     }
 
+    /// The game keeps the mouse in a place, away from the pointer of the screen.
+    #[must_use]
+    pub fn is_holding(&self, now: u32) -> bool {
+        self.times >= TIMES && !self.has_stopped(now)
+    }
+
     fn has_stopped(&self, now: u32) -> bool {
         now.wrapping_sub(self.when) > PAUSE
     }

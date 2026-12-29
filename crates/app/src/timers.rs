@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::call::call_game;
-use crate::modules::{self, Reason};
 use crate::signal::Signal;
 use crate::state;
 use crate::thread::{self, Start};
@@ -126,7 +125,7 @@ pub fn call_soon(function: u32, arguments: [u32; 5]) {
 /// The thread of all timers.
 extern "stdcall" fn run(_: &Start) {
     IS_OF_TIMERS.set(true);
-    modules::notify(Reason::ThreadStarts);
+    thread::introduce();
     loop {
         let call = state::get().timers().calls.pop_front();
         if let Some((function, arguments)) = call {

@@ -223,6 +223,7 @@ impl X11 {
         const WHEEL: i32 = 60;
         const MOTION: u8 = 6;
         const MOUSE_LEFT: u8 = 8;
+        const ARRIVED: u8 = 9;
         const LEFT: u8 = 10;
         const EXPOSE: u8 = 12;
         const NEW_SIZE: u8 = 22;
@@ -266,6 +267,7 @@ impl X11 {
             }
             MOTION => Some(Event::Pointer { x: at(24)?, y: at(26)? }),
             MOUSE_LEFT if event[1] != TO_INSIDE => Some(Event::PointerLeft { x: at(24)?, y: at(26)? }),
+            ARRIVED => Some(Event::Arrived),
             LEFT => Some(Event::Left),
             EXPOSE => Some(Event::DrawAgain),
             // Only of the window itself: the others do not tell theirs.

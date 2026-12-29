@@ -341,6 +341,18 @@ impl<P: Point, A: Arithmetic> Painter<P, A> {
         Ok(())
     }
 
+    /// Whether everything is drawn point by point, to compare it with the quick ways.
+    #[cfg(test)]
+    fn is_slow(&self) -> bool {
+        self.is_slow
+    }
+
+    #[cfg(not(test))]
+    #[expect(clippy::unused_self, reason = "only the tests have it")]
+    fn is_slow(&self) -> bool {
+        false
+    }
+
     /// Draws a line, with all its points but the last one.
     pub fn line<C: Canvas<Point = P>>(
         &mut self,
@@ -362,7 +374,23 @@ impl<P: Point, A: Arithmetic> Painter<P, A> {
         let paint = Paint::new(texture, style, is_deep, None);
         // Lines far longer than any screen are not worth following.
         const LONGEST: f64 = 8192.0;
-        for step in 0..first_point(longest.min(LONGEST), &(1..u32::MAX)) {
+        let count = first_point(longest.min(LONGEST), &(1..u32::MAX));
+        if from.1.to_bits() == to.1.to_bits() && !self.is_slow() {
+            // Along a row, which is drawn at once. Some games tell the depth of a whole picture with lines like these.
+            let [x, y] = [from.0, from.1].map(|place| (place - 0.5).ceil());
+            let before = f64::from(count - 1);
+            let start = if to.0 < from.0 { x - before } else { x };
+            let columns = first_point(start, &limits.x)..first_point(start + before + 1.0, &limits.x);
+            let row = first_point(y, &(0..u32::MAX));
+            if y >= 0.0 && limits.y.contains(&row) && !columns.is_empty() {
+                // Negative to the left.
+                let length = if to.0 < from.0 { -longest } else { longest.max(1.0) };
+                let at = |at: usize, point: u32| first[at] + (second[at] - first[at]) * (f64::from(point) - x) / length;
+                self.row(canvas, columns.start, row, columns.end - columns.start, &at, &paint)?;
+            }
+            return Ok(());
+        }
+        for step in 0..count {
             let done = if longest == 0.0 { 0.0 } else { f64::from(step) / longest };
             let near_point = |from: f64, to: f64, limits: &Range<u32>| {
                 let place = from + (to - from) * done;
@@ -396,6 +424,7 @@ impl<P: Point, A: Arithmetic> Painter<P, A> {
         if has_depth {
             canvas.read_depth(x, y, &mut self.depths)?;
         }
+        let quick = paint.quick.as_ref().filter(|_| !self.is_slow());
         let mut steps = Steps::new(x..x + width, at, paint);
         let mut drawn = Drawn::default();
         // Along this many points a deep texture seems flat, so that there is one division for all of them.
@@ -410,10 +439,6 @@ impl<P: Point, A: Arithmetic> Painter<P, A> {
             let range = start as usize..end as usize;
             let points = (&mut self.colors[range.clone()], &mut self.depths[range]);
             let start_step = start.cast_signed();
-            #[cfg(test)]
-            let quick = paint.quick.as_ref().filter(|_| !self.is_slow);
-            #[cfg(not(test))]
-            let quick = paint.quick.as_ref();
             match quick {
                 Some(quick) => quick.draw::<P, A>(&steps, start_step, points, &mut drawn),
                 None => paint.draw(&steps, start_step, points, &mut drawn),
@@ -1217,5 +1242,32 @@ mod tests {
         assert_eq!((page.count(), page.at(0, 0), page.at(15, 15)), (19, 0xFFFF, 0xFFFF));
         painter.line(&mut page, &limits(), [&corner(9.0, 0.0), &corner(9.0, 0.0)], None, &PLAIN).expect("inside");
         assert_eq!(page.at(9, 0), 0xFFFF);
+    }
+
+    #[test]
+    fn a_line_along_a_row_is_the_same_as_its_points_one_by_one() {
+        let style = Style { depth: Some(Compare(4)), writes_depth: true, is_deep: false, ..PLAIN };
+        for (from, to, y) in [(2.0, 9.0, 3.0), (9.0, 2.0, 3.4), (-5.3, 30.0, 0.0), (12.7, 3.2, 14.6), (5.0, 5.0, 5.0)] {
+            let corner = |x: f32, z, color| Corner { x, y, z, near: 1.0, color, ..Corner::default() };
+            let corners = [&corner(from, 0.25, 0xFF20_4060), &corner(to, 0.5, 0xFFE0_C0A0)];
+            let draw = |is_slow: bool| {
+                let mut page = Page::new();
+                let mut painter = Painter { is_slow, ..Painter::<_, Plain>::default() };
+                painter.line(&mut page, &limits(), corners, None, &style).expect("inside");
+                page
+            };
+            let (quick, slow) = (draw(false), draw(true));
+            for (at, (first, second)) in quick.colors.iter().zip(&slow.colors).enumerate() {
+                assert_eq!(*first == 0, *second == 0, "{from} to {to}, {y}: point {at}");
+            }
+            // Each point is counted from the start of the row, which may differ by the last bit.
+            let far = quick.depths.iter().zip(&slow.depths).map(|(first, second)| first.abs_diff(*second)).max();
+            assert!(far <= Some(1), "{from} to {to}: {far:?}");
+        }
+        let nowhere = Corner { x: 1.0, y: 40.0, ..Corner::default() };
+        let mut page = Page::new();
+        let end = Corner { x: 9.0, ..nowhere };
+        Painter::<_, Plain>::default().line(&mut page, &limits(), [&nowhere, &end], None, &PLAIN).expect("inside");
+        assert_eq!(page.count(), 0);
     }
 }

@@ -10,6 +10,7 @@ pub const CANCEL: u16 = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Template {
+    pub style: u32,
     pub title: String,
     pub items: Vec<Item>,
 }
@@ -18,7 +19,11 @@ pub struct Template {
 pub struct Item {
     pub id: u16,
     pub kind: Kind,
+    /// What it looks like and does, as the style of a window.
+    pub style: u32,
     pub text: String,
+    /// From the top and from the left, in the units of the box: the order in which people read.
+    pub place: (i16, i16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +60,13 @@ impl Reader<'_> {
         let value = bytes::u32_at(self.data, self.at)?;
         self.at += 4;
         Ok(value)
+    }
+
+    /// The place of an item, whose size is not used.
+    fn place(&mut self) -> Result<(i16, i16), OutOfBounds> {
+        let (left, top) = (self.u16()?.cast_signed(), self.u16()?.cast_signed());
+        self.skip(4)?;
+        Ok((top, left))
     }
 
     fn skip(&mut self, size: u32) -> Result<(), OutOfBounds> {
@@ -103,7 +115,7 @@ impl Name {
 pub fn read(data: &[u8]) -> Result<Template, OutOfBounds> {
     let mut reader = Reader { data, at: 0 };
     let is_extended = bytes::u32_at(data, 0)? == 0xFFFF_0001;
-    let (style, count) = if is_extended {
+    let (box_style, count) = if is_extended {
         reader.skip(12)?;
         let style = reader.u32()?;
         (style, reader.u16()?)
@@ -115,22 +127,20 @@ pub fn read(data: &[u8]) -> Result<Template, OutOfBounds> {
     // Where and how large: what the desktop decides here.
     reader.skip(8)?;
     let (_menu, _class, title) = (reader.name()?, reader.name()?, reader.name()?.text());
-    if style & WITH_FONT != 0 {
+    if box_style & WITH_FONT != 0 {
         reader.skip(if is_extended { 6 } else { 2 })?;
         reader.name()?;
     }
     let mut items = Vec::new();
     for _ in 0..count {
         reader.align();
-        let (style, id) = if is_extended {
+        let (style, place, id) = if is_extended {
             reader.skip(8)?;
-            let style = reader.u32()?;
-            reader.skip(8)?;
-            (style, reader.u32()?)
+            (reader.u32()?, reader.place()?, reader.u32()?)
         } else {
             let style = reader.u32()?;
-            reader.skip(12)?;
-            (style, u32::from(reader.u16()?))
+            reader.skip(4)?;
+            (style, reader.place()?, u32::from(reader.u16()?))
         };
         let kind = match reader.name()? {
             Name::Number(BUTTON) => button(style),
@@ -145,9 +155,9 @@ pub fn read(data: &[u8]) -> Result<Template, OutOfBounds> {
         let extra = reader.u16()?;
         reader.skip(u32::from(extra))?;
         // Only the lower half is used, as in Windows.
-        items.push(Item { id: u16::try_from(id & 0xFFFF).unwrap_or(0), kind, text });
+        items.push(Item { id: u16::try_from(id & 0xFFFF).unwrap_or(0), kind, style, text, place });
     }
-    Ok(Template { title, items })
+    Ok(Template { style: box_style, title, items })
 }
 
 fn button(style: u32) -> Kind {
@@ -247,14 +257,15 @@ mod tests {
         align(&mut data);
         data.extend([0; 8]);
         data.extend(1u32.to_le_bytes());
-        data.extend([0; 8]);
+        data.extend([7, 0, 9, 0, 0, 0, 0, 0]);
         data.extend(70_002u32.to_le_bytes());
         data.extend(utf16("Button"));
         data.extend(utf16("Go"));
         data.extend([0, 0]);
         let found = read(&data).unwrap();
         assert_eq!(found.title, "Ext");
-        assert_eq!(found.items, [Item { id: 4466, kind: Kind::Button { is_default: true }, text: "Go".to_owned() }]);
+        let kind = Kind::Button { is_default: true };
+        assert_eq!(found.items, [Item { id: 4466, kind, style: 1, text: "Go".to_owned(), place: (9, 7) }]);
     }
 
     #[test]

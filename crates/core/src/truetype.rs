@@ -29,6 +29,8 @@ pub struct Face<'a> {
     metrics: usize,
     /// The table of format 4 that gives the glyph of each character.
     characters: usize,
+    /// Whether that table is the one of a font of symbols, whose characters are after `SYMBOLS`.
+    has_symbols: bool,
     hints: Hints<'a>,
 }
 
@@ -41,6 +43,12 @@ struct Hints<'a> {
     functions: &'a [u8],
     preparation: &'a [u8],
 }
+
+/// The platform and the encoding of the table of a font of symbols.
+const WINDOWS_SYMBOLS: (u16, u16) = (3, 0);
+
+/// Where the characters of a font of symbols start: `A` is at 0xF041.
+const SYMBOLS: u16 = 0xF000;
 
 fn u16_at(data: &[u8], place: usize) -> Option<u16> {
     Some(u16::from_be_bytes(*data.get(place..)?.first_chunk()?))
@@ -78,14 +86,14 @@ impl<'a> Face<'a> {
         let os2 = table(b"OS/2")?;
         let characters = table(b"cmap")?;
         let subtables = usize::from(u16_at(data, characters + 2)?);
-        // Windows Unicode first, then any Unicode, of format 4.
-        let wanted = [(3, 1), (0, 3), (0, 4)];
-        let characters = wanted.iter().find_map(|&(platform, encoding)| {
+        // Windows Unicode first, then any Unicode, and the symbols of Windows at last, of format 4.
+        let wanted = [(3, 1), (0, 3), (0, 4), WINDOWS_SYMBOLS];
+        let (characters, kind) = wanted.iter().find_map(|&(platform, encoding)| {
             (0..subtables).find_map(|index| {
                 let record = characters + 4 + 8 * index;
                 let is_it = u16_at(data, record)? == platform && u16_at(data, record + 2)? == encoding;
                 let place = characters + u32_at(data, record + 4)? as usize;
-                (is_it && u16_at(data, place)? == 4).then_some(place)
+                (is_it && u16_at(data, place)? == 4).then_some((place, (platform, encoding)))
             })
         })?;
         Some(Self {
@@ -103,6 +111,7 @@ impl<'a> Face<'a> {
             glyphs: table(b"glyf")?,
             metrics: table(b"hmtx")?,
             characters,
+            has_symbols: kind == WINDOWS_SYMBOLS,
             hints: Hints {
                 // Fonts of the shortest kind of this table have no programs.
                 limits: Limits {
@@ -156,6 +165,7 @@ impl<'a> Face<'a> {
 
     fn try_glyph(&self, character: char) -> Option<u16> {
         let code = u16::try_from(u32::from(character)).ok()?;
+        let code = if self.has_symbols && code < 0x100 { SYMBOLS + code } else { code };
         let table = self.characters;
         let segments = usize::from(u16_at(self.data, table + 6)? / 2);
         let ends = table + 14;

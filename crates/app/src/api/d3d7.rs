@@ -55,7 +55,7 @@ extern "stdcall" fn direct3d_query_interface(direct3d: u32, id: Address, to: Add
 }
 
 /// `IID_IDirect3DHALDevice`, the device of a card, as it is in memory.
-const CARD_DEVICE: [u8; 16] = *b"\xe0\x3d\xe6\x84\xaa\x46\xcf\x11\x81\x6f\x00\x00\xc0\x20\x15\x6e";
+pub const CARD_DEVICE: [u8; 16] = *b"\xe0\x3d\xe6\x84\xaa\x46\xcf\x11\x81\x6f\x00\x00\xc0\x20\x15\x6e";
 
 /// The devices, with their names and descriptions: the one in software, and the one of a card. Most games of the time
 /// only want a card, so both are there. They draw in the same way.

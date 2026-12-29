@@ -51,7 +51,8 @@ pub struct Keys([Combo; 5]);
 
 const PAGE_UP: u8 = 0x21;
 const PAGE_DOWN: u8 = 0x22;
-const ENTER: u8 = 0x0D;
+pub const TAB: u8 = 0x09;
+pub const ENTER: u8 = 0x0D;
 const DELETE: u8 = 0x2E;
 const F12: u8 = 0x7B;
 /// Closes the menu and gives up choosing a key, so it cannot be one.

@@ -1,7 +1,8 @@
-//! The precise clock and its timers, the music of the disc, and the joysticks, of which there is none.
+//! The precise clock and its timers, the music of the disc, and the joysticks.
 
 mod cd_audio;
 mod film;
+mod joystick;
 mod mci_string;
 mod midi;
 mod midi_stream;
@@ -29,12 +30,12 @@ pub fn exports() -> Vec<Export> {
         export("auxGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
         export("auxGetVolume", 8, no_device_volume as extern "stdcall" fn(_, _) -> _),
         export("auxSetVolume", 8, no_device_volume as extern "stdcall" fn(_, _) -> _),
-        export("joyGetDevCapsA", 12, no_joystick as extern "stdcall" fn(_, _, _) -> _),
-        export("joyGetNumDevs", 0, no_joystick_driver as extern "stdcall" fn() -> _),
-        export("joyGetPos", 8, no_joystick_position as extern "stdcall" fn(_, _) -> _),
-        export("joyGetPosEx", 8, no_joystick_position as extern "stdcall" fn(_, _) -> _),
-        export("joyReleaseCapture", 4, joy_release_capture as extern "stdcall" fn(_) -> _),
-        export("joySetCapture", 16, joy_set_capture as extern "stdcall" fn(_, _, _, _) -> _),
+        export("joyGetDevCapsA", 12, joystick::joy_details as extern "stdcall" fn(_, _, _) -> _),
+        export("joyGetNumDevs", 0, joystick::joy_count as extern "stdcall" fn() -> _),
+        export("joyGetPos", 8, joystick::joy_position as extern "stdcall" fn(_, _) -> _),
+        export("joyGetPosEx", 8, joystick::joy_position_and_more as extern "stdcall" fn(_, _) -> _),
+        export("joyReleaseCapture", 4, joystick::joy_release_capture as extern "stdcall" fn(_) -> _),
+        export("joySetCapture", 16, joystick::joy_set_capture as extern "stdcall" fn(_, _, _, _) -> _),
         export("midiOutClose", 4, midi_stream::midi_stream_close as extern "stdcall" fn(_) -> _),
         export("midiOutGetErrorTextA", 12, midi_stream::midi_out_error_text as extern "stdcall" fn(_, _, _) -> _),
         export("midiOutLongMsg", 12, midi_stream::midi_out_long_msg as extern "stdcall" fn(_, _, _) -> _),
@@ -77,6 +78,9 @@ pub fn exports() -> Vec<Export> {
         export("mmioSetBuffer", 16, mmio::mmio_set_buffer as extern "stdcall" fn(_, _, _, _) -> _),
         export("mmioStringToFOURCCA", 8, mmio::mmio_string_to_code as extern "stdcall" fn(_, _) -> _),
         export("mmioSetInfo", 12, mmio::mmio_set_info as extern "stdcall" fn(_, _, _) -> _),
+        export("OpenDriver", 12, no_driver as extern "stdcall" fn(_, _, _) -> _),
+        export("CloseDriver", 12, no_driver as extern "stdcall" fn(_, _, _) -> _),
+        export("SendDriverMessage", 16, ask_no_driver as extern "stdcall" fn(_, _, _, _) -> _),
         export("timeBeginPeriod", 4, time_period as extern "stdcall" fn(_) -> _),
         export("timeEndPeriod", 4, time_period as extern "stdcall" fn(_) -> _),
         export("timeGetDevCaps", 8, time_get_dev_caps as extern "stdcall" fn(_, _) -> _),
@@ -110,6 +114,15 @@ pub fn exports() -> Vec<Export> {
 
 /// There are no devices whose volume the game could change: the user changes it for all the sounds in the menu.
 extern "stdcall" fn no_devices() -> u32 {
+    0
+}
+
+/// The drivers of Windows, such as `joystick.drv`, that some games open by themselves: there are none.
+extern "stdcall" fn no_driver(_driver: u32, _first: u32, _second: u32) -> u32 {
+    0
+}
+
+extern "stdcall" fn ask_no_driver(_driver: u32, _message: u32, _first: u32, _second: u32) -> u32 {
     0
 }
 
@@ -153,31 +166,6 @@ extern "stdcall" fn time_get_dev_caps(to: Address, size: u32) -> u32 {
         return NO_CAN_DO;
     }
     if to.write_numbers(&[1, 1_000_000]).is_ok() { 0 } else { NO_CAN_DO }
-}
-
-/// There is no driver of joysticks: installers then leave out what is for them.
-extern "stdcall" fn no_joystick_driver() -> u32 {
-    0
-}
-
-/// What Windows says of a joystick that is not connected.
-const JOYSTICK_UNPLUGGED: u32 = 167;
-
-extern "stdcall" fn no_joystick(_joystick: u32, _to: u32, _size: u32) -> u32 {
-    JOYSTICK_UNPLUGGED
-}
-
-extern "stdcall" fn no_joystick_position(_joystick: u32, _to: u32) -> u32 {
-    JOYSTICK_UNPLUGGED
-}
-
-extern "stdcall" fn joy_set_capture(_window: u32, _joystick: u32, _period: u32, _changed: u32) -> u32 {
-    JOYSTICK_UNPLUGGED
-}
-
-/// Nothing was captured, which is not an error.
-extern "stdcall" fn joy_release_capture(_joystick: u32) -> u32 {
-    0
 }
 
 extern "stdcall" fn time_get_time() -> u32 {

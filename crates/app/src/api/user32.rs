@@ -26,6 +26,7 @@ use std::time::Duration;
 use wintux_core::cursor::Cursor;
 use wintux_core::input::{self, Input, Key, Mapping};
 use wintux_core::menu::Texts;
+use wintux_core::question::{Part, Question};
 use wintux_core::text::decode;
 
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
@@ -36,12 +37,14 @@ use crate::clock;
 use crate::fixes;
 use crate::guest::{Address, BadAddress};
 use crate::messages::{
-    Class, ClassName, Filter, Message, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_KILLFOCUS, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_QUIT,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WS_CHILD, WS_VISIBLE, Window, pair,
+    Class, ClassName, Filter, Message, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KILLFOCUS,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SETTEXT, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WS_CHILD, WS_VISIBLE, Window, pair,
 };
 use crate::state;
 use crate::teb;
+use crate::thread;
 use crate::window;
 
 pub fn exports() -> Vec<Export> {
@@ -269,6 +272,7 @@ fn create(name: Result<ClassName, Error>, text: Vec<u8>, mut details: [u32; 12])
                 text,
                 parent: if style & WS_CHILD == 0 { 0 } else { parent },
                 class: class.name,
+                is_closing: false,
             })
         };
         let [x, y, width, height] = place.map(i32::cast_unsigned);
@@ -363,6 +367,9 @@ extern "stdcall" fn send_message(window: u32, number: u32, first: u32, second: u
     }
     if let Some(answer) = dialogs::send_to_item(window, number, first, second) {
         return answer;
+    }
+    if dialogs::is_box(window) {
+        return dialogs::tell(window, number, first, second);
     }
     value_or(0, exists(window).map(|()| send(window, number, first, second)))
 }
@@ -587,11 +594,6 @@ extern "stdcall" fn call_window_proc(procedure: u32, window: u32, number: u32, f
 
 /// Longest text of a window.
 const MAX_TEXT: u32 = 0x1_0000;
-const WM_SETTEXT: u32 = 0x0C;
-const WM_GETTEXT: u32 = 0x0D;
-const WM_GETTEXTLENGTH: u32 = 0x0E;
-const WM_CTLCOLOREDIT: u32 = 0x133;
-const WM_ERASEBKGND: u32 = 0x14;
 
 extern "stdcall" fn get_window_text(window: u32, to: Address, size: i32) -> i32 {
     if size <= 0 {
@@ -639,6 +641,11 @@ extern "stdcall" fn get_focus() -> u32 {
 
 extern "stdcall" fn destroy_window(window: u32) -> i32 {
     if dialogs::close(window) {
+        return TRUE;
+    }
+    let is_closing =
+        state::get().windows().get(window).is_some_and(|window| std::mem::replace(&mut window.is_closing, true));
+    if is_closing {
         return TRUE;
     }
     success(exists(window).map(|()| {
@@ -1120,6 +1127,9 @@ extern "stdcall" fn set_window_long(window: u32, index: i32, value: u32) -> u32 
 
 /// Reads one of the numbers of a window and maybe changes it.
 fn window_long(handle: u32, index: i32, new: Option<u32>) -> Result<u32, Error> {
+    if let Some(answer) = dialogs::long(handle, index, new) {
+        return answer;
+    }
     let mut windows = state::get().windows();
     let window = windows.get(handle).ok_or(Error::INVALID_WINDOW_HANDLE)?;
     let field = match index {
@@ -1388,6 +1398,18 @@ extern "stdcall" fn map_virtual_key(number: u32, way: u32) -> u32 {
         1 | 3 => input::map_key(number, Mapping::Code),
         2 => input::map_key(number, Mapping::Character),
         _ => 0,
+    }
+}
+
+/// Tells the user something of ours, in the window, while the game waits.
+pub fn tell_user(title: &str, message: &str) {
+    state::get().report.add_message(&format!("{title}: {message}"));
+    if window::is_shown() {
+        let label = Texts::of(&window::language()).ok.to_owned();
+        let question = Question::new(title, vec![Part::Text(message.to_owned())], vec![label]);
+        // The thread of the sound may stop this one meanwhile. There is only one answer.
+        thread::waiting(|| window::ask_question(question, false));
+        window::close_question();
     }
 }
 

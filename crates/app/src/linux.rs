@@ -442,3 +442,30 @@ mod tests {
         }
     }
 }
+
+unsafe extern "C" {
+    fn ioctl(file: i32, request: i32, ...) -> i32;
+}
+
+/// The codes of the axes and of the buttons of a joystick, in the order of its events. Requests of `joystick.h`.
+pub fn joystick_codes(file: &File) -> io::Result<(Vec<u8>, Vec<u16>)> {
+    const AXES: usize = 0x40;
+    const BUTTONS: usize = 0x200;
+    // Reads this many bytes, with the letter of the joysticks and the number of the request.
+    let request = |number: u32, size: usize| {
+        (2 << 30 | u32::try_from(size).unwrap_or(0) << 16 | u32::from(b'j') << 8 | number).cast_signed()
+    };
+    let ask = |request: i32, to: *mut c_void| {
+        // SAFETY: each request below comes with room for as many bytes as it says.
+        let result = unsafe { ioctl(file.as_raw_fd(), request, to) };
+        if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    };
+    let (mut axis_count, mut button_count) = (0_u8, 0_u8);
+    let (mut axes, mut buttons) = ([0_u8; AXES], [0_u16; BUTTONS]);
+    ask(request(0x11, 1), (&raw mut axis_count).cast())?;
+    ask(request(0x12, 1), (&raw mut button_count).cast())?;
+    ask(request(0x32, size_of_val(&axes)), axes.as_mut_ptr().cast())?;
+    ask(request(0x34, size_of_val(&buttons)), buttons.as_mut_ptr().cast())?;
+    let axes = axes.into_iter().take(axis_count.into()).collect();
+    Ok((axes, buttons.into_iter().take(button_count.into()).collect()))
+}

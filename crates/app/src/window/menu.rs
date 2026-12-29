@@ -5,9 +5,10 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use wintux_core::input::{Action, Button, Input, Key, Modifiers};
-use wintux_core::keys::{self, Combo, Keys, Name};
+use wintux_core::input::{Action, Button, Input};
+use wintux_core::keys::Keys;
 use wintux_core::menu::{Click, Place, Texts};
+use wintux_core::settings_box::SettingsBox;
 use wintux_core::{folders, png};
 
 use super::open::Wanted;
@@ -35,15 +36,12 @@ impl Window {
 
     /// Shows the menu as it is now.
     pub(super) fn draw_menu(&mut self) -> io::Result<()> {
-        // It may have been turned on by itself.
-        if self.shelf.is_none() {
-            self.menu.disc_in_registry = crate::api::advapi32::disc_in_registry();
-        }
         let volume = self.volume().percent();
         let bar = (!self.is_full).then(|| self.menu.draw_bar(self.width));
         let place = Place { x: 0, y: 0, width: self.width, height: self.menu.height() };
         self.screen.show_part(Part::Bar, bar.as_ref().map(|picture| (place, picture)))?;
-        let popup = self.menu.draw_popup(volume);
+        let settings = self.settings_place().zip(self.settings.as_ref().map(SettingsBox::draw));
+        let popup = settings.or_else(|| self.menu.draw_popup(volume));
         self.screen.show_part(Part::Popup, popup.as_ref().map(|(place, picture)| (*place, picture)))
     }
 
@@ -110,16 +108,8 @@ impl Window {
 
     /// Does what the user asked, with the menu or with a shortcut.
     pub(super) fn act(&mut self, action: Action) -> io::Result<()> {
-        let changes_profile = matches!(
-            action,
-            Action::Volume(_)
-                | Action::FullScreen
-                | Action::HidePointer
-                | Action::DiscInRegistry
-                | Action::Disc
-                | Action::DiscFolder
-                | Action::Save
-        );
+        let changes_profile =
+            matches!(action, Action::Volume(_) | Action::FullScreen | Action::Disc | Action::DiscFolder | Action::Save);
         if changes_profile {
             HAS_NO_PROFILE.store(false, Ordering::Relaxed);
         }
@@ -143,14 +133,7 @@ impl Window {
                 let is_full = !self.menu.starts_full;
                 self.change_profile(&Options { window: Some(!is_full), ..Options::default() }).map(drop)
             }
-            Action::HidePointer if self.shelf.is_some() => {
-                let hide_pointer = Some(!self.menu.hide_pointer);
-                self.change_profile(&Options { hide_pointer, ..Options::default() }).map(drop)
-            }
-            Action::DiscInRegistry if self.shelf.is_some() => {
-                let disc_in_registry = Some(!self.menu.disc_in_registry);
-                self.change_profile(&Options { disc_in_registry, ..Options::default() }).map(drop)
-            }
+            Action::Settings => self.open_settings(),
             // Nothing to save the picture of.
             Action::Capture if self.shelf.is_some() => Ok(()),
             Action::DeleteProfile if self.shelf.is_some() => self.forget_chosen(true),
@@ -173,27 +156,6 @@ impl Window {
             Action::DiscFolder => self.choose(Wanted::DiscFolder),
             Action::Restart => self.restart(),
             Action::About => self.show_about(),
-            Action::DiscInRegistry => {
-                let is_on = !crate::api::advapi32::disc_in_registry();
-                crate::api::advapi32::decide_disc_in_registry(Some(is_on));
-                self.menu.disc_in_registry = is_on;
-                if let Err(error) = run::save_disc_in_registry(is_on, &state::get().program.file) {
-                    eprintln!("wintux: the fix was not saved: {error}");
-                }
-                // A game that asks for its disc looks for it again.
-                if crate::api::user32::is_waiting() {
-                    crate::api::user32::try_again();
-                }
-                let mark = if is_on { "[x]" } else { "[ ]" };
-                self.set_title(&format!(" - {mark} {}", Texts::of(&language()).disc_in_registry))
-            }
-            Action::HidePointer => {
-                let is_hidden = !super::hides_pointer();
-                super::set_hides_pointer(is_hidden);
-                self.menu.hide_pointer = is_hidden;
-                let mark = if is_hidden { "[x]" } else { "[ ]" };
-                self.set_title(&format!(" - {mark} {}", Texts::of(&language()).hide_pointer))
-            }
             Action::Save => {
                 let result = run::save_current();
                 if let Err(error) = &result {
@@ -207,13 +169,6 @@ impl Window {
                 report::end(0)
             }
             Action::CloseGame => self.close(true),
-            Action::ChangeShortcut(name) => {
-                self.changing = Some(name);
-                let texts = self.menu.texts;
-                let more = format!(" - {} {} ({})", texts.press_keys, self.menu.shortcut_name(name), texts.esc_cancels);
-                self.set_title(&more)
-            }
-            Action::DefaultShortcuts => self.set_keys(Keys::default()),
             Action::Capture => {
                 let texts = Texts::of(&language());
                 let more = match capture() {
@@ -231,39 +186,8 @@ impl Window {
         }
     }
 
-    /// Takes the keys that the user presses for a shortcut, until one that is not Ctrl or Alt. Esc gives up.
-    pub(super) fn choose_keys(&mut self, name: Name, key: &Key, is_down: bool, modifiers: Modifiers) -> io::Result<()> {
-        if !is_down || keys::is_modifier(key.code) {
-            return Ok(());
-        }
-        // Its release is not for the game either.
-        self.shortcuts.hold(key);
-        self.changing = None;
-        if key.code == keys::ESCAPE {
-            return self.set_title("");
-        }
-        let mut chosen = self.shortcuts.keys;
-        chosen.change(name, Combo { control: modifiers.control, alt: modifiers.alt, code: key.code });
-        self.set_keys(chosen)
-    }
-
-    /// Uses these keys for the shortcuts, and saves them for all the games.
-    fn set_keys(&mut self, chosen: Keys) -> io::Result<()> {
-        self.shortcuts.keys = chosen;
-        self.menu.keys = chosen;
-        self.draw_menu()?;
-        let texts = self.menu.texts;
-        match save_keys(&chosen) {
-            Ok(()) => self.set_title(&format!(" - {}", texts.saved)),
-            Err(error) => {
-                eprintln!("wintux: {error}");
-                self.set_title(&format!(" - {}", texts.not_saved))
-            }
-        }
-    }
-
     /// Goes to the full screen, or to the window again.
-    fn change_screen(&mut self) -> io::Result<()> {
+    pub(super) fn change_screen(&mut self) -> io::Result<()> {
         self.is_full = !self.is_full;
         super::IS_FULL.store(self.is_full, std::sync::atomic::Ordering::Relaxed);
         self.screen.set_full(self.is_full)?;
@@ -320,7 +244,7 @@ pub fn read_keys() -> Keys {
     keys
 }
 
-fn save_keys(chosen: &Keys) -> Result<(), String> {
+pub(super) fn save_keys(chosen: &Keys) -> Result<(), String> {
     let file = keys_file().ok_or("no folder for settings")?;
     let result =
         file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, chosen.write()));

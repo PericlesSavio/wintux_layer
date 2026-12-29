@@ -4,6 +4,7 @@
 use crate::font::{Font, LETTER_HEIGHT, LETTER_WIDTH};
 use crate::input::{Action, VolumeChange};
 use crate::keys::{Keys, Name};
+use crate::pad::Mode;
 use crate::pe;
 use crate::pixels::Picture;
 use crate::text;
@@ -12,13 +13,14 @@ use std::sync::OnceLock;
 
 /// What the menu is made of. Later ones are over the ones before.
 #[derive(Debug, PartialEq, Eq)]
-enum Shape {
+pub(crate) enum Shape {
     Fill { x: u32, y: u32, width: u32, height: u32, color: u32 },
     Text { x: u32, y: u32, text: String, color: u32 },
+    Picture { x: u32, y: u32, picture: Picture },
 }
 
 /// Draws the shapes that are inside of a picture. What is outside of it is not drawn.
-fn paint(shapes: &[Shape], width: u32, height: u32) -> Picture {
+pub(crate) fn paint(shapes: &[Shape], width: u32, height: u32) -> Picture {
     let mut colors = vec![BACKGROUND; (width * height) as usize];
     let mut dot = |x: u32, y: u32, color| {
         if x < width && y < height {
@@ -30,6 +32,11 @@ fn paint(shapes: &[Shape], width: u32, height: u32) -> Picture {
             Shape::Fill { x, y, width, height, color } => {
                 for row in *y..y + height {
                     (*x..x + width).for_each(|column| dot(column, row, *color));
+                }
+            }
+            Shape::Picture { x, y, picture } => {
+                for (row, colors) in (*y..).zip(picture.colors.chunks_exact(picture.width as usize)) {
+                    (*x..).zip(colors).for_each(|(column, color)| dot(column, row, *color));
                 }
             }
             Shape::Text { x, y, text, color } => {
@@ -55,7 +62,7 @@ pub struct Place {
 }
 
 impl Place {
-    fn has(self, x: u32, y: u32) -> bool {
+    pub(crate) fn has(self, x: u32, y: u32) -> bool {
         (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
     }
 }
@@ -74,7 +81,7 @@ pub enum Click {
 pub struct Texts {
     game: &'static str,
     open: &'static str,
-    cd: &'static str,
+    pub(crate) cd: &'static str,
     pub no_cd: &'static str,
     disc: &'static str,
     disc_folder: &'static str,
@@ -82,6 +89,15 @@ pub struct Texts {
     close_game: &'static str,
     /// While the game was asked to close, and may be saving or asking something.
     pub closing: &'static str,
+    /// The box of the settings: what opens it, its title and whose they are.
+    pub(crate) settings: &'static str,
+    pub(crate) settings_of: &'static str,
+    pub(crate) general: &'static str,
+    pub(crate) for_this_game: &'static str,
+    pub(crate) for_new_games: &'static str,
+    pub(crate) for_all_games: &'static str,
+    pub(crate) defaults: &'static str,
+    pub(crate) save_settings: &'static str,
     save: &'static str,
     delete_profile: &'static str,
     open_chosen: &'static str,
@@ -98,6 +114,8 @@ pub struct Texts {
     pub date_model: &'static str,
     pub screen_is: &'static str,
     pub pointer_is: &'static str,
+    pub performance_is: &'static str,
+    pub controller_is: &'static str,
     about: &'static str,
     quit: &'static str,
     /// What this program is, its author and its license.
@@ -115,14 +133,41 @@ pub struct Texts {
     pub full_screen_of_new: &'static str,
     /// Also in the title, when it is turned on or off.
     pub hide_pointer: &'static str,
-    /// The same as the one before, for the games without settings. Also in the title.
-    pub hide_pointer_of_new: &'static str,
+    /// Also in the title, when it is turned on or off.
+    pub show_performance: &'static str,
+    pub(crate) controller: &'static str,
+    as_joystick: &'static str,
+    as_keyboard: &'static str,
+    as_nothing: &'static str,
+    pub(crate) click_to_change_button: &'static str,
+    /// Before the number of a button of the game.
+    pub(crate) game_button: &'static str,
+    /// Before the number of the button that will be changed, over the game.
+    pub(crate) press_button: &'static str,
+    /// The same, before the name of the button of the controller whose key will be changed.
+    pub(crate) press_key: &'static str,
+    /// The ways of the cross of the controller.
+    pub(crate) way_up: &'static str,
+    pub(crate) cross: &'static str,
+    pub(crate) stick: &'static str,
+    pub(crate) right_stick: &'static str,
+    /// The same, shorter, before each way.
+    pub(crate) right_ways: &'static str,
+    pub(crate) speed: &'static str,
+    pub(crate) as_mouse: &'static str,
+    pub(crate) as_keys: &'static str,
+    pub(crate) way_down: &'static str,
+    pub(crate) way_left: &'static str,
+    pub(crate) way_right: &'static str,
     /// What is said of the game that is chosen in the grid.
     pub in_window: &'static str,
     pub new_games: &'static str,
     /// Instead of the grid, before the first game.
     pub no_games: &'static str,
     pub missing: &'static str,
+    /// When a game tries to reach other computers.
+    pub multiplayer: &'static str,
+    pub no_network: &'static str,
     /// What is asked and told when a game is installed.
     pub installer: &'static str,
     pub install: &'static str,
@@ -145,13 +190,12 @@ pub struct Texts {
     pub open_report_folder: &'static str,
     pub copy_report_path: &'static str,
     pub close: &'static str,
-    shortcuts: &'static str,
-    click_to_change: &'static str,
+    pub(crate) shortcuts: &'static str,
+    pub(crate) click_to_change: &'static str,
     /// Over the game while it waits for the keys of a shortcut, before its name.
-    pub press_keys: &'static str,
+    pub(crate) press_keys: &'static str,
     pub esc_cancels: &'static str,
-    default_shortcuts: &'static str,
-    fixes: &'static str,
+    pub(crate) fixes: &'static str,
     /// Also in the title, when it is turned on or off.
     pub disc_in_registry: &'static str,
     /// The button that the boxes of the game get, to choose the disc while it waits.
@@ -215,6 +259,14 @@ static ENGLISH: Texts = Texts {
     close_game: "Close the game",
     closing: "closing; if it goes on, close it again to end it now",
     open: "Open...",
+    settings: "Settings...",
+    settings_of: "Settings",
+    general: "General",
+    for_this_game: "Only for this game",
+    for_new_games: "For the games without settings of their own",
+    for_all_games: "For all the games",
+    defaults: "Restore the defaults",
+    save_settings: "Save",
     save: "Save the profile of the game",
     delete_profile: "Delete the profile of the game",
     open_chosen: "Open",
@@ -230,6 +282,8 @@ static ENGLISH: Texts = Texts {
     date_model: "yyyy-MM-dd HH:mm",
     screen_is: "Starts in",
     pointer_is: "Hidden pointer",
+    performance_is: "FPS and resources",
+    controller_is: "Controller",
     about: "About",
     quit: "Quit",
     about_text: "Runs 32-bit Windows games from the 95 to the XP era on Linux.\n\nPéricles S.\nLicense: GPL-3.0-or-later. Free software, without any warranty.",
@@ -244,11 +298,32 @@ static ENGLISH: Texts = Texts {
     full_screen: "Full screen",
     full_screen_of_new: "New games in full screen",
     hide_pointer: "Hide the mouse pointer",
-    hide_pointer_of_new: "Hide the mouse pointer in new games",
+    show_performance: "Show FPS and resources",
+    controller: "Controller",
+    as_joystick: "Joystick",
+    as_keyboard: "Keyboard and mouse",
+    as_nothing: "Off",
+    click_to_change_button: "Click to change a button",
+    game_button: "Button",
+    press_button: "On the controller, press the button",
+    press_key: "Press a key, or two together (or the mouse), for",
+    way_up: "Up",
+    cross: "D-pad",
+    stick: "Stick",
+    right_stick: "Right stick",
+    right_ways: "R stick",
+    speed: "Speed",
+    as_mouse: "Mouse",
+    as_keys: "Keys",
+    way_down: "Down",
+    way_left: "Left",
+    way_right: "Right",
     in_window: "Window",
     new_games: "New games",
     no_games: "Open a game in Game > Open...",
     missing: "not found",
+    multiplayer: "Multiplayer",
+    no_network: "WinTux Layer has no network yet. This game can only be played alone.",
     installer: "Installer",
     install: "Install",
     license: "Installing accepts the license of the game.",
@@ -272,7 +347,6 @@ static ENGLISH: Texts = Texts {
     click_to_change: "Click to change the keys",
     press_keys: "Press the keys for",
     esc_cancels: "Esc cancels",
-    default_shortcuts: "Restore the shortcuts",
     fixes: "Fixes",
     disc_in_registry: "Disc path in the registry",
     change_disc: "Change disc...",
@@ -384,6 +458,14 @@ impl Texts {
             "close_game" => &mut self.close_game,
             "closing" => &mut self.closing,
             "open" => &mut self.open,
+            "settings" => &mut self.settings,
+            "settings_of" => &mut self.settings_of,
+            "general" => &mut self.general,
+            "for_this_game" => &mut self.for_this_game,
+            "for_new_games" => &mut self.for_new_games,
+            "for_all_games" => &mut self.for_all_games,
+            "defaults" => &mut self.defaults,
+            "save_settings" => &mut self.save_settings,
             "save" => &mut self.save,
             "delete_profile" => &mut self.delete_profile,
             "open_chosen" => &mut self.open_chosen,
@@ -399,6 +481,8 @@ impl Texts {
             "date_model" => &mut self.date_model,
             "screen_is" => &mut self.screen_is,
             "pointer_is" => &mut self.pointer_is,
+            "performance_is" => &mut self.performance_is,
+            "controller_is" => &mut self.controller_is,
             "about" => &mut self.about,
             "quit" => &mut self.quit,
             "about_text" => &mut self.about_text,
@@ -413,11 +497,32 @@ impl Texts {
             "full_screen" => &mut self.full_screen,
             "full_screen_of_new" => &mut self.full_screen_of_new,
             "hide_pointer" => &mut self.hide_pointer,
-            "hide_pointer_of_new" => &mut self.hide_pointer_of_new,
+            "show_performance" => &mut self.show_performance,
+            "controller" => &mut self.controller,
+            "as_joystick" => &mut self.as_joystick,
+            "as_keyboard" => &mut self.as_keyboard,
+            "as_nothing" => &mut self.as_nothing,
+            "click_to_change_button" => &mut self.click_to_change_button,
+            "game_button" => &mut self.game_button,
+            "press_button" => &mut self.press_button,
+            "press_key" => &mut self.press_key,
+            "way_up" => &mut self.way_up,
+            "cross" => &mut self.cross,
+            "stick" => &mut self.stick,
+            "right_stick" => &mut self.right_stick,
+            "right_ways" => &mut self.right_ways,
+            "speed" => &mut self.speed,
+            "as_mouse" => &mut self.as_mouse,
+            "as_keys" => &mut self.as_keys,
+            "way_down" => &mut self.way_down,
+            "way_left" => &mut self.way_left,
+            "way_right" => &mut self.way_right,
             "in_window" => &mut self.in_window,
             "new_games" => &mut self.new_games,
             "no_games" => &mut self.no_games,
             "missing" => &mut self.missing,
+            "multiplayer" => &mut self.multiplayer,
+            "no_network" => &mut self.no_network,
             "installer" => &mut self.installer,
             "install" => &mut self.install,
             "license" => &mut self.license,
@@ -441,7 +546,6 @@ impl Texts {
             "click_to_change" => &mut self.click_to_change,
             "press_keys" => &mut self.press_keys,
             "esc_cancels" => &mut self.esc_cancels,
-            "default_shortcuts" => &mut self.default_shortcuts,
             "fixes" => &mut self.fixes,
             "disc_in_registry" => &mut self.disc_in_registry,
             "change_disc" => &mut self.change_disc,
@@ -510,10 +614,6 @@ pub struct Menu {
     pub subject: Subject,
     /// The name of the disc in the drive, or of the one for the game that will be chosen.
     pub disc: Option<String>,
-    /// Whether the fix of the same name is on.
-    pub disc_in_registry: bool,
-    /// Whether the pointer of the mouse is hidden over the game.
-    pub hide_pointer: bool,
     /// Whether the game starts in the full screen. It is not told of the one that runs.
     pub starts_full: bool,
     /// The keys of the shortcuts.
@@ -524,6 +624,29 @@ pub struct Menu {
     hovered: Option<usize>,
 }
 
+impl Texts {
+    /// How the user is told what the controller is.
+    #[must_use]
+    pub fn mode_name(&self, mode: Mode) -> &'static str {
+        match mode {
+            Mode::Joystick => self.as_joystick,
+            Mode::Keyboard => self.as_keyboard,
+            Mode::Off => self.as_nothing,
+        }
+    }
+
+    /// What a shortcut does, as the user reads it.
+    pub(crate) fn shortcut_name(&self, name: Name) -> String {
+        match name {
+            Name::Louder => format!("{}: {}", self.volume, self.louder),
+            Name::Quieter => format!("{}: {}", self.volume, self.quieter),
+            Name::Mute => format!("{}: {}", self.volume, self.mute),
+            Name::FullScreen => self.full_screen.to_owned(),
+            Name::Capture => self.capture.to_owned(),
+        }
+    }
+}
+
 impl Item {
     /// Without a shortcut.
     fn plain(label: &str, action: Option<Action>) -> Self {
@@ -532,7 +655,7 @@ impl Item {
 }
 
 /// A long name would make the menu wider than the window.
-fn shorten(name: &str) -> String {
+pub(crate) fn shorten(name: &str) -> String {
     const MOST: usize = 32;
     if name.chars().count() <= MOST {
         return name.to_owned();
@@ -545,10 +668,14 @@ fn shorten(name: &str) -> String {
 const SPACE: u32 = 8;
 const LINE: u32 = 4;
 
-const BACKGROUND: u32 = 0x2D_2D2D;
-const CHOSEN: u32 = 0x50_5050;
-const LETTERS: u32 = 0xE0_E0E0;
-const FAINT: u32 = 0x9A_9A9A;
+pub(crate) const BACKGROUND: u32 = 0x2D_2D2D;
+pub(crate) const CHOSEN: u32 = 0x50_5050;
+pub(crate) const LETTERS: u32 = 0xE0_E0E0;
+pub(crate) const FAINT: u32 = 0x9A_9A9A;
+
+pub(crate) fn text_width(text: &str) -> u32 {
+    u32::try_from(text.chars().count()).unwrap_or(0) * LETTER_WIDTH
+}
 
 /// The menus of the bar.
 #[derive(Clone, Copy)]
@@ -557,14 +684,10 @@ enum Kind {
     Disc,
     Sound,
     Screen,
-    /// Options for some games, which others do not need.
-    Fixes,
-    /// The keys of the shortcuts, to change them.
-    Shortcuts,
     Help,
 }
 
-const KINDS: [Kind; 7] = [Kind::Game, Kind::Disc, Kind::Sound, Kind::Screen, Kind::Fixes, Kind::Shortcuts, Kind::Help];
+const KINDS: [Kind; 5] = [Kind::Game, Kind::Disc, Kind::Sound, Kind::Screen, Kind::Help];
 
 impl Menu {
     #[must_use]
@@ -573,8 +696,6 @@ impl Menu {
             texts,
             subject,
             disc: None,
-            disc_in_registry: false,
-            hide_pointer: false,
             starts_full: false,
             keys: Keys::default(),
             open: None,
@@ -610,10 +731,6 @@ impl Menu {
         }
     }
 
-    fn text_width(&self, text: &str) -> u32 {
-        u32::try_from(text.chars().count()).unwrap_or(0) * LETTER_WIDTH
-    }
-
     /// The names in the bar, with where they are.
     fn names(&self) -> Vec<(&'static str, Place)> {
         let mut x = 0;
@@ -623,11 +740,9 @@ impl Menu {
                 Kind::Disc => self.texts.cd,
                 Kind::Sound => self.texts.sound,
                 Kind::Screen => self.texts.screen,
-                Kind::Fixes => self.texts.fixes,
-                Kind::Shortcuts => self.texts.shortcuts,
                 Kind::Help => self.texts.help,
             };
-            let place = Place { x, y: 0, width: self.text_width(name) + 2 * SPACE, height: self.height() };
+            let place = Place { x, y: 0, width: text_width(name) + 2 * SPACE, height: self.height() };
             x += place.width;
             (name, place)
         };
@@ -648,6 +763,7 @@ impl Menu {
         let entries = [
             (texts.open_chosen, Action::OpenChosen),
             (texts.rename, Action::RenameChosen),
+            (texts.settings, Action::Settings),
             (texts.delete_profile, Action::DeleteProfile),
             (texts.remove, Action::RemoveChosen),
             (texts.properties, Action::ShowProperties),
@@ -673,6 +789,7 @@ impl Menu {
                     plain(texts.open, Action::Open),
                     Item::plain(texts.restart, of_running(Action::Restart)),
                     Item::plain(texts.close_game, of_running(Action::CloseGame)),
+                    plain(texts.settings, Action::Settings),
                     Item::plain(texts.save, of_running(Action::Save)),
                     Item::plain(texts.delete_profile, has_profile.then_some(Action::DeleteProfile)),
                     plain(texts.quit, Action::Quit),
@@ -699,24 +816,10 @@ impl Menu {
                 } else {
                     marked(self.starts_full, of_new(texts.full_screen_of_new, texts.full_screen))
                 };
-                let pointer = marked(self.hide_pointer, of_new(texts.hide_pointer_of_new, texts.hide_pointer));
                 vec![
                     item(&full_screen, keys(Name::FullScreen), Some(Action::FullScreen)),
-                    plain(&pointer, Action::HidePointer),
                     item(texts.capture, keys(Name::Capture), of_running(Action::Capture)),
                 ]
-            }
-            Kind::Fixes => {
-                let has_game = self.subject != Subject::New;
-                let label = marked(self.disc_in_registry, texts.disc_in_registry);
-                vec![Item::plain(&label, has_game.then_some(Action::DiscInRegistry))]
-            }
-            Kind::Shortcuts => {
-                let mut items = vec![Item::plain(texts.click_to_change, None)];
-                let shortcut = |name| item(&self.shortcut_name(name), keys(name), Some(Action::ChangeShortcut(name)));
-                items.extend(Name::ALL.map(shortcut));
-                items.push(plain(texts.default_shortcuts, Action::DefaultShortcuts));
-                items
             }
             Kind::Help => vec![plain(texts.about, Action::About)],
         }
@@ -731,7 +834,7 @@ impl Menu {
             (None, open) => (self.names()[open?].1.x, self.height()),
         };
         let items = self.open_items(WHOLE);
-        let widest = |text: fn(&Item) -> &str| items.iter().map(|item| self.text_width(text(item))).max().unwrap_or(0);
+        let widest = |text: fn(&Item) -> &str| items.iter().map(|item| text_width(text(item))).max().unwrap_or(0);
         let (label, shortcut) = (widest(|item| &item.label), widest(|item| &item.shortcut));
         let between = if shortcut == 0 { 0 } else { 3 * SPACE };
         let width = label + between + shortcut + 2 * SPACE;
@@ -795,23 +898,10 @@ impl Menu {
         Some((place, paint(&self.items_of_popup(volume), place.width, place.height)))
     }
 
-    /// What a shortcut does, as the user reads it.
-    #[must_use]
-    pub fn shortcut_name(&self, name: Name) -> String {
-        let texts = self.texts;
-        match name {
-            Name::Louder => format!("{}: {}", texts.volume, texts.louder),
-            Name::Quieter => format!("{}: {}", texts.volume, texts.quieter),
-            Name::Mute => format!("{}: {}", texts.volume, texts.mute),
-            Name::FullScreen => texts.full_screen.to_owned(),
-            Name::Capture => texts.capture.to_owned(),
-        }
-    }
-
     /// A box with a line of text, to show over the game.
     #[must_use]
     pub fn draw_note(&self, text: &str) -> Picture {
-        let width = self.text_width(text) + 2 * SPACE;
+        let width = text_width(text) + 2 * SPACE;
         paint(&[Self::text(SPACE, 0, text.to_owned(), LETTERS)], width, self.height())
     }
 
@@ -852,7 +942,7 @@ impl Menu {
             shapes.push(Shape::Fill { x: 0, y: top, width: place.width, height: self.height(), color });
             shapes.push(Self::text(SPACE, top, item.label, letters));
             if !item.shortcut.is_empty() {
-                let x = place.width - SPACE - self.text_width(&item.shortcut);
+                let x = place.width - SPACE - text_width(&item.shortcut);
                 shapes.push(Self::text(x, top, item.shortcut, FAINT));
             }
         }
@@ -876,7 +966,7 @@ mod tests {
         // `Game` has 4 letters and 8 on each side.
         assert_eq!((menu.press(47, 23), menu.open), (Click::Inside, Some(0)));
         // The longest is `Delete the profile of the game`.
-        assert_eq!(menu.popup(), Some(Place { x: 0, y: 24, width: 30 * 8 + 16, height: 144 }));
+        assert_eq!(menu.popup(), Some(Place { x: 0, y: 24, width: 30 * 8 + 16, height: 168 }));
         assert_eq!((menu.press(5, 30), menu.is_open()), (Click::Do(Action::Open), false));
         menu.press(5, 5);
         assert_eq!((menu.press(5, 5), menu.is_open()), (Click::Inside, false));
@@ -899,14 +989,7 @@ mod tests {
         menu.subject = Subject::Chosen;
         assert_eq!(not_in(&actions(&menu)), [Action::Restart, Action::CloseGame, Action::Save, Action::Capture]);
         menu.subject = Subject::New;
-        let missing = [
-            Action::Restart,
-            Action::CloseGame,
-            Action::Save,
-            Action::DeleteProfile,
-            Action::Capture,
-            Action::DiscInRegistry,
-        ];
+        let missing = [Action::Restart, Action::CloseGame, Action::Save, Action::DeleteProfile, Action::Capture];
         assert_eq!(not_in(&actions(&menu)), missing);
         // Everything is at the same place.
         assert_eq!((menu.names(), actions(&menu).len()), (places, with_game.len()));
@@ -917,15 +1000,13 @@ mod tests {
     #[test]
     fn options_say_which_games_they_are_of() {
         let mut menu = menu("en");
-        let labels = |menu: &Menu| [(2, 0), (3, 0), (3, 1)].map(|(kind, item)| menu.items(kind, 5)[item].label.clone());
-        assert_eq!(labels(&menu), ["Volume: 5%", "Full screen", "[ ] Hide the mouse pointer"]);
+        let labels = |menu: &Menu| [(2, 0), (3, 0)].map(|(kind, item)| menu.items(kind, 5)[item].label.clone());
+        assert_eq!(labels(&menu), ["Volume: 5%", "Full screen"]);
         menu.subject = Subject::Chosen;
         menu.starts_full = true;
-        assert_eq!(labels(&menu), ["Volume: 5%", "[x] Full screen", "[ ] Hide the mouse pointer"]);
+        assert_eq!(labels(&menu), ["Volume: 5%", "[x] Full screen"]);
         menu.subject = Subject::New;
-        let expected =
-            ["Volume of new games: 5%", "[x] New games in full screen", "[ ] Hide the mouse pointer in new games"];
-        assert_eq!(labels(&menu), expected);
+        assert_eq!(labels(&menu), ["Volume of new games: 5%", "[x] New games in full screen"]);
     }
 
     #[test]
@@ -934,8 +1015,8 @@ mod tests {
         menu.open_context((630, 470), (640, 480));
         let place = menu.popup().unwrap();
         assert_eq!((place.x + place.width, place.y + place.height), (640, 480));
-        assert!(menu.hover(place.x, place.y + 48) && menu.hovered == Some(2) && menu.is_open());
-        assert_eq!(menu.press(place.x, place.y + 48), Click::Do(Action::DeleteProfile));
+        assert!(menu.hover(place.x, place.y + 72) && menu.hovered == Some(3) && menu.is_open());
+        assert_eq!(menu.press(place.x, place.y + 72), Click::Do(Action::DeleteProfile));
         assert!(!menu.is_open());
         menu.open_context((100, 100), (640, 480));
         assert_eq!((menu.press(5, 5), menu.open), (Click::Inside, Some(0)));
@@ -984,8 +1065,9 @@ mod tests {
             (24, Action::Open),
             (48, Action::Restart),
             (72, Action::CloseGame),
-            (96, Action::Save),
-            (120, Action::DeleteProfile),
+            (96, Action::Settings),
+            (120, Action::Save),
+            (144, Action::DeleteProfile),
         ] {
             menu.press(5, 5);
             assert_eq!(menu.press(5, y), Click::Do(action));
@@ -994,34 +1076,9 @@ mod tests {
             menu.press(60, 5);
             assert_eq!(menu.press(60, y), Click::Do(action));
         }
-        // After `Jogo`, `CD`, `Som` and `Tela`, from 168 to 240.
-        let fixes = |menu: &mut Menu| {
-            menu.close();
-            menu.press(180, 5);
-            let mark = if menu.disc_in_registry { "[x]" } else { "[ ]" };
-            let label = format!("{mark} Caminho do CD no registro");
-            menu.items_of_popup(0).iter().any(|shape| matches!(shape, Shape::Text { text, .. } if *text == label))
-        };
-        assert!(fixes(&mut menu));
-        menu.disc_in_registry = true;
-        assert!(fixes(&mut menu));
-        assert_eq!(menu.press(180, 24), Click::Do(Action::DiscInRegistry));
-        // `Tela`, before 168: the full screen, and the pointer.
-        let pointer = |menu: &mut Menu| {
-            menu.close();
-            menu.press(150, 5);
-            let mark = if menu.hide_pointer { "[x]" } else { "[ ]" };
-            let label = format!("{mark} Esconder o ponteiro do mouse");
-            menu.items_of_popup(0).iter().any(|shape| matches!(shape, Shape::Text { text, .. } if *text == label))
-        };
-        assert!(pointer(&mut menu));
-        menu.hide_pointer = true;
-        assert!(pointer(&mut menu));
-        assert_eq!(menu.press(150, 48), Click::Do(Action::HidePointer));
-        menu.close();
-        // After Fixes and Shortcuts.
-        menu.press(330, 5);
-        assert_eq!(menu.press(330, 24), Click::Do(Action::About));
+        // After `Jogo`, `CD`, `Som` and `Tela`.
+        menu.press(180, 5);
+        assert_eq!(menu.press(180, 24), Click::Do(Action::About));
     }
 
     #[test]
@@ -1057,6 +1114,14 @@ mod tests {
             "close_game",
             "closing",
             "open",
+            "settings",
+            "settings_of",
+            "general",
+            "for_this_game",
+            "for_new_games",
+            "for_all_games",
+            "defaults",
+            "save_settings",
             "save",
             "delete_profile",
             "open_chosen",
@@ -1072,6 +1137,8 @@ mod tests {
             "date_model",
             "screen_is",
             "pointer_is",
+            "performance_is",
+            "controller_is",
             "about",
             "quit",
             "about_text",
@@ -1086,11 +1153,32 @@ mod tests {
             "full_screen",
             "full_screen_of_new",
             "hide_pointer",
-            "hide_pointer_of_new",
+            "show_performance",
+            "controller",
+            "as_joystick",
+            "as_keyboard",
+            "as_nothing",
+            "click_to_change_button",
+            "game_button",
+            "press_button",
+            "press_key",
+            "way_up",
+            "cross",
+            "stick",
+            "right_stick",
+            "right_ways",
+            "speed",
+            "as_mouse",
+            "as_keys",
+            "way_down",
+            "way_left",
+            "way_right",
             "in_window",
             "new_games",
             "no_games",
             "missing",
+            "multiplayer",
+            "no_network",
             "installer",
             "install",
             "license",
@@ -1114,7 +1202,6 @@ mod tests {
             "click_to_change",
             "press_keys",
             "esc_cancels",
-            "default_shortcuts",
             "fixes",
             "disc_in_registry",
             "change_disc",
@@ -1165,7 +1252,24 @@ mod tests {
             for key in KEYS {
                 // Translated, except for what is the same in every language.
                 let same = *english.field(key).unwrap() == *texts.clone().field(key).unwrap();
-                assert!(!same || ["cd", "volume", "open", "restart", "ok", "abort", "no"].contains(key), "{key}");
+                assert!(
+                    !same
+                        || [
+                            "cd",
+                            "volume",
+                            "open",
+                            "restart",
+                            "ok",
+                            "abort",
+                            "no",
+                            "as_joystick",
+                            "general",
+                            "stick",
+                            "as_mouse"
+                        ]
+                        .contains(key),
+                    "{key}"
+                );
             }
         }
         let (texts, wrong) = Texts::read("# comment\n\ngame = Spiel\nabout_text = a\\nb\nnothing\nother = x\n");
@@ -1189,36 +1293,14 @@ mod tests {
     }
 
     #[test]
-    fn screen_has_three_choices() {
+    fn screen_has_two_choices() {
         let mut menu = menu("en");
         menu.press(150, 5);
         assert_eq!(menu.press(150, 24), Click::Do(Action::FullScreen));
         menu.press(150, 5);
-        assert_eq!(menu.press(150, 48), Click::Do(Action::HidePointer));
+        assert_eq!(menu.press(150, 48), Click::Do(Action::Capture));
         menu.press(150, 5);
-        assert_eq!(menu.press(150, 72), Click::Do(Action::Capture));
-        menu.press(150, 5);
-        assert_eq!((menu.press(150, 96), menu.is_open()), (Click::Inside, false));
-    }
-
-    #[test]
-    fn shortcuts_have_their_menu_to_change_them() {
-        let mut menu = menu("en");
-        let shortcuts = menu.names()[5].1;
-        menu.keys.change(Name::Mute, crate::keys::Keys::default().of(Name::Louder));
-        let expected = [
-            (0, Click::Inside),
-            (1, Click::Do(Action::ChangeShortcut(Name::Louder))),
-            (5, Click::Do(Action::ChangeShortcut(Name::Capture))),
-            (6, Click::Do(Action::DefaultShortcuts)),
-        ];
-        for (row, click) in expected {
-            menu.close();
-            menu.press(shortcuts.x, 5);
-            assert_eq!(menu.press(shortcuts.x + 1, 24 * (row + 1) + 1), click, "{row}");
-        }
-        let texts: Vec<String> = menu.items(5, 0).into_iter().map(|item| item.shortcut).collect();
-        assert_eq!(texts[1..4], ["Delete", "PageDown", "PageUp"]);
+        assert_eq!((menu.press(150, 72), menu.is_open()), (Click::Inside, false));
     }
 
     #[test]
@@ -1243,19 +1325,21 @@ mod tests {
 
     #[test]
     fn everything_is_inside_in_all_languages() {
-        for language in ["en", "pt_BR.UTF-8", "es_ES", "C", ""] {
+        let languages = ["en", "pt_BR.UTF-8", "es_ES", "C", ""];
+        for (language, subject) in languages.iter().flat_map(|&one| [(one, Subject::Running), (one, Subject::New)]) {
             let mut menu = menu(language);
+            menu.subject = subject;
             for (_, name) in menu.names() {
                 menu.close();
                 menu.press(name.x, 0);
                 let popup = menu.popup().unwrap();
-                assert!(popup.x + popup.width < 640 && popup.y + popup.height < 480, "{language}");
+                assert!(popup.x + popup.width <= 640 && popup.y + popup.height <= 480, "{language}");
                 let mut ends = vec![0; popup.height as usize];
                 for shape in menu.items_of_popup(100) {
                     let Shape::Text { x, y, text, .. } = shape else { continue };
                     assert!(text::encode(&text).is_some(), "{text}");
-                    assert!(x >= ends[y as usize] && x + menu.text_width(&text) < popup.width, "{language}: {text}");
-                    ends[y as usize] = x + menu.text_width(&text) + 8;
+                    assert!(x >= ends[y as usize] && x + text_width(&text) < popup.width, "{language}: {text}");
+                    ends[y as usize] = x + text_width(&text) + 8;
                 }
             }
         }

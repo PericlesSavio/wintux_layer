@@ -10,12 +10,12 @@ use wintux_core::text::same_name;
 use super::{def_window_proc, send};
 use crate::api::gdi32;
 use crate::guest::Address;
-use crate::messages::{Class, ClassName, WM_COMMAND, WM_KILLFOCUS, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, pair};
+use crate::messages::{
+    Class, ClassName, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_GETFONT, WM_KILLFOCUS, WM_NCDESTROY,
+    WM_PAINT, WM_SETFOCUS, WM_SETFONT, pair,
+};
 use crate::state;
 
-const WM_SETFONT: u32 = 0x30;
-const WM_GETFONT: u32 = 0x31;
-const WM_CHAR: u32 = 0x102;
 const EM_GETSEL: u32 = 0xB0;
 const EM_SETSEL: u32 = 0xB1;
 const EM_LIMITTEXT: u32 = 0xC5;
@@ -146,8 +146,6 @@ fn write(window: u32, character: u8) {
 /// Paints the background, which the program may do, and then the text, with the colors that the window that the box
 /// is in chooses.
 fn paint(window: u32) {
-    const WM_ERASEBKGND: u32 = 0x14;
-    const WM_CTLCOLOREDIT: u32 = 0x133;
     let found = {
         let mut windows = state::get().windows();
         let has_focus = windows.focus == Some(window);

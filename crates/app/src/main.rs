@@ -22,6 +22,7 @@ mod memory;
 mod messages;
 mod modules;
 mod music;
+mod pads;
 mod report;
 mod run;
 mod scene;
@@ -50,7 +51,7 @@ fn main() -> ExitCode {
         Command::Version => format!("wintux {}\n", env!("CARGO_PKG_VERSION")),
         Command::Help => cli::HELP.to_owned(),
         Command::Run { program, arguments, options } => {
-            let Err(error) = run::run(&program, &arguments, options);
+            let Err(error) = run::run(&program, &arguments, *options);
             eprintln!("wintux: {}: {error}", program.display());
             return ExitCode::FAILURE;
         }

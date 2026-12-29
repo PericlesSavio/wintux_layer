@@ -2,7 +2,7 @@
 
 use wintux_core::gdi::ColorRef;
 
-use super::{Object, create_pen, draw, moved, with_context};
+use super::{Context, Object, create_pen, draw, moved, with_context};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export};
 use crate::guest::Address;
@@ -18,12 +18,21 @@ pub fn exports() -> Vec<Export> {
         export("GetClipBox", 8, get_clip_box as extern "stdcall" fn(_, _) -> _),
         export("GetDCOrgEx", 8, get_context_org as extern "stdcall" fn(_, _) -> _),
         export("GetPixel", 12, get_pixel as extern "stdcall" fn(_, _, _) -> _),
+        export("ExcludeClipRect", 20, exclude_clip_rect as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("IntersectClipRect", 20, intersect_clip_rect as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("RectVisible", 8, is_rect_visible as extern "stdcall" fn(_, _) -> _),
         export("UnrealizeObject", 4, unrealize_object as extern "stdcall" fn(_) -> _),
         export("SetPixelV", 16, set_pixel_only as extern "stdcall" fn(_, _, _, _) -> _),
         export("SetPixel", 16, set_pixel as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetWindowOrgEx", 8, get_window_org as extern "stdcall" fn(_, _) -> _),
+        export("SetViewportExtEx", 16, keep_extent as extern "stdcall" fn(_, _, _, _) -> _),
+        export("SetWindowExtEx", 16, keep_extent as extern "stdcall" fn(_, _, _, _) -> _),
+        export("ScaleViewportExtEx", 24, keep_scale as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("ScaleWindowExtEx", 24, keep_scale as extern "stdcall" fn(_, _, _, _, _, _) -> _),
+        export("GetViewportOrgEx", 8, get_viewport_org as extern "stdcall" fn(_, _) -> _),
+        export("OffsetViewportOrgEx", 16, offset_viewport_org as extern "stdcall" fn(_, _, _, _) -> _),
+        export("SetViewportOrgEx", 16, set_viewport_org as extern "stdcall" fn(_, _, _, _) -> _),
+        export("PtVisible", 12, is_point_visible as extern "stdcall" fn(_, _, _) -> _),
         export("SetWindowOrgEx", 16, set_window_org as extern "stdcall" fn(_, _, _, _) -> _),
     ]
 }
@@ -112,25 +121,59 @@ extern "stdcall" fn set_pixel_only(context: u32, x: i32, y: i32, color: ColorRef
     (set_pixel(context, x, y, color) != OUTSIDE).into()
 }
 
-/// Chooses which point of the drawings goes to the corner. The old one is written in `old`, when it is given.
+/// Changes one of the measures of a context. The old one is written in `old`, when it is given.
+fn change_measure(context: u32, old: Address, change: impl FnOnce(&mut Context) -> (i32, i32)) -> i32 {
+    success(with_context(context, change).and_then(|before| if old == Address(0) { Ok(()) } else { tell(before, old) }))
+}
+
+fn tell((x, y): (i32, i32), to: Address) -> Result<(), Error> {
+    Ok(to.write_numbers(&[x, y].map(i32::cast_unsigned))?)
+}
+
+/// Chooses which point of the drawings goes to the corner.
 extern "stdcall" fn set_window_org(context: u32, x: i32, y: i32, old: Address) -> i32 {
-    let before = with_context(context, |context| std::mem::replace(&mut context.logical, (x, y)));
-    success(before.and_then(|(old_x, old_y)| {
-        if old != Address(0) {
-            old.write_numbers(&[old_x, old_y].map(i32::cast_unsigned))?;
-        }
-        Ok(())
-    }))
+    change_measure(context, old, |context| std::mem::replace(&mut context.logical, (x, y)))
 }
 
 extern "stdcall" fn get_window_org(context: u32, to: Address) -> i32 {
-    let origin = with_context(context, |context| context.logical);
-    success(origin.and_then(|(x, y)| Ok(to.write_numbers(&[x, y].map(i32::cast_unsigned))?)))
+    success(with_context(context, |context| context.logical).and_then(|origin| tell(origin, to)))
+}
+
+/// Chooses where that point goes.
+extern "stdcall" fn set_viewport_org(context: u32, x: i32, y: i32, old: Address) -> i32 {
+    change_measure(context, old, |context| std::mem::replace(&mut context.viewport, (x, y)))
+}
+
+extern "stdcall" fn offset_viewport_org(context: u32, x: i32, y: i32, old: Address) -> i32 {
+    change_measure(context, old, |context| {
+        let (old_x, old_y) = context.viewport;
+        std::mem::replace(&mut context.viewport, (old_x.saturating_add(x), old_y.saturating_add(y)))
+    })
+}
+
+extern "stdcall" fn get_viewport_org(context: u32, to: Address) -> i32 {
+    success(with_context(context, |context| context.viewport).and_then(|origin| tell(origin, to)))
+}
+
+/// How many units there are in how many dots. When drawings are measured in dots, the only way here, Windows does not
+/// change it either: it is always one in one.
+extern "stdcall" fn keep_extent(context: u32, _x: i32, _y: i32, old: Address) -> i32 {
+    change_measure(context, old, |_| (1, 1))
+}
+
+extern "stdcall" fn keep_scale(context: u32, _: i32, _: i32, _: i32, _: i32, old: Address) -> i32 {
+    change_measure(context, old, |_| (1, 1))
+}
+
+/// Whether a point is where drawing goes.
+extern "stdcall" fn is_point_visible(context: u32, x: i32, y: i32) -> i32 {
+    value_or(FALSE, is_visible(context, [x, y, x.saturating_add(1), y.saturating_add(1)]))
 }
 
 const ERROR: u32 = 0;
 const NULL_REGION: u32 = 1;
 const SIMPLE_REGION: u32 = 2;
+const COMPLEX_REGION: u32 = 3;
 
 /// The rectangle where drawing goes, as the drawings count it. Returns the kind of region.
 extern "stdcall" fn get_clip_box(context: u32, to: Address) -> u32 {
@@ -152,17 +195,18 @@ extern "stdcall" fn get_clip_box(context: u32, to: Address) -> u32 {
 
 /// Whether some part of a rectangle is where drawing goes.
 extern "stdcall" fn is_rect_visible(context: u32, rect: Address) -> i32 {
-    let find = || {
-        let rect = rect.read_numbers()?.map(u32::cast_signed);
-        let context = state::get().gdi().context(context)?.clone();
-        let mut is_visible = FALSE;
-        draw(&context, |canvas| {
-            is_visible = canvas.inside(rect).is_some().into();
-            Ok(())
-        })?;
-        Ok(is_visible)
-    };
-    value_or(FALSE, find())
+    let rect = rect.read_numbers().map_err(Error::from).map(|rect| rect.map(u32::cast_signed));
+    value_or(FALSE, rect.and_then(|rect| is_visible(context, rect)))
+}
+
+fn is_visible(context: u32, rect: [i32; 4]) -> Result<i32, Error> {
+    let context = state::get().gdi().context(context)?.clone();
+    let mut is_visible = FALSE;
+    draw(&context, |canvas| {
+        is_visible = canvas.inside(rect).is_some().into();
+        Ok(())
+    })?;
+    Ok(is_visible)
 }
 
 /// Where the corner of a context is on the screen: the one of its window, if it is of one.
@@ -176,6 +220,16 @@ pub extern "stdcall" fn intersect_clip_rect(context: u32, left: i32, top: i32, r
     let cut = with_context(context, |context| {
         let new = context.cut([left, top, right, bottom]);
         if new[0] >= new[2] || new[1] >= new[3] { NULL_REGION } else { SIMPLE_REGION }
+    });
+    value_or(ERROR, cut.map_err(|_| Error::INVALID_HANDLE))
+}
+
+/// Leaves this rectangle out of where drawing goes.
+extern "stdcall" fn exclude_clip_rect(context: u32, left: i32, top: i32, right: i32, bottom: i32) -> u32 {
+    let cut = with_context(context, |context| {
+        let hole = context.on_device([left, top, right, bottom]);
+        context.holes.push(hole);
+        COMPLEX_REGION
     });
     value_or(ERROR, cut.map_err(|_| Error::INVALID_HANDLE))
 }

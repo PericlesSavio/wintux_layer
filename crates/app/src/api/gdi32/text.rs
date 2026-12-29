@@ -415,7 +415,9 @@ pub fn draw_text(context: u32, text: &[u8], rect: [i32; 4], flags: u32) -> Resul
     let height = i32::try_from(font.height).unwrap_or(0);
     let placed = text_box::place(text, flags, rect, |line| width_of(&font, extra, line), height);
     if flags & CALCULATE != 0 {
-        return Ok((placed.taken, placed.used));
+        // Windows only measures: the left side stays where it was, also for a text in the middle or at the right.
+        let [left, top, right, bottom] = placed.taken;
+        return Ok(([rect[0], top, rect[0].saturating_add(right.saturating_sub(left)), bottom], placed.used));
     }
     let clip = {
         let mut gdi = state::get().gdi();

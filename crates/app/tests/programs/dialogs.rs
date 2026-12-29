@@ -4,6 +4,7 @@
 #![no_main]
 
 mod windows;
+use core::ptr::null;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows::*;
 
@@ -16,6 +17,7 @@ unsafe extern "stdcall" {
     fn GetClientRect(window: u32, to: *mut [i32; 4]) -> i32;
     fn GetDlgItem(dialog: u32, item: i32) -> u32;
     fn GetWindowRect(window: u32, to: *mut [i32; 4]) -> i32;
+    fn SendDlgItemMessageA(dialog: u32, item: i32, number: u32, first: u32, second: *const i8) -> u32;
     fn SetDlgItemTextA(dialog: u32, item: i32, text: *const i8) -> i32;
     fn SetWindowTextA(window: u32, text: *const i8) -> i32;
     fn SetWindowPos(window: u32, after: u32, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
@@ -23,6 +25,22 @@ unsafe extern "stdcall" {
 
 /// How many times the box started.
 static STARTED: AtomicU32 = AtomicU32::new(0);
+
+/// A list of the box, which starts empty each time that the box opens.
+unsafe fn list(dialog: u32) {
+    const NONE: u32 = u32::MAX;
+    // SAFETY: the texts are valid during each call.
+    unsafe {
+        let ask = |number, first, text| SendDlgItemMessageA(dialog, 1002, number, first, text);
+        check("empty", ask(0x18B, 0, null()) == 0 && ask(0x188, 0, null()) == NONE);
+        check("first", ask(0x180, 0, c"800x600".as_ptr()) == 0);
+        check("sorted", ask(0x180, 0, c"640x480".as_ptr()) == 0 && ask(0x18B, 0, null()) == 2);
+        check("none starts so", ask(0x18C, NONE, c"320".as_ptr()) == NONE && ask(0x188, 0, null()) == NONE);
+        check("chosen by its text", ask(0x18C, NONE, c"800".as_ptr()) == 1 && ask(0x188, 0, null()) == 1);
+        check("in the focus", ask(0x19F, 0, null()) == 1);
+        check("chosen", ask(0x186, 0, null()) == 0 && ask(0x188, 0, null()) == 0);
+    }
+}
 
 extern "stdcall" fn procedure(dialog: u32, number: u32, first: u32, second: u32) -> i32 {
     // SAFETY: the pointers are valid during each call.
@@ -42,6 +60,7 @@ extern "stdcall" fn procedure(dialog: u32, number: u32, first: u32, second: u32)
                 check("enabled", EnableWindow(text, 0) == 0);
                 check_error("no item to take", GetDlgItem(dialog, 1001) == 0, 1421);
                 check("marks", CheckRadioButton(dialog, 1, 2, 1) == 1 && CheckRadioButton(0x1234, 1, 2, 1) == 0);
+                list(dialog);
                 check("middle", SetWindowPos(dialog, 0, 10, 10, 0, 0, 5) == 1);
                 1
             }

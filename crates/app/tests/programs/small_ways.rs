@@ -6,6 +6,7 @@
 mod windows;
 use core::arch::asm;
 use core::ptr::{null, null_mut};
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows::*;
 
 #[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
@@ -85,6 +86,13 @@ unsafe extern "stdcall" {
     fn mmioOpenA(path: *const i8, info: *mut [u32; 18], flags: u32) -> u32;
     fn mmioRead(file: u32, to: *mut u8, size: i32) -> i32;
     fn sndPlaySoundA(sound: *const u8, flags: u32) -> i32;
+    fn timeSetEvent(
+        delay: u32,
+        resolution: u32,
+        function: extern "stdcall" fn(u32, u32, u32, u32, u32),
+        user: u32,
+        flags: u32,
+    ) -> u32;
     fn PlaySoundA(sound: *const u8, module: u32, flags: u32) -> i32;
 }
 
@@ -127,6 +135,15 @@ fn mine() -> *mut u32 {
     }
 }
 
+static OF_TIMER: AtomicU32 = AtomicU32::new(0);
+
+/// The thread of the timers has them too.
+extern "stdcall" fn timer(_: u32, _: u32, event: u32, _: u32, _: u32) {
+    OF_TIMER.store(other_thread(0), Relaxed);
+    // SAFETY: the event is there while the first thread waits for it.
+    unsafe { SetEvent(event) };
+}
+
 extern "stdcall" fn other_thread(_: u32) -> u32 {
     let mine = mine();
     // SAFETY: two values and one zero.
@@ -158,6 +175,9 @@ unsafe fn threads() {
             WaitForSingleObject(thread, u32::MAX) == 0 && GetExitCodeThread(thread, &mut code) != 0,
         );
         check("it has its own", code == 790 && *mine == 1);
+        let event = CreateEventA(0, 0, 0, 0);
+        check("timer", timeSetEvent(1, 0, timer, event, 0) != 0 && WaitForSingleObject(event, u32::MAX) == 0);
+        check("the timer has its own", OF_TIMER.load(Relaxed) == 790);
     }
 }
 

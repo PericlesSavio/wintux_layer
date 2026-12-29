@@ -30,6 +30,8 @@ pub struct Display {
     pub clippers: BTreeMap<u32, Clipper>,
     /// What is still to be painted on the surfaces.
     pub scene: Scene,
+    /// How many times the game said that a picture was finished. It goes back to zero.
+    pub flips: u32,
     /// What was on the screen when the game threw its surface away.
     last: Option<Picture>,
 }
@@ -211,9 +213,18 @@ impl Display {
     }
 
     /// Shows the next surface. The pixels change places, so that the game keeps the same objects. `None` when there
-    /// is no other surface.
+    /// is no other surface. The only one behind a screen in the memory of the computer is copied, as DirectDraw does
+    /// there: the game may correct only what changes in the next picture, such as Return to Krondor.
     pub fn flip(&mut self, front: u32) -> Option<()> {
         let back = self.surfaces.get(&front)?.back.clone();
+        if let [only] = back[..]
+            && let (Some(screen), Some(next)) = (self.surfaces.get(&front), self.surfaces.get(&only))
+            && next.is_in_memory()
+        {
+            screen.copy(screen.whole(), next, next.whole(), None, Mirror::default()).ok()?;
+            self.flips = self.flips.wrapping_add(1);
+            return Some(());
+        }
         let mut free = self.surfaces.get(&front)?.pixels;
         let last = *back.last()?;
         // What was on the screen goes to the end of the line.
@@ -221,6 +232,7 @@ impl Display {
             let surface = self.surfaces.get_mut(&handle)?;
             std::mem::swap(&mut surface.pixels, &mut free);
         }
+        self.flips = self.flips.wrapping_add(1);
         Some(())
     }
 }
@@ -261,7 +273,7 @@ mod tests {
             turns.push([1, 2, 3].map(|handle| display.surfaces[&handle].pixels.0));
         }
         assert_eq!(turns, [[20, 30, 10], [30, 10, 20], [10, 20, 30]]);
-        assert_eq!(display.flip(2), None);
+        assert_eq!((display.flip(2), display.flips), (None, 3));
     }
 
     #[test]

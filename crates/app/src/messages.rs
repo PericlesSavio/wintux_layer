@@ -36,10 +36,16 @@ pub const WM_SETFOCUS: u32 = 0x07;
 pub const WM_PAINT: u32 = 0x0F;
 pub const WM_CLOSE: u32 = 0x10;
 pub const WM_QUIT: u32 = 0x12;
+pub const WM_ERASEBKGND: u32 = 0x14;
 pub const WM_KILLFOCUS: u32 = 0x08;
+pub const WM_SETTEXT: u32 = 0x0C;
+pub const WM_GETTEXT: u32 = 0x0D;
+pub const WM_GETTEXTLENGTH: u32 = 0x0E;
 pub const WM_SHOWWINDOW: u32 = 0x18;
 pub const WM_ACTIVATEAPP: u32 = 0x1C;
 pub const WM_SETCURSOR: u32 = 0x20;
+pub const WM_SETFONT: u32 = 0x30;
+pub const WM_GETFONT: u32 = 0x31;
 pub const WM_DISPLAYCHANGE: u32 = 0x7E;
 pub const WM_NCCREATE: u32 = 0x81;
 pub const WM_NCDESTROY: u32 = 0x82;
@@ -50,6 +56,7 @@ pub const WM_SYSKEYDOWN: u32 = 0x104;
 pub const WM_SYSKEYUP: u32 = 0x105;
 pub const WM_COMMAND: u32 = 0x111;
 pub const WM_TIMER: u32 = 0x113;
+pub const WM_CTLCOLOREDIT: u32 = 0x133;
 /// From a key pressed together with Alt to the usual one.
 const WITH_ALT: u32 = 4;
 /// From a button that is pressed to a double click.
@@ -100,6 +107,8 @@ pub struct Window {
     pub parent: u32,
     /// The name of its class.
     pub class: String,
+    /// The program is being told that it closes, and may ask for that again.
+    pub is_closing: bool,
 }
 
 pub const WS_VISIBLE: u32 = 0x1000_0000;
@@ -664,6 +673,8 @@ impl Windows {
                     .fold(1 | u32::from(key.scan) << 16, |all, &(is_set, bit)| all | u32::from(is_set) << bit);
                 (number + if is_for_system { WITH_ALT } else { 0 }, key.code.into(), details)
             }
+            // It has no messages: the game asks for its state.
+            Input::Pad { .. } => return,
             Input::Pointer { x, y } => {
                 if self.pointer == (x, y) {
                     return;
@@ -898,6 +909,7 @@ mod tests {
             text: Vec::new(),
             parent: 0,
             class: String::new(),
+            is_closing: false,
         }
     }
 

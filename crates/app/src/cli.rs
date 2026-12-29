@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use wintux_core::input;
+use wintux_core::pad::{Buttons, Keys, Mode, MouseSpeed};
 use wintux_core::settings::read_volume;
 
 use crate::capture::{Capture, Script};
@@ -42,8 +43,8 @@ Options:
                           Run the game without a screen for this long, or until it ends, and save what it was showing.
                           With FILE.WAV, save everything that it played instead. Can be used together with '--report'
       --input \"SECONDS:ACTION ...\"
-                          With '--capture', press a key ('5:enter'), move the mouse ('6:320x240') or press one of its
-                          buttons ('6.5:left') at these moments
+                          With '--capture', press a key ('5:enter'), move the mouse ('6:320x240'), press one of its
+                          buttons ('6.5:left') or one of the controller ('7:pad-a') at these moments
   -h, --help              Show this help
   -V, --version           Show the version
 ";
@@ -62,6 +63,13 @@ pub struct Options {
     pub disc_in_registry: Option<bool>,
     /// Whether the pointer is hidden over the game, as chosen in the menu.
     pub hide_pointer: Option<bool>,
+    /// Whether how fast the game goes is shown over it, as chosen in the menu.
+    pub show_performance: Option<bool>,
+    /// What the controllers are for the game, the buttons of its joystick and the keys, as chosen in the menu.
+    pub controller: Option<Mode>,
+    pub controller_buttons: Option<Buttons>,
+    pub controller_keys: Option<Keys>,
+    pub controller_mouse: Option<MouseSpeed>,
     /// Only together with something that can be saved.
     pub save: bool,
     pub capture: Option<Capture>,
@@ -74,7 +82,7 @@ pub enum Command {
     Run {
         program: PathBuf,
         arguments: Vec<OsString>,
-        options: Options,
+        options: Box<Options>,
     },
     /// The user chooses the program in the window.
     Choose,
@@ -142,7 +150,7 @@ fn parse_run(
             "'--save' needs what to save: '--cd', '--window', '--full-screen', '--volume' or '--mute'".to_owned()
         );
     }
-    Ok(Command::Run { program, arguments, options })
+    Ok(Command::Run { program, arguments, options: Box::new(options) })
 }
 
 impl Options {
@@ -208,7 +216,7 @@ mod tests {
             Command::Run {
                 program: "game.exe".into(),
                 arguments,
-                options: Options { with_report, capture, script, ..Options::default() },
+                options: Box::new(Options { with_report, capture, script, ..Options::default() }),
             }
         };
         assert_eq!(parse_words(&["game.exe", "--help", "x"]), run(false, None, vec![]));

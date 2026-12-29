@@ -505,6 +505,7 @@ fn asking() -> MutexGuard<'static, Option<Child>> {
 
 /// Closes the box of the game, if there is one. Its answer is then `None`.
 pub fn stop_asking() {
+    super::close_question();
     if let Some(child) = asking().as_mut() {
         let _ = child.kill();
     }

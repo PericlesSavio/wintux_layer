@@ -89,7 +89,10 @@ impl GameFolder {
     /// Looks for a path without telling upper from lower case. An exact match wins over the others.
     pub fn locate(&self, path: &WindowsPath) -> io::Result<Place> {
         match (path.drive, self.disc().as_deref()) {
-            (Drive::Game, _) => locate_in(&self.root, &path.parts),
+            (Drive::Game, _) => match locate_in(&self.root, &path.parts)? {
+                Place::NoFolder => locate_installed(&self.root, &path.parts),
+                place => Ok(place),
+            },
             (Drive::Disc, Some(Disc::Folder(root))) => Ok(match locate_in(root, &path.parts)? {
                 Place::Absent(_) => Place::Absent(None),
                 place => place,
@@ -118,6 +121,21 @@ fn locate_in(root: &Path, parts: &[String]) -> io::Result<Place> {
         }
     }
     Ok(Place::Exists(Item::Linux(place)))
+}
+
+/// Looks for a path of where the game was installed, such as `C:\GOG Games\A Game\Data\Map.dat`, which its settings
+/// may keep. Its folder is `C:` itself here: the rest of the path is looked for there, from its first folder that exists.
+fn locate_installed(root: &Path, parts: &[String]) -> io::Result<Place> {
+    let is_folder = |part: &String| -> io::Result<bool> {
+        Ok(matches!(locate_in(root, std::slice::from_ref(part))?, Place::Exists(item) if item.is_folder()))
+    };
+    for (index, part) in parts.iter().enumerate() {
+        if is_folder(part)? {
+            // A path that already starts at a folder of the game was looked for as it is.
+            return if index == 0 { Ok(Place::NoFolder) } else { locate_in(root, &parts[index..]) };
+        }
+    }
+    Ok(Place::NoFolder)
 }
 
 fn locate_in_image(image: &Arc<Image>, parts: &[String]) -> Place {
@@ -170,6 +188,10 @@ mod tests {
         assert_eq!(locate("DATA\\New.sav"), (false, Some(root.join("Data/New.sav"))));
         assert_eq!(locate("NONE\\New.sav"), no_folder());
         assert_eq!(locate("DATA\\MAP.DAT\\x"), no_folder());
+        assert_eq!(locate("C:\\Games\\This One\\Data\\Map.dat"), (true, Some(root.join("Data/Map.dat"))));
+        assert_eq!(locate("C:\\Games\\This One\\Data\\New.sav"), (false, Some(root.join("Data/New.sav"))));
+        assert_eq!(locate("C:\\Games\\Data"), (true, Some(root.join("Data"))));
+        assert_eq!(locate("C:\\Data\\None\\Data\\x"), no_folder());
         assert_eq!(locate("\\"), (true, Some(root.clone())));
         assert_eq!(locate("D:\\Install.exe"), (true, Some(root.join("Disc/INSTALL.EXE"))));
         assert_eq!(locate("D:\\..\\Data"), (false, None));

@@ -38,6 +38,8 @@ struct Notes {
     messages: VecDeque<(String, u64)>,
     /// What it wrote for its authors.
     debug: VecDeque<String>,
+    /// The registers, and who called what, when the program failed.
+    trace: Vec<String>,
     calls: VecDeque<Call>,
     call_count: u64,
     failure: Option<String>,
@@ -134,6 +136,16 @@ pub fn fail(reason: &str) {
         && let Ok(mut notes) = state.report.notes.try_lock()
     {
         notes.failure.get_or_insert_with(|| reason.to_owned());
+    }
+}
+
+/// Keeps where the program was when it failed. Only the first time counts.
+pub fn add_trace(trace: Vec<String>) {
+    if let Some(state) = state::try_get()
+        && let Ok(mut notes) = state.report.notes.try_lock()
+        && notes.trace.is_empty()
+    {
+        notes.trace = trace;
     }
 }
 
@@ -249,6 +261,7 @@ fn describe(notes: &Notes, program: &str, modules: &[String], code: u32) -> Stri
         }
     };
     section("Programs and libraries in memory", &mut modules.iter().cloned());
+    section("Where it was, with what may have been called before", &mut notes.trace.iter().cloned());
     let messages = notes.messages.iter().map(|(text, count)| match count {
         1 => text.clone(),
         _ => format!("{text} ({count} times in a row)"),

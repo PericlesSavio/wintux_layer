@@ -1,3 +1,5 @@
+//! `gdi32.dll`: contexts to draw on, with their pens, brushes, letters and pictures, and what games ask of them.
+
 mod blit;
 mod dib;
 mod families;
@@ -48,7 +50,6 @@ pub fn exports() -> Vec<Export> {
         export("SetBkMode", 8, set_bk_mode as extern "stdcall" fn(_, _) -> _),
         export("SetTextColor", 8, set_text_color as extern "stdcall" fn(_, _) -> _),
         export("GetDeviceCaps", 8, get_device_caps as extern "stdcall" fn(_, _) -> _),
-        export("SetViewportOrgEx", 16, set_viewport_org as extern "stdcall" fn(_, _, _, _) -> _),
         export("GdiFlush", 0, gdi_flush as extern "stdcall" fn() -> _),
         export("GdiSetBatchLimit", 4, gdi_set_batch_limit as extern "stdcall" fn(_) -> _),
         export("GetNearestPaletteIndex", 8, get_nearest_palette_index as extern "stdcall" fn(_, _) -> _),
@@ -84,16 +85,6 @@ pub fn exports() -> Vec<Export> {
 /// The card does not change the colors of the screen: games then make their own pictures lighter.
 extern "stdcall" fn no_gamma_ramp(_context: u32, _ramp: Address) -> i32 {
     success(Err(Error::NOT_SUPPORTED))
-}
-
-extern "stdcall" fn set_viewport_org(context: u32, x: i32, y: i32, old: Address) -> i32 {
-    let before = with_context(context, |context| std::mem::replace(&mut context.viewport, (x, y)));
-    success(before.and_then(|(old_x, old_y)| {
-        if old != Address(0) {
-            old.write_numbers(&[old_x, old_y].map(i32::cast_unsigned))?;
-        }
-        Ok(())
-    }))
 }
 
 /// A bitmap that the program made.
@@ -315,6 +306,8 @@ pub struct Context {
     position: (i32, i32),
     /// Nothing is drawn outside of it.
     clip: Option<[i32; 4]>,
+    /// Nothing is drawn inside of these either (`ExcludeClipRect`).
+    holes: Vec<[i32; 4]>,
     /// of it.
     window: Option<[i32; 4]>,
     /// The window itself, or zero: a context that a program keeps goes with its window.
@@ -326,10 +319,15 @@ pub struct Context {
 }
 
 impl Context {
+    /// Where a rectangle goes once the origins of the context move it.
+    fn on_device(&self, rect: [i32; 4]) -> [i32; 4] {
+        let ((view_x, view_y), (x, y)) = (self.viewport, self.logical);
+        moved(rect, (view_x.saturating_sub(x), view_y.saturating_sub(y)))
+    }
+
     /// Leaves, of where drawing goes, only what is also in this rectangle, which the viewport moves. Returns it.
     fn cut(&mut self, rect: [i32; 4]) -> [i32; 4] {
-        let ((view_x, view_y), (x, y)) = (self.viewport, self.logical);
-        let rect = moved(rect, (view_x.saturating_sub(x), view_y.saturating_sub(y)));
+        let rect = self.on_device(rect);
         let old = self.clip.unwrap_or([i32::MIN, i32::MIN, i32::MAX, i32::MAX]);
         let new = [old[0].max(rect[0]), old[1].max(rect[1]), old[2].min(rect[2]), old[3].min(rect[3])];
         self.clip = Some(new);
@@ -349,6 +347,7 @@ impl Context {
             character_extra: 0,
             position: (0, 0),
             clip: None,
+            holes: Vec::new(),
             window: None,
             owner: 0,
             text_align: 0,
@@ -451,6 +450,17 @@ impl Canvas<'_> {
         Some(Area { x, y, width, height })
     }
 
+    /// The dots of the part of a rectangle that is inside the limits, a row after the other.
+    fn keep(&self, rect: [i32; 4]) -> Result<Option<(Area, Vec<u8>)>, Error> {
+        let Some(area) = self.inside(rect) else { return Ok(None) };
+        let row = (area.width * self.format.bytes()) as usize;
+        let mut rows = vec![0; row * area.height as usize];
+        for (y, row) in (area.y..).zip(rows.chunks_exact_mut(row)) {
+            self.target.read(area.x, y, row)?;
+        }
+        Ok(Some((area, rows)))
+    }
+
     /// Paints the part of a rectangle that is inside the limits.
     fn fill(&mut self, rect: [i32; 4], color: ColorRef) -> Result<(), Error> {
         let Some(area) = self.inside(rect) else { return Ok(()) };
@@ -530,7 +540,21 @@ fn draw(context: &Context, action: impl FnOnce(&mut Canvas) -> Result<(), Error>
         right.min(clip[2]).min(width),
         bottom.min(clip[3]).min(height),
     ];
-    action(&mut Canvas { target, format, palette, limits, origin })
+    let mut canvas = Canvas { target, format, palette, limits, origin };
+    // What is inside of the holes is put back after drawing.
+    let holes: Result<Vec<_>, _> = context
+        .holes
+        .iter()
+        .map(|&hole| canvas.keep(moved(hole, (left.saturating_sub(origin.0), top.saturating_sub(origin.1)))))
+        .collect();
+    let holes = holes?;
+    let drawn = action(&mut canvas);
+    for (area, rows) in holes.into_iter().flatten() {
+        for (y, row) in (area.y..).zip(rows.chunks_exact((area.width * format.bytes()) as usize)) {
+            canvas.target.write(area.x, y, row)?;
+        }
+    }
+    drawn
 }
 
 /// A rectangle moved by some distance.
@@ -617,6 +641,7 @@ extern "stdcall" fn select_object(context: u32, object: u32) -> u32 {
         Some(Object::Brush(_)) => &mut selected.brush,
         Some(Object::Region(rect)) => {
             selected.clip = Some(rect);
+            selected.holes.clear();
             return SIMPLE_REGION;
         }
         // Only a context in memory draws on a bitmap.
@@ -675,6 +700,7 @@ extern "stdcall" fn select_clip_rgn(context: u32, region: u32) -> u32 {
     match gdi.context(context) {
         Ok(context) => {
             context.clip = rect;
+            context.holes.clear();
             if rect.is_some() { SIMPLE_REGION } else { NULL_REGION }
         }
         Err(_) => ERROR,
@@ -819,6 +845,10 @@ extern "stdcall" fn get_device_caps(_context: u32, what: u32) -> u32 {
     const HEIGHT: u32 = 10;
     const BITS: u32 = 12;
     const PLANES: u32 = 14;
+    /// `RASTERCAPS`: the ways of copying pictures, which are all done here.
+    const COPIES: u32 = 38;
+    const EVERY_COPY: u32 = 0x2A99;
+    const HAS_PALETTE: u32 = 0x100;
     // The dots of an inch.
     const ACROSS: u32 = 88;
     const DOWN: u32 = 90;
@@ -827,6 +857,8 @@ extern "stdcall" fn get_device_caps(_context: u32, what: u32) -> u32 {
         HEIGHT => state::get().display().mode.height,
         BITS => state::get().display().mode.format.bytes() * 8,
         PLANES => 1,
+        COPIES if state::get().display().mode.format == Format::Indexed => EVERY_COPY | HAS_PALETTE,
+        COPIES => EVERY_COPY,
         ACROSS | DOWN => DOTS_PER_INCH,
         _ => {
             state::get().report.add_not_found(format!("GetDeviceCaps {what}"));
@@ -884,14 +916,41 @@ extern "stdcall" fn get_system_palette_entries(_context: u32, first: u32, count:
 }
 
 /// A palette to show pictures of any colors: 8 levels of red and of green, and 4 of blue.
-extern "stdcall" fn create_halftone_palette(_context: u32) -> u32 {
+fn halftone_colors() -> [[u8; 4]; PALETTE_SIZE] {
     let level = |value: usize, step: usize| u8::try_from(value * step).unwrap_or(u8::MAX);
-    let colors =
-        std::array::from_fn(|index| [level(index & 7, 0x20), level(index >> 3 & 7, 0x20), level(index >> 6, 0x40), 0]);
+    with_system_colors(std::array::from_fn(|index| {
+        [level(index & 7, 0x20), level(index >> 3 & 7, 0x20), level(index >> 6, 0x40), 0]
+    }))
+}
+
+extern "stdcall" fn create_halftone_palette(_context: u32) -> u32 {
     let mut gdi = state::get().gdi();
     let palette = gdi.new_handle();
-    gdi.palettes.insert(palette, with_system_colors(colors).to_vec());
+    gdi.palettes.insert(palette, halftone_colors().to_vec());
     palette
+}
+
+/// The colors that a picture without its own ones gets when it goes to one with a palette of this many bits: the ones
+/// of the palette that the program chose or, without it, colors of every kind.
+fn colors_for(bits: u32) -> Palette {
+    let of = |[red, green, blue]: [u8; 3]| u32::from_le_bytes([blue, green, red, 0]);
+    let mut colors = [0; 256];
+    match bits {
+        1 => colors[1] = 0xFF_FFFF,
+        // The ones of the oldest cards: from both ends of the ones of Windows, without the four that are only its own.
+        4 => {
+            let own = SYSTEM_COLORS.iter().enumerate().filter(|(index, _)| !(8..12).contains(index));
+            colors.iter_mut().zip(own).for_each(|(color, (_, &own))| *color = of(own));
+        }
+        _ => {
+            let gdi = state::get().gdi();
+            let chosen = gdi.chosen.and_then(|palette| gdi.palettes.get(&palette)).cloned();
+            let chosen = chosen.unwrap_or_else(|| halftone_colors().to_vec());
+            let chosen = chosen.into_iter().map(|[red, green, blue, _]| of([red, green, blue]));
+            colors.iter_mut().zip(chosen).for_each(|(color, chosen)| *color = chosen);
+        }
+    }
+    colors
 }
 
 /// The same change as `SetPaletteEntries`: what was drawn already keeps its colors.

@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use wintux_core::path::{Drive, WindowsPath};
-use wintux_core::settings::{CD, DISC_IN_REGISTRY, HIDE_POINTER, NAME, VOLUME, Value, WINDOW, yes_or_no};
+use wintux_core::settings::{
+    CD, CONTROLLER, CONTROLLER_BUTTONS, CONTROLLER_KEYS, CONTROLLER_MOUSE, DISC_IN_REGISTRY, HIDE_POINTER, NAME,
+    SHOW_PERFORMANCE, Settings, VOLUME, Value, WINDOW, yes_or_no,
+};
 use wintux_core::sound::Volume;
 use wintux_core::{command_line, text};
 
@@ -23,7 +26,7 @@ use crate::report::Report;
 use crate::settings::Section;
 use crate::state::{self, Program};
 use crate::thread::{self, Start};
-use crate::{capture, exception, modules, settings, window};
+use crate::{capture, exception, modules, pads, settings, window};
 
 /// Runs the program, which ends `wintux` when it ends. Returns only if it cannot start.
 pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<Infallible, String> {
@@ -59,8 +62,13 @@ pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<I
         None => command_line::join(&path.to_string(), known.iter().map(String::as_str)),
     };
 
-    let (disc, in_window, volume, disc_in_registry, hide_pointer) = choose(&options, &file, folder)?;
-    window::set_hides_pointer(hide_pointer);
+    let Chosen { disc, in_window, volume, saved } = choose(&options, &file, folder)?;
+    window::set_hides_pointer(saved.hide_pointer == Some(true));
+    window::set_shows_performance(saved.show_performance == Some(true));
+    pads::set_mode(saved.controller.unwrap_or_default());
+    pads::set_buttons(saved.controller_buttons.unwrap_or_default());
+    pads::set_keys(saved.controller_keys.unwrap_or_default());
+    pads::set_mouse_speed(saved.controller_mouse.unwrap_or_default());
     let program = Program {
         path,
         file: file.clone(),
@@ -75,7 +83,7 @@ pub fn run(program: &Path, arguments: &[OsString], options: Options) -> Result<I
     let folder = GameFolder::new(root.clone(), disc.map(|(disc, _)| disc));
     state::start(program, folder, Report::new(options.with_report), options.capture);
     state::get().sound().volume = volume;
-    crate::api::advapi32::decide_disc_in_registry(disc_in_registry);
+    crate::api::advapi32::decide_disc_in_registry(saved.disc_in_registry);
     if let Some(parent) = &parent
         && let Ok(current) = WindowsPath::parse(&parent.current, &WindowsPath::default())
     {
@@ -107,9 +115,15 @@ pub fn choose_game(installer: Option<&Path>) -> io::Result<Infallible> {
     window::run(installer)
 }
 
-/// The disc with its path, whether the game is in a window, its volume, what the user decided of the fix of the disc
-/// and whether the pointer is hidden.
-type Chosen = (Option<(Disc, PathBuf)>, bool, Volume, Option<bool>, bool);
+/// How a game is opened.
+struct Chosen {
+    /// With its path.
+    disc: Option<(Disc, PathBuf)>,
+    in_window: bool,
+    volume: Volume,
+    /// The rest, which is only chosen in the menu.
+    saved: Settings,
+}
 
 /// The disc of the game, whether it is in a window and its volume: what was asked for or, without that, what is saved.
 fn choose(options: &Options, program: &Path, folder: &Path) -> Result<Chosen, String> {
@@ -118,17 +132,17 @@ fn choose(options: &Options, program: &Path, folder: &Path) -> Result<Chosen, St
     }
     let file = settings::File::open().and_then(|file| file.map_err(|error| eprintln!("wintux: {error}")).ok());
     let saved = file.as_ref().map(|file| file.settings(&Section::of(program))).unwrap_or_default();
-    let disc = match (&options.disc, file, saved.cd) {
+    let disc = match (&options.disc, file, &saved.cd) {
         (Some(disc), ..) => {
             let disc = absolute(disc)?;
             Some((Disc::open(&disc)?, disc))
         }
-        (None, Some(file), Some(cd)) => open_saved_disc(&file, &cd, folder),
+        (None, Some(file), Some(cd)) => open_saved_disc(&file, cd, folder),
         _ => None,
     };
     let in_window = options.window.or(saved.window).unwrap_or(true);
     let volume = options.volume.or(saved.volume).map(Volume::new).unwrap_or_default();
-    Ok((disc, in_window, volume, saved.disc_in_registry, saved.hide_pointer.unwrap_or(false)))
+    Ok(Chosen { disc, in_window, volume, saved })
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, String> {
@@ -165,6 +179,21 @@ pub fn save_in(options: &Options, section: &Section) -> Result<PathBuf, String> 
     if let Some(is_hidden) = options.hide_pointer {
         file.set(section, HIDE_POINTER, yes_or_no(is_hidden).as_ref())?;
     }
+    if let Some(is_shown) = options.show_performance {
+        file.set(section, SHOW_PERFORMANCE, yes_or_no(is_shown).as_ref())?;
+    }
+    if let Some(mode) = options.controller {
+        file.set(section, CONTROLLER, mode.name().as_ref())?;
+    }
+    if let Some(keys) = options.controller_keys {
+        file.set(section, CONTROLLER_KEYS, keys.to_string().as_ref())?;
+    }
+    if let Some(speed) = options.controller_mouse {
+        file.set(section, CONTROLLER_MOUSE, speed.to_string().as_ref())?;
+    }
+    if let Some(buttons) = options.controller_buttons {
+        file.set(section, CONTROLLER_BUTTONS, buttons.to_string().as_ref())?;
+    }
     file.save()?;
     Ok(file.path)
 }
@@ -186,7 +215,7 @@ pub fn delete_profile(section: &Section, keeps_section: bool) -> Result<(), Stri
     file.save()
 }
 
-/// Saves how the game is now: its volume, its window, its pointer and, if it was asked for, its disc.
+/// Saves how the game is now: its volume, its window, its pointer, its controller and, if it was asked for, its disc.
 pub fn save_current() -> Result<(), String> {
     let state = state::get();
     let options = Options {
@@ -194,6 +223,11 @@ pub fn save_current() -> Result<(), String> {
         window: Some(!window::is_full()),
         volume: Some(state.sound().volume.percent()),
         hide_pointer: Some(window::hides_pointer()),
+        show_performance: Some(window::shows_performance()),
+        controller: Some(pads::mode()),
+        controller_keys: Some(pads::keys()),
+        controller_mouse: Some(pads::mouse_speed()),
+        controller_buttons: Some(pads::buttons()),
         ..Options::default()
     };
     save(&options, &state.program.file)

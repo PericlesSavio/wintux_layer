@@ -7,9 +7,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use wintux_core::adpcm::{HEADER_SIZE, Sound};
+use wintux_core::adpcm::{HEADER_SIZE, Sound, formats};
 
 use crate::api::{Export, export};
+use crate::call::call_game;
 use crate::guest::{Address, BadAddress};
 use crate::state;
 
@@ -19,6 +20,8 @@ pub fn exports() -> Vec<Export> {
         export("acmDriverDetailsW", 12, no_driver_3 as extern "stdcall" fn(_, _, _) -> _),
         export("acmDriverEnum", 12, driver_enum as extern "stdcall" fn(_, _, _) -> _),
         export("acmDriverOpen", 12, no_driver_3 as extern "stdcall" fn(_, _, _) -> _),
+        export("acmFormatEnumA", 20, format_enum as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("acmMetrics", 12, metrics as extern "stdcall" fn(_, _, _) -> _),
         export("acmFormatSuggest", 20, suggest as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("acmFormatTagDetailsW", 12, no_driver_3 as extern "stdcall" fn(_, _, _) -> _),
         export("acmStreamClose", 8, close as extern "stdcall" fn(_, _) -> _),
@@ -63,6 +66,60 @@ fn find(stream: u32) -> Result<[Sound; 2], Failure> {
 /// Lists the converters that are installed, for the program to choose one: none. The ones of `acmStreamOpen` are found
 /// by the formats.
 extern "stdcall" fn driver_enum(_callback: u32, _context: u32, _flags: u32) -> u32 {
+    0
+}
+
+/// The largest format that `acmFormatEnumA` gives.
+extern "stdcall" fn metrics(_driver: u32, what: u32, to: Address) -> u32 {
+    const LARGEST_FORMAT: u32 = 50;
+    /// `MMSYSERR_NOTSUPPORTED`.
+    const NOT_SUPPORTED: Failure = Failure(8);
+    let measure = || match what {
+        LARGEST_FORMAT => {
+            let largest = formats().iter().map(Vec::len).max().unwrap_or(0);
+            Ok(to.write_u32(u32::try_from(largest).unwrap_or(0))?)
+        }
+        _ => {
+            state::get().report.add_not_found(format!("msacm32.dll: acmMetrics {what}"));
+            Err(NOT_SUPPORTED)
+        }
+    };
+    code(measure())
+}
+
+/// Tells the program each format that is converted here, until it has the one that it looks for. Choosing only some of
+/// them is not done.
+extern "stdcall" fn format_enum(_driver: u32, details: Address, callback: u32, value: u32, choice: u32) -> u32 {
+    /// As no converter has a number, this one only says that there is one.
+    const CONVERTER: u32 = 1;
+    /// `ACMDRIVERDETAILS_SUPPORTF_CODEC`.
+    const FROM_COMPRESSED: u32 = 1;
+    // Where the fields of `ACMFORMATDETAILSA` are.
+    const INDEX: u32 = 4;
+    const NAME: u32 = 24;
+    if choice != 0 {
+        state::get().report.add_not_found(format!("msacm32.dll: acmFormatEnumA with the flags {choice:#x}"));
+        return code(Err(NOT_POSSIBLE));
+    }
+    let tell = |index: usize, format: &[u8]| {
+        let [_, _, _, _, place, room] = details.read_numbers()?;
+        if (room as usize) < format.len() {
+            return Err(INVALID_PARAMETER);
+        }
+        Address(place).write(format)?;
+        let kind = u32::from(u16::from_le_bytes([format[0], format[1]]));
+        let index = u32::try_from(index).unwrap_or(0);
+        details.after(INDEX)?.write_numbers(&[index, kind, FROM_COMPRESSED])?;
+        Ok(details.after(NAME)?.write(b"\0")?)
+    };
+    for (index, format) in formats().iter().enumerate() {
+        if let Err(failure) = tell(index, format) {
+            return failure.0;
+        }
+        if call_game(callback, [CONVERTER, details.0, value, FROM_COMPRESSED]) == 0 {
+            break;
+        }
+    }
     0
 }
 

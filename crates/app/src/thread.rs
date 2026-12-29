@@ -201,13 +201,19 @@ fn set_thread_data() {
     }
 }
 
-/// The first function in the stack of a new thread. Libraries learn of it once it runs, as in Windows.
+/// What a new thread does before it calls the game: it gets its own copy of the variables of each thread, and then the
+/// libraries learn of it, once it runs, as in Windows. They may use those variables at once.
+pub fn introduce() {
+    set_thread_data();
+    modules::notify(Reason::ThreadStarts);
+}
+
+/// The first function in the stack of a new thread.
 extern "stdcall" fn begin(start: &Start) {
     if let Some(thread) = current() {
         stop_while_suspended(&thread);
     }
-    set_thread_data();
-    modules::notify(Reason::ThreadStarts);
+    introduce();
     exit(call_game(start.function, [start.argument]))
 }
 
@@ -297,7 +303,11 @@ fn stop_while_suspended(thread: &Thread) {
         let count = thread.suspended.load(Ordering::SeqCst);
         if count == 0 {
             thread.place.store(RUNNING, Ordering::SeqCst);
-            return;
+            // Another thread may have suspended it again before that line, and gone on because it was still stopped.
+            if thread.suspended.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            continue;
         }
         thread.place.store(STOPPED, Ordering::SeqCst);
         linux::wait_while_equal(&thread.suspended, count);

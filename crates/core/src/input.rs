@@ -4,6 +4,7 @@
 //! that Linux uses (`input-event-codes.h`): up to 88 they are also the scan codes of the keyboards of the time.
 
 use crate::keys::{Combo, Keys, Name};
+use crate::pad;
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -120,6 +121,11 @@ pub enum Input {
     },
     Button {
         button: Button,
+        is_down: bool,
+    },
+    /// On the controller. Only the script of a capture tells it: a game reads the controllers when it wants.
+    Pad {
+        control: pad::Control,
         is_down: bool,
     },
 }
@@ -484,10 +490,8 @@ pub enum Action {
     CloseGame,
     /// Says what this program is.
     About,
-    /// Turns on or off the fix that gives the path of the disc to games that look for it in the registry.
-    DiscInRegistry,
-    /// Hides the pointer of the mouse over the game, or lets the game show it.
-    HidePointer,
+    /// Opens the box where the settings are changed.
+    Settings,
     /// Saves how the game is now, for the next times.
     Save,
     /// Forgets what was saved for the game.
@@ -503,10 +507,6 @@ pub enum Action {
     Quit,
     /// Saves the picture of the game, as it is shown, in a file.
     Capture,
-    /// Waits for the key that the user wants for a shortcut.
-    ChangeShortcut(Name),
-    /// Gives each shortcut its first key again.
-    DefaultShortcuts,
 }
 
 impl Action {
@@ -608,6 +608,7 @@ pub fn parse(script: &str) -> Result<Vec<(Duration, Input)>, String> {
         match input {
             Input::Key { key, .. } => inputs.push((at + PRESSED, Input::Key { key, is_down: false })),
             Input::Button { button, .. } => inputs.push((at + PRESSED, Input::Button { button, is_down: false })),
+            Input::Pad { control, .. } => inputs.push((at + PRESSED, Input::Pad { control, is_down: false })),
             Input::Pointer { .. } => {}
         }
     }
@@ -615,13 +616,48 @@ pub fn parse(script: &str) -> Result<Vec<(Duration, Input)>, String> {
     Ok(inputs)
 }
 
+/// The buttons of the mouse, with their names.
+const BUTTONS: [(Button, &str); 3] = [(Button::Left, "left"), (Button::Right, "right"), (Button::Middle, "middle")];
+
+/// The name of a key or of a button of the mouse, if this is one.
+#[must_use]
+pub fn known_name(text: &str) -> Option<&'static str> {
+    let buttons = BUTTONS.iter().map(|button| button.1);
+    buttons.chain(KEYS.iter().map(|key| key.2)).find(|name| *name == text)
+}
+
+/// The name of a button of the mouse.
+#[must_use]
+pub fn name_of_button(button: Button) -> &'static str {
+    BUTTONS.iter().find(|known| known.0 == button).map_or("left", |known| known.1)
+}
+
+/// The name of a key that the user pressed. Letters and numbers are where the user sees them.
+#[must_use]
+pub fn name_of_key(key: &Key) -> Option<&'static str> {
+    let is_written = key.code.is_ascii_uppercase() || key.code.is_ascii_digit();
+    let is_there = |position| {
+        let usual = key_at(position, Written::default(), true);
+        usual.is_some_and(|usual| (usual.scan, usual.is_extended) == (key.scan, key.is_extended))
+    };
+    // Two keys have the same scan code, and those of the number pad change their codes with "Num Lock".
+    let exact = KEYS.iter().find(|&&(position, code, _)| code == key.code && (is_written || is_there(position)));
+    exact.or_else(|| KEYS.iter().find(|known| is_there(known.0))).map(|known| known.2)
+}
+
+/// What the game receives when the key or the button with this name goes down or up.
+#[must_use]
+pub fn press(name: &str, is_down: bool) -> Option<Input> {
+    Some(match read_action(known_name(name)?)? {
+        Input::Key { key, .. } => Input::Key { key, is_down },
+        Input::Button { button, .. } => Input::Button { button, is_down },
+        other => other,
+    })
+}
+
 fn read_action(action: &str) -> Option<Input> {
-    let button = |button| Some(Input::Button { button, is_down: true });
-    match action {
-        "left" => return button(Button::Left),
-        "right" => return button(Button::Right),
-        "middle" => return button(Button::Middle),
-        _ => {}
+    if let Some(&(button, _)) = BUTTONS.iter().find(|button| button.1 == action) {
+        return Some(Input::Button { button, is_down: true });
     }
     if let Some((position, ..)) = KEYS.iter().find(|(_, _, name)| *name == action) {
         // Letters, numbers and signs have the name of what they write.
@@ -630,6 +666,9 @@ fn read_action(action: &str) -> Option<Input> {
             _ => Written::default(),
         };
         return Some(Input::Key { key: key_at(*position, written, true)?, is_down: true });
+    }
+    if let Some(control) = pad::Control::read(action) {
+        return Some(Input::Pad { control, is_down: true });
     }
     let (x, y) = action.split_once('x')?;
     Some(Input::Pointer { x: x.parse().ok()?, y: y.parse().ok()? })
@@ -664,6 +703,21 @@ mod tests {
         }
         let old = changes.read(0, 5000, 5000);
         assert_eq!((old.changes.len(), old.seen), (1024, 2003), "older changes are forgotten");
+    }
+
+    #[test]
+    fn keys_have_the_names_of_the_scripts() {
+        for name in KEYS.iter().map(|key| key.2).chain(["left", "right", "middle"]) {
+            assert_eq!(known_name(name), Some(name));
+            match press(name, false) {
+                Some(Input::Key { key, is_down: false }) => assert_eq!(name_of_key(&key), Some(name)),
+                Some(Input::Button { button, is_down: false }) => assert_eq!(name_of_button(button), name),
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        // `A` of a French keyboard is where the American one has `Q`.
+        let key = key_at(16, written(Some(b'a'), None), true).unwrap();
+        assert_eq!((name_of_key(&key), press("10x10", true)), (Some("a"), None));
     }
 
     #[test]

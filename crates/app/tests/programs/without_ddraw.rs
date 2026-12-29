@@ -29,6 +29,7 @@ unsafe extern "stdcall" {
     fn SetWindowPos(window: u32, after: u32, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
     fn SetWindowsHookExA(kind: i32, function: u32, module: u32, thread: u32) -> u32;
     fn UnhookWindowsHookEx(hook: u32) -> i32;
+    fn SubtractRect(to: *mut [i32; 4], first: *const [i32; 4], second: *const [i32; 4]) -> i32;
     fn UnionRect(to: *mut [i32; 4], first: *const [i32; 4], second: *const [i32; 4]) -> i32;
 }
 
@@ -84,6 +85,7 @@ unsafe extern "stdcall" {
 #[link(name = "kernel32", kind = "raw-dylib", import_name_type = "undecorated")]
 unsafe extern "stdcall" {
     fn GlobalAddAtomA(text: *const i8) -> u16;
+    fn GlobalGetAtomNameA(atom: u16, to: *mut u8, size: i32) -> u32;
     fn GlobalDeleteAtom(atom: u32) -> u32;
 }
 
@@ -137,9 +139,20 @@ unsafe fn numbers() {
         check("no intersection", none == 0 && rect == [0; 4] && IsRectEmpty(&rect) == 1);
         check("equal", EqualRect(&rect, &[0; 4]) == 1 && EqualRect(&rect, &[0, 0, 0, 1]) == 0);
         check("union", UnionRect(&mut rect, &[0, 0, 0, 0], &[5, 6, 20, 20]) == 1 && rect == [5, 6, 20, 20]);
+        let mut subtract = |second, left| SubtractRect(&mut rect, &[10, 10, 50, 40], &second) == 1 && rect == left;
+        check("without the top", subtract([0, 0, 60, 15], [10, 15, 50, 40]));
+        check("without the right", subtract([45, 10, 50, 40], [10, 10, 45, 40]));
+        check("nothing taken out", subtract([10, 10, 20, 20], [10, 10, 50, 40]));
+        check("a hole", subtract([0, 20, 60, 30], [10, 10, 50, 40]));
+        check("beside", subtract([50, 0, 60, 60], [10, 10, 50, 40]));
+        check("all of it", SubtractRect(&mut rect, &[1, 1, 2, 2], &[0, 0, 9, 9]) == 0 && rect == [0; 4]);
 
         let atom = GlobalAddAtomA(c"Game".as_ptr());
         check("atom", atom >= 0xC000 && GlobalAddAtomA(c"GAME".as_ptr()) == atom);
+        let mut name = [0; 8];
+        check("its text", GlobalGetAtomNameA(atom, name.as_mut_ptr(), 8) == 4 && &name[..5] == b"Game\0");
+        check("cut", GlobalGetAtomNameA(atom, name.as_mut_ptr(), 3) == 2 && &name[..3] == b"Ga\0");
+        check("a number", GlobalGetAtomNameA(0x8002, name.as_mut_ptr(), 8) == 6 && &name[..7] == b"#32770\0");
         check("atom freed", GlobalDeleteAtom(atom.into()) == 0 && GlobalDeleteAtom(atom.into()) == 0);
 
         let text = SysAllocString(wide(b"film\0").as_ptr());

@@ -9,7 +9,7 @@ Layer implements only its calls to Windows. It is not an emulator, and not a rep
 
 ## Compatibility
 
-**41 games are playable: see the
+**43 games are playable: see the
 [compatibility list](https://github.com/PericlesSavio/wintux_layer/blob/main/docs/COMPATIBILITY.md)**, with what each one
 needs and what is missing. Other games are likely to stop at something that is not implemented yet.
 
@@ -40,8 +40,9 @@ for the game, and so is everything after `--`.
 
 ### In the window
 
-- The menu, in English, Portuguese or Spanish, opens a game, chooses its disc, and changes the sound, the screen, the
-  fixes and the shortcuts. **Close the game** returns to the games. What needs a game that runs is gray without one.
+- The menu, in English, Portuguese or Spanish, opens a game, chooses its disc, and changes the sound and the screen.
+  **Settings...** has all that can be changed, for this game or for all of them. **Close the game** returns to the
+  games. What needs a game that runs is gray without one.
 - Without a game, the window shows the ones that were already played, with their icons, the last ones first. A click or
   the arrows choose one, two clicks or Enter open it, and the right button has its menu, which also renames it, as F2
   does, and tells its properties. A name is only for WinTux Layer: the folder of the game stays as it is. **Take out of
@@ -49,9 +50,27 @@ for the game, and so is everything after `--`.
 - An installer of GOG made with Inno Setup 5 can be opened as a game: the window asks first, installs the game beside it
   or in another folder, and puts it in the grid. See [Installed games](docs/COMPATIBILITY.md#installed-games).
 - Shortcuts, which the game does not see: `Alt+Enter` full screen, `PageUp` and `PageDown` volume, `Delete` mute, `F12`
-  a picture of the screen, in the folder `wintux` of your pictures. Other keys can be chosen in the menu **Shortcuts**.
+  a picture of the screen, in the folder `wintux` of your pictures. Other keys can be chosen in the settings.
 - Closing the window asks the game to close, so that it can save; closing it again ends it at once.
 - When a game stops because of an error, a box says where its report was saved, in `~/.local/state/wintux`.
+
+### Controllers
+
+Any controller that Linux knows works, in one of two ways, chosen for each game in **Game > Settings...**, page
+**Controller**:
+
+- **Joystick**: the game sees a joystick of its time, with two sticks, a cross and 12 buttons. It is for the games that
+  read joysticks by the first functions of Windows (`joyGetPos`). The ones that use DirectInput for it do not see it
+  yet. Connect it before the game starts: many games only look for one then, and some have to be told to use it, in
+  their options. A game that does not ask for the cross gets it as the first stick.
+- **Keyboard and mouse**: it is for all the others. The cross, the first stick and each button press the keys that you
+  choose, and the triggers are the buttons of the mouse. The second stick moves the mouse, as fast as you choose, or has
+  keys too.
+
+With **Off**, the game does not see it. Each game wants its buttons and keys in another order: in the same page, click
+one, in the picture of the controller or beside it, and press the button, or the key, that you want for it. A button can
+press two keys together, such as Ctrl and S: hold the first one and press the second. The cross and the sticks have
+their own keys. All of this is part of the profile of the game.
 
 ### Discs
 
@@ -66,7 +85,8 @@ starts. Icewind Dale is one of them.
 
 For these games, WinTux Layer pretends that there is a room. When the game asks for a connection to nobody, the answer
 is yes, and it goes on with its only player. Nothing leaves the computer: no connection is opened. A real one, such as
-TCP/IP or a modem, is refused. It works by itself, with nothing to turn on.
+TCP/IP or a modem, is refused, and the user is told that there is no network. It works by itself, with nothing to turn
+on.
 
 ### Requirements
 
@@ -76,10 +96,11 @@ FluidR3 GM, from the package `fluid-soundfont-gm` (`soundfont-fluid` in Arch), o
 
 ## Settings
 
-Each game has its profile: its name, the disc, the volume, the screen, the pointer and the fixes. It is saved when the
-game ends, or by **Save the profile of the game** and `--save`. In the grid, the menus change the profile of the game
-that is chosen or, without one, what new games start with. **Delete the profile of the game** returns it to that, and
-keeps its name. The profiles are in `~/.config/wintux/games.conf`, which can be edited:
+Each game has its profile: its name, the disc, the volume, the screen, the pointer, whether its speed is shown, the
+controller and the fixes. It is saved when the game ends, or by **Save the profile of the game** and `--save`. In the
+grid, the menus change the profile of the game that is chosen or, without one, what new games start with. **Delete the
+profile of the game** returns it to that, and keeps its name. The profiles are in `~/.config/wintux/games.conf`, which
+can be edited:
 
     [new games]
     volume = 50
@@ -90,9 +111,22 @@ keeps its name. The profiles are in `~/.config/wintux/games.conf`, which can be 
     window = no
     volume = 27
     hide-pointer = yes
+    show-performance = yes
+    controller = keyboard
+    controller-buttons = X A B Y LB RB Back Start L3 R3 LT RT
+    controller-keys = enter esc space ctrl shift tab i f1 m middle right left up down left-arrow right-arrow w s a ctrl+d
+    controller-mouse = 100
 
-`hide-pointer`, also in the menu **Screen**, hides the pointer of the system over games that draw their own. The command
-line wins over this file, and the profile of a game over `[new games]`.
+`hide-pointer` hides the pointer of the system over games that draw their own. `show-performance` shows at the top of
+the game how many pictures it shows in a second, how much of one core of the processor it takes (100% is a whole core)
+and its memory. The command line wins over this file, and the profile of a game over `[new games]`.
+
+`controller` is `joystick`, `keyboard` or `no`. `controller-buttons` has the button of the controller that is each one
+of the joystick, from the first to the twelfth. `controller-keys` has the key of each button, in the order A, B, X, Y,
+LB, RB, Back, Start, L3, R3, LT and RT, and then of the cross, of the first stick and of the second: up, down, left and
+right. A stick without them has the ones of the cross. Two keys together have a `+` between them. There, `left`, `right`
+and `middle` are the buttons of the mouse. `controller-mouse` is how fast the second stick moves it, in percent, or `no`
+for the stick to press its keys.
 
 The shortcuts are in `~/.config/wintux/shortcuts.conf`, for all the games. What a game keeps in the registry of Windows
 is written beside its program, in `wintux.reg`, in the format of the `.reg` files; the programs of a folder share it.

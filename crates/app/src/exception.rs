@@ -196,6 +196,7 @@ extern "C" fn on_signal(_signal: i32, _information: *const c_void, context: *mut
     let (top, bottom) = (teb::get(teb::STACK_BASE), teb::get(teb::STACK_LIMIT));
     let place = registers.esp.wrapping_sub(PENDING_SIZE + 16) & !15;
     if registers.esp > top || registers.esp < bottom || place < bottom + ROOM {
+        keep_stack(registers, bottom, top);
         // The game ends here, so its stack can be used again from the top.
         redirect(registers, top - 0x100, stack_failure, [registers.eip, registers.esp]);
         return;
@@ -487,7 +488,72 @@ fn explain(pointers: Address) -> Result<String, BadAddress> {
     Ok(text)
 }
 
+/// What the stack had when it was found damaged, which is read after it is in use again: 64 KiB.
+static STACK: [AtomicU32; 0x4000] = [const { AtomicU32::new(0) }; 0x4000];
+/// `eip`, `esp`, `ebp`, `eax`, `ebx`, `ecx`, `edx`, `esi` and `edi` at that moment.
+static REGISTERS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
+
+/// Copies the last part of the stack, from inside of the signal. It is where the game was, even when `esp` is wrong.
+fn keep_stack(registers: &Registers, bottom: u32, top: u32) {
+    let start = top.saturating_sub(4 * 0x4000).max(bottom);
+    for (word, address) in STACK.iter().zip((start..top).step_by(4)) {
+        // SAFETY: between its limits the stack is always there, and its words are aligned.
+        word.store(unsafe { std::ptr::with_exposed_provenance::<u32>(address as usize).read() }, Ordering::Relaxed);
+    }
+    let values = [
+        registers.eip,
+        registers.esp,
+        registers.ebp,
+        registers.eax,
+        registers.ebx,
+        registers.ecx,
+        registers.edx,
+        registers.esi,
+        registers.edi,
+    ];
+    for (place, value) in REGISTERS.iter().zip(values) {
+        place.store(value, Ordering::Relaxed);
+    }
+}
+
+/// Whether a call ends right before this address, as with the ones that a function returns to.
+fn is_after_call(address: u32) -> bool {
+    let Some(start) = address.checked_sub(7).filter(|start| *start >= 0x1_0000) else { return false };
+    let mut bytes = [0; 7];
+    if is_ours(address) || Address(start).read(&mut bytes).is_err() {
+        return false;
+    }
+    // `call` to a place, or to what a register or the memory has: `ff /2`, with from two to seven bytes.
+    let is_indirect = |at: usize, seconds: &dyn Fn(u8) -> bool| bytes[at] == 0xFF && seconds(bytes[at + 1]);
+    bytes[2] == 0xE8
+        || is_indirect(5, &|second| matches!(second, 0xD0..=0xD7 | 0x10..=0x13 | 0x16 | 0x17))
+        || is_indirect(4, &|second| matches!(second, 0x50..=0x57))
+        || is_indirect(3, &|second| second == 0x54)
+        || is_indirect(1, &|second| matches!(second, 0x15 | 0x90..=0x97))
+        || is_indirect(0, &|second| second == 0x94)
+}
+
+/// The registers, and each address of the kept stack that a function may return to, from the newest.
+fn trace() -> Vec<String> {
+    const MOST: usize = 400;
+    let [eip, esp, ebp, eax, ebx, ecx, edx, esi, edi] = REGISTERS.each_ref().map(|place| place.load(Ordering::Relaxed));
+    // The stack was only kept if it was the one found damaged, and not the list of handlers.
+    if [eip, esp] == [0, 0] {
+        return Vec::new();
+    }
+    let registers = format!(
+        "eip {eip:08x}  esp {esp:08x}  ebp {ebp:08x}  eax {eax:08x}  ebx {ebx:08x}  ecx {ecx:08x}  edx {edx:08x}  \
+         esi {esi:08x}  edi {edi:08x}"
+    );
+    let words = STACK.iter().enumerate().map(|(at, word)| (at * 4, word.load(Ordering::Relaxed)));
+    let callers = words.filter(|&(_, word)| is_after_call(word)).map(|(at, word)| format!("+{at:04x}: {word:08x}"));
+    let mut callers: Vec<String> = callers.collect();
+    callers.drain(..callers.len().saturating_sub(MOST));
+    std::iter::once(registers).chain(callers.chunks(8).map(|some| some.join("  "))).collect()
+}
+
 extern "C" fn stack_failure(instruction: u32, stack: u32) -> ! {
+    report::add_trace(trace());
     report::fail(&format!(
         "the program failed at {instruction:#010x}: its stack is full or damaged (at {stack:#010x})"
     ));

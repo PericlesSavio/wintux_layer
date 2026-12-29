@@ -12,8 +12,10 @@ use wintux_core::calendar;
 use wintux_core::grid::{Game, Grid, Named, Naming, Step, shown_name, shown_size};
 use wintux_core::icon::{self, Icon};
 use wintux_core::input::{self, Button, Input};
+use wintux_core::keys::ENTER;
 use wintux_core::menu::{Place, Subject};
 use wintux_core::pixels::Picture;
+use wintux_core::settings_box::Values;
 use wintux_core::sound::Volume;
 
 use super::install::Installing;
@@ -137,7 +139,7 @@ impl Shelf {
 }
 
 /// The settings of the user. What is wrong with the file is said when it is opened to play.
-fn open_settings() -> Option<settings::File> {
+pub(super) fn open_settings() -> Option<settings::File> {
     settings::File::open().and_then(Result::ok)
 }
 
@@ -147,7 +149,7 @@ fn folder_name(game: &Path) -> String {
     folder.map_or_else(|| open::name(game), |folder| folder.to_string_lossy().into_owned())
 }
 
-fn name_of(file: Option<&settings::File>, game: &Section) -> String {
+pub(super) fn name_of(file: Option<&settings::File>, game: &Section) -> String {
     let given = file.and_then(|file| file.name(game));
     given.unwrap_or_else(|| shown_name(&folder_name(&game.written)).to_owned())
 }
@@ -205,7 +207,7 @@ impl Window {
         }
         self.must_repeat |= self.shelf.as_mut().is_some_and(Shelf::take_measured);
         // What is over the grid goes away by itself.
-        let has_notes = self.volume_until.is_some() || self.changing.is_some();
+        let has_notes = self.volume_until.is_some();
         if !self.must_repeat && !has_notes {
             return Ok(());
         }
@@ -252,23 +254,54 @@ impl Window {
         }
         self.menu.subject = if is_new { Subject::New } else { Subject::Chosen };
         self.menu.starts_full = profile.window == Some(false);
-        self.menu.hide_pointer = profile.hide_pointer == Some(true);
-        self.menu.disc_in_registry = !is_new && profile.disc_in_registry == Some(true);
         let saved = profile.cd.as_ref().map(|cd| open::name(Path::new(&cd.text)));
         self.menu.disc = if is_new { self.disc.as_deref().map(open::name) } else { saved };
         self.must_repeat = true;
         self.draw_menu()
     }
 
-    /// Changes the settings of the game that is chosen, or of the games without them.
+    /// The name of the game that is chosen.
+    pub(super) fn chosen_name(&self) -> Option<String> {
+        let grid = &self.shelf.as_ref()?.grid;
+        Some(grid.games.get(grid.chosen()?)?.name.clone())
+    }
+
+    /// The settings of the game that is chosen, or of the games without them.
+    pub(super) fn chosen_values(&self) -> Values {
+        let section = self.shelf.as_ref().map_or_else(Section::new_games, Shelf::section);
+        let profile = open_settings().map(|file| file.settings(&section)).unwrap_or_default();
+        Values {
+            volume: self.volume().percent(),
+            is_full: profile.window == Some(false),
+            hide_pointer: profile.hide_pointer == Some(true),
+            show_performance: profile.show_performance == Some(true),
+            disc_in_registry: profile.disc_in_registry == Some(true),
+            controller: profile.controller.unwrap_or_default(),
+            buttons: profile.controller_buttons.unwrap_or_default(),
+            pad_keys: profile.controller_keys.unwrap_or_default(),
+            mouse_speed: profile.controller_mouse.unwrap_or_default(),
+            keys: self.shortcuts.keys,
+        }
+    }
+
+    /// Changes the settings of the game that is chosen, or of the games without them, and shows them. Returns whether
+    /// they were saved.
+    pub(super) fn save_chosen(&mut self, options: &Options) -> io::Result<Result<(), String>> {
+        let Some(shelf) = &self.shelf else { return Ok(Ok(())) };
+        // Without a change, the game does not get a profile.
+        let result =
+            if *options == Options::default() { Ok(()) } else { run::save_in(options, &shelf.section()).map(drop) };
+        self.show_profile()?;
+        Ok(result)
+    }
+
+    /// The same, for a single choice of the menu.
     pub(super) fn change_profile(&mut self, options: &Options) -> io::Result<bool> {
-        let Some(shelf) = &self.shelf else { return Ok(false) };
-        let result = run::save_in(options, &shelf.section());
+        let result = self.save_chosen(options)?;
         if let Err(error) = &result {
             eprintln!("wintux: {error}");
             self.set_title(&format!(" - {}", self.menu.texts.not_saved))?;
         }
-        self.show_profile()?;
         Ok(result.is_ok())
     }
 
@@ -314,7 +347,6 @@ impl Window {
     pub(super) fn use_shelf(&mut self, input: Input, (x, y): (i32, i32)) -> io::Result<()> {
         /// Between the two clicks that open a game.
         const TWICE: Duration = Duration::from_millis(500);
-        const ENTER: u8 = 0x0D;
         const F2: u8 = 0x71;
         let area = self.area();
         let top = self.top.cast_signed();
@@ -434,6 +466,8 @@ impl Window {
             (texts.volume, format!("{}%", profile.volume.map(Volume::new).unwrap_or_default().percent())),
             (texts.screen_is, if profile.window == Some(false) { texts.full_screen } else { texts.in_window }.into()),
             (texts.pointer_is, yes_or_no(profile.hide_pointer == Some(true))),
+            (texts.performance_is, yes_or_no(profile.show_performance == Some(true))),
+            (texts.controller_is, texts.mode_name(profile.controller.unwrap_or_default()).to_owned()),
             (texts.disc_in_registry, yes_or_no(profile.disc_in_registry == Some(true))),
         ];
         shelf.grid.details = Some(lines.map(|(label, value)| (label.to_owned(), value)).into());

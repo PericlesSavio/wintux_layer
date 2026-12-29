@@ -192,6 +192,36 @@ unsafe fn suspend_counting(name: &str, function: extern "stdcall" fn(u32) -> u32
     }
 }
 
+/// Suspends a thread again right after letting it go, which finds it while it wakes. The library of sound of Revenant does
+/// it many times each second, and then changes what the thread was using.
+unsafe fn suspend_waking(function: extern "stdcall" fn(u32) -> u32, counter: *const u32) {
+    const TIMES: u32 = 30_000;
+    // SAFETY: the counter is a static, which the other thread writes.
+    unsafe {
+        let thread = CreateThread(0, 0, function, 0, 0, null_mut());
+        SuspendThread(thread);
+        let mut ran = 0;
+        for time in 0..TIMES {
+            ResumeThread(thread);
+            // From nothing to some 20 microseconds, to find it in every place.
+            for _ in 0..time % 400 * 20 {
+                core::hint::spin_loop();
+            }
+            SuspendThread(thread);
+            let stopped = read_volatile(counter);
+            for _ in 0..300 {
+                core::hint::spin_loop();
+            }
+            ran += u32::from(read_volatile(counter) != stopped);
+        }
+        check("suspended while it wakes", ran == 0);
+        write_volatile(&raw mut STOP_COUNTING, 1);
+        ResumeThread(thread);
+        check("ends after it", WaitForSingleObject(thread, INFINITE) == 0);
+        write_volatile(&raw mut STOP_COUNTING, 0);
+    }
+}
+
 extern "stdcall" fn signal_later(_: u32) -> u32 {
     // SAFETY: the event was created before the thread.
     unsafe {
@@ -292,6 +322,7 @@ extern "C" fn start() -> ! {
         let mut copy = 0;
         check("copy", DuplicateHandle(PROCESS, manual, PROCESS, &mut copy, 0, 0, 2) == 1 && copy != manual);
         SetEvent(copy);
+        suspend_waking(count_busily, &raw const BUSY);
         check("same event", CloseHandle(manual) == 1 && WaitForSingleObject(copy, 0) == 0);
         let mut moved = 0;
         check("moved", DuplicateHandle(PROCESS, copy, PROCESS, &mut moved, 0, 0, 3) == 1 && CloseHandle(copy) == 0);

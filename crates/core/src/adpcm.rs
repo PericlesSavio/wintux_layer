@@ -29,6 +29,44 @@ pub struct Sound {
     block: usize,
 }
 
+/// The pairs of numbers with which "MS ADPCM" guesses the next sample. A sound carries them in its format.
+const GUESSES: [(i16, i16); 7] = [(256, 0), (512, -256), (0, 0), (192, 64), (240, 0), (460, -208), (392, -232)];
+
+/// The formats that can be read here, as the whole `WAVEFORMATEX` of each one, at the rates that Windows offers.
+#[must_use]
+pub fn formats() -> Vec<Vec<u8>> {
+    const RATES: [(u32, u16); 4] = [(8000, 256), (11025, 256), (22050, 512), (44100, 1024)];
+    let mut formats = Vec::new();
+    for (kind, bits) in [(PCM, 8), (PCM, 16), (MICROSOFT, 4), (IMA, 4)] {
+        for (rate, compressed_block) in RATES {
+            for channels in [1, 2_u16] {
+                let block = if kind == PCM { channels * bits / 8 } else { compressed_block * channels };
+                // The moments of a block, and then what is only of each kind.
+                let (moments, rest) = match kind {
+                    PCM => (1, Vec::new()),
+                    MICROSOFT => {
+                        let moments = (block - 7 * channels) * 2 / channels + 2;
+                        let guesses = GUESSES.iter().flat_map(|&(first, second)| [first, second]);
+                        let guesses = guesses.flat_map(i16::to_le_bytes);
+                        (moments, [moments, 7].into_iter().flat_map(u16::to_le_bytes).chain(guesses).collect())
+                    }
+                    _ => {
+                        let moments = (block - 4 * channels) * 2 / channels + 1;
+                        (moments, moments.to_le_bytes().to_vec())
+                    }
+                };
+                let mut format = [kind, channels].map(u16::to_le_bytes).concat();
+                format.extend(rate.to_le_bytes());
+                format.extend((rate * u32::from(block) / u32::from(moments)).to_le_bytes());
+                format.extend([block, bits, u16::try_from(rest.len()).unwrap_or(0)].map(u16::to_le_bytes).concat());
+                format.extend(rest);
+                formats.push(format);
+            }
+        }
+    }
+    formats
+}
+
 impl Sound {
     /// Reads the start of `WAVEFORMATEX`. `None` for what is not known here.
     #[must_use]
@@ -214,6 +252,19 @@ mod tests {
 
     fn samples(bytes: &[u8]) -> Vec<i16> {
         bytes.as_chunks::<2>().0.iter().map(|&bytes| i16::from_le_bytes(bytes)).collect()
+    }
+
+    #[test]
+    fn every_format_that_is_offered_can_be_read() {
+        let formats = formats();
+        assert_eq!(formats.len(), 32);
+        for format in &formats {
+            let sound = Sound::read(format.first_chunk().unwrap()).unwrap();
+            if !sound.is_plain() {
+                let moments = u16::from_le_bytes([format[18], format[19]]);
+                assert_eq!(usize::from(moments), sound.moments(), "{format:?}");
+            }
+        }
     }
 
     #[test]

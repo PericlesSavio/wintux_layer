@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use wintux_core::text::{decode, same_name};
+use wintux_core::text::{decode, encode_known, same_name};
 
 use crate::api::error::{Error, value_or};
 use crate::api::{Export, export};
@@ -12,6 +12,7 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("GlobalAddAtomA", 4, global_add_atom as extern "stdcall" fn(_) -> _),
         export("GlobalFindAtomA", 4, global_find_atom as extern "stdcall" fn(_) -> _),
+        export("GlobalGetAtomNameA", 12, global_get_atom_name as extern "stdcall" fn(_, _, _) -> _),
         export("GlobalDeleteAtom", 4, global_delete_atom as extern "stdcall" fn(_) -> _),
     ]
 }
@@ -63,6 +64,27 @@ pub extern "stdcall" fn global_add_atom(text: Address) -> u16 {
 }
 
 /// Returns zero when it worked.
+/// The text of an atom, cut when it does not fit. The ones that are small numbers are written as `#1234`.
+extern "stdcall" fn global_get_atom_name(number: u32, to: Address, size: i32) -> u32 {
+    let read = || {
+        let number = number & 0xFFFF;
+        let known = atoms().iter().find(|(other, _, _)| u32::from(*other) == number).map(|(_, text, _)| text.clone());
+        let text = match known {
+            Some(text) => text,
+            None if (1..0xC000).contains(&number) => format!("#{number}"),
+            None => return Err(Error::INVALID_HANDLE),
+        };
+        let room = usize::try_from(size).ok().and_then(|size| size.checked_sub(1)).ok_or(Error::MORE_DATA)?;
+        let mut bytes = encode_known(&text).0;
+        bytes.truncate(room);
+        let length = u32::try_from(bytes.len()).unwrap_or(0);
+        bytes.push(0);
+        to.write(&bytes)?;
+        Ok(length)
+    };
+    value_or(0, read())
+}
+
 extern "stdcall" fn global_delete_atom(number: u32) -> u32 {
     let mut atoms = atoms();
     if let Some((_, _, users)) = atoms.iter_mut().find(|(other, _, _)| u32::from(*other) == number & 0xFFFF) {

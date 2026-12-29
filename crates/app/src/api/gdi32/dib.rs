@@ -4,7 +4,7 @@ use wintux_core::pixels::{Format, Palette};
 
 use super::blit::{Dots, whole};
 use super::memory::create_compatible_bitmap;
-use super::{Bitmap, Context, Object};
+use super::{Bitmap, Context, Object, colors_for};
 use crate::api::error::{Error, success, value_or};
 use crate::api::{Export, export};
 use crate::guest::Address;
@@ -367,16 +367,24 @@ extern "stdcall" fn get_di_bits(
         let description = read(info, usage)?;
         let count = count.min(height.saturating_sub(first));
         let dots = whole(bitmap)?;
+        let mut palette = dots.palette;
         if description.format == Format::Indexed {
             if dots.format != Format::Indexed || description.bits < bits {
-                state::get().report.add_not_found("gdi32.dll: GetDIBits, fewer colors than the bitmap".to_owned());
-                return Err(Error::INVALID_PARAMETER);
+                palette = colors_for(description.bits);
             }
-            info.after(size)?.write_numbers(&dots.palette[..color_count(description.bits) as usize])?;
+            let (table, used) = (info.after(size)?, color_count(description.bits));
+            if usage == 0 {
+                table.write_numbers(&palette[..used as usize])?;
+            } else {
+                // The colors are numbers of the palette of the context.
+                let numbers: Vec<u8> = (0..used).flat_map(|number| number.to_le_bytes().into_iter().take(2)).collect();
+                table.write(&numbers)?;
+            }
+            repeat_colors(&mut palette, description.bits);
         }
         // The program receives the rows through a bitmap that uses its memory.
         let top = if description.is_upside_down { height - first - count } else { first };
-        let colors = Some(Box::new(dots.palette));
+        let colors = Some(Box::new(palette));
         let temporary = Description { height: count, colors, ..description }.into_bitmap(points);
         let handle = {
             let mut gdi = state::get().gdi();

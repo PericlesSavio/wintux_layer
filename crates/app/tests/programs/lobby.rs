@@ -83,18 +83,27 @@ const UNINITIALIZED: u32 = 0x8877_0140;
 const NO_INTERFACE: u32 = 0x8000_4002;
 const NOT_REGISTERED: u32 = 0x8004_0154;
 
-/// There is none to tell.
+/// The only one is TCP/IP, with its address and its name.
 extern "stdcall" fn connection(
-    _service: u32,
-    _address: u32,
-    _size: u32,
-    _name: u32,
-    _flags: u32,
-    _context: u32,
+    service: *const [u32; 4],
+    address: *const [u32; 15],
+    size: u32,
+    name: *const [u32; 4],
+    flags: u32,
+    context: u32,
 ) -> i32 {
-    print(b"a connection");
-    finish(1)
+    // SAFETY: the three are valid during the call.
+    unsafe {
+        let (address, name) = (*address, *name);
+        check("TCP/IP", *service == TCP_IP && flags == 0 && context == 77);
+        check("its address", size == 60 && address[5] == 60 && address[11..] == TCP_IP);
+        check("its name", name[0] == 16 && *(name[2] as *const [u8; 8]) == *b"Internet");
+        CONNECTIONS += 1;
+    }
+    1
 }
+
+static mut CONNECTIONS: u32 = 0;
 
 #[unsafe(no_mangle)]
 extern "C" fn start() -> ! {
@@ -120,8 +129,8 @@ extern "C" fn start() -> ! {
         let mut play: Object = null_mut();
         check("play", CoCreateInstance(&PLAY, 0, 1, &PLAY_4A, &mut play) == 0 && !play.is_null());
         let listed = call!(play, ENUMERATE_CONNECTIONS, null() => *const u8, connection as *const () as u32 => u32,
-            0 => u32, 0 => u32);
-        check("no connections", listed == 0);
+            77 => u32, 0 => u32);
+        check("one connection", listed == 0 && CONNECTIONS == 1);
         let asked = call!(play, GET_PLAYER_ADDRESS, 0 => u32, null_mut() => *mut u8, &mut size => *mut u32);
         check("no player", asked == UNINITIALIZED);
         let sent = call!(play, SEND_EX, 0 => u32, 0 => u32, 0x600 => u32, 0 => u32, 0 => u32, 0 => u32, 1000 => u32,

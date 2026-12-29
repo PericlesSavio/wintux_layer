@@ -223,3 +223,20 @@ fn without_a_screen_the_reason_is_told() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.code() == Some(1) && error.contains("there is no screen (DISPLAY is not set)"), "{error}");
 }
+
+#[test]
+fn picture_behind_a_screen_in_memory_stays_after_it_is_shown() {
+    let folder = empty_folder("screen_in_memory");
+    let output = wintux([
+        Path::new("--capture"),
+        Path::new("15"),
+        &folder.join("a.png"),
+        &compile_exe("screen_in_memory", &folder),
+    ]);
+    assert_eq!(
+        (output.status.code(), &output.stdout[..]),
+        (Some(0), &b"ok"[..]),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

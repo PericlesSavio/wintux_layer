@@ -10,6 +10,7 @@ use wintux_core::png;
 
 use crate::clock;
 use crate::graph;
+use crate::pads;
 use crate::report;
 use crate::state;
 
@@ -26,11 +27,19 @@ pub type Script = Vec<(Duration, Input)>;
 /// Follows the script and ends the game when the time comes.
 pub fn start(capture: &Capture, script: Script) -> std::io::Result<()> {
     let after = capture.after;
+    // The game may only look for controllers when it starts.
+    if script.iter().any(|(_, input)| matches!(input, Input::Pad { .. })) {
+        pads::connect_scripted();
+    }
     let start = Instant::now();
     std::thread::Builder::new().stack_size(0x4_0000).spawn(move || {
         let wait_until = |at| std::thread::sleep((start + at).saturating_duration_since(Instant::now()));
         for (at, input) in script.into_iter().take_while(|(at, _)| *at < after) {
             wait_until(at);
+            if let Input::Pad { control, is_down } = input {
+                pads::press(control, is_down);
+                continue;
+            }
             let mode = state::get().display().mode;
             let edges = [mode.width, mode.height].map(|size| (0, size.cast_signed() - 1));
             let mut windows = state::get().windows();

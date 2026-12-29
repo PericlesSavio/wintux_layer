@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use wintux_core::grid::Game;
+use wintux_core::keys::{ENTER, ESCAPE};
 use wintux_core::menu::Texts;
 use wintux_core::path::WindowsPath;
 use wintux_core::registry::Registry;
@@ -176,8 +177,6 @@ impl Window {
     /// While something is asked or told of an installation, the keys and the clicks are only for that. Returns whether
     /// this was one.
     pub(super) fn answer_installer(&mut self, event: Event) -> io::Result<bool> {
-        const ENTER: u8 = 0x0D;
-        const ESCAPE: u8 = 0x1B;
         const F2: u8 = 0x71;
         let texts = self.menu.texts;
         let Some(shelf) = &mut self.shelf else { return Ok(false) };

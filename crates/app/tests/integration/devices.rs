@@ -338,15 +338,27 @@ fn small_functions_and_variables_of_each_thread_work() {
 }
 
 #[test]
+fn a_game_made_with_mfc_has_what_it_asks_for() {
+    run(&[], &compile_exe("mfc_ways", &empty_folder("devices_mfc_ways")));
+}
+
+#[test]
 fn lobby_of_direct_play_says_that_it_did_not_start_the_game() {
     let program = compile_exe("lobby", &empty_folder("devices_lobby"));
     let report = run(&["--report"], &program);
     assert!(report.contains("  COM class 805a6c6c7a3ecf119cbb00805f5e5bb0\n"), "{report}");
+    // The user is told when the game tries to reach other computers, and not when it plays alone.
+    assert_eq!(report.matches("WinTux Layer").count(), 2, "in the terminal and in the report: {report}");
 }
 
 #[test]
 fn direct3d_makes_what_a_game_that_draws_by_itself_needs() {
     run(&[], &compile_exe("direct3d", &empty_folder("devices_direct3d")));
+}
+
+#[test]
+fn direct3d_of_directx_5_finds_its_devices_and_draws_with_a_texture() {
+    run(&[], &compile_exe("direct3d5", &empty_folder("devices_direct3d5")));
 }
 
 #[test]
@@ -560,15 +572,20 @@ fn programs_made_with_delphi_find_what_they_need() {
 fn dialog_box_is_answered_by_its_buttons() {
     let folder = empty_folder("devices_dialogs");
     let units = |text: &str| text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
-    // The box: its style, with a font, three items (the default button is not the first), where and how large, then no menu, no class and its title.
+    // The box: its style, with a font, four items (the default button is not the first), where and how large, then no menu, no class and its title.
     let mut template = [0x80C8_00C0u32.to_le_bytes(), [0; 4]].concat();
-    template.extend([3, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]);
+    template.extend([4, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]);
     template.extend(units("Disc"));
     template.extend([8, 0]);
     template.extend(units("MS Sans Serif"));
-    for (style, id, class, text) in
-        [(0x5001_0000u32, 2u16, 0x80u16, "&Quit"), (0x5001_0001, 1, 0x80, "OK"), (0x5002_0000, 1000, 0x82, "?")]
-    {
+    let button = 0x80;
+    // The last one is a list that sorts its texts.
+    for (style, id, class, text) in [
+        (0x5001_0000u32, 2u16, button, "&Quit"),
+        (0x5001_0001, 1, button, "OK"),
+        (0x5002_0000, 1000, 0x82u16, "?"),
+        (0x5001_0002, 1002, 0x83, ""),
+    ] {
         template.resize(template.len().next_multiple_of(4), 0);
         template.extend(style.to_le_bytes());
         template.extend([0; 12]);
@@ -871,4 +888,22 @@ fn program_without_sound_has_no_capture_of_it() {
     let output = wintux([Path::new("--capture"), Path::new("9"), &folder.join("sound.wav"), &program]);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.code() == Some(7) && error.contains("no capture: the game played no sound"), "{error}");
+}
+
+#[test]
+fn controller_is_the_joystick_of_the_game() {
+    let folder = empty_folder("devices_joystick");
+    let program = compile_exe("joystick", &folder);
+    let picture = folder.join("none.png");
+    let play = |script: &str| {
+        let options = ["--capture", "15", picture.to_str().expect("plain name"), "--input", script];
+        wintux(options.iter().map(std::ffi::OsStr::new).chain([program.as_os_str()]))
+    };
+    // Pressed for long enough to be seen in both ways.
+    let left = (0..20).map(|step| format!("{}:pad-left", 2.0 + f64::from(step) * 0.08));
+    let script = left.fold("1:pad-b".to_owned(), |script, step| script + " " + &step);
+    let output = play(&script);
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("ok"), "{output:?}");
+    // Without a controller in the script there is none, whatever is connected to the computer.
+    assert_eq!(play("1:enter").status.code(), Some(7));
 }

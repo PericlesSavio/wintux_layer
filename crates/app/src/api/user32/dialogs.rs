@@ -1,4 +1,5 @@
-//! Simple dialog boxes that the program carries: their texts and buttons, shown by the desktop (`kdialog` or `zenity`).
+//! Simple dialog boxes that the program carries: their texts and buttons, shown by the desktop (`kdialog` or `zenity`),
+//! and the ones with lists, shown in our window.
 //! The procedure of the box is told what it would be told in Windows: that it starts, and which button was pressed.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -6,15 +7,19 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wintux_core::dialog::{self, Kind, Template};
 use wintux_core::menu::Texts;
+use wintux_core::question::{self, Answer, Part, Question};
 use wintux_core::resources::Name;
 use wintux_core::text::{decode, encode_known};
 
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::kernel32::{find_resource, read_name, resource_data};
+use crate::api::user32::{controls, desktop, lists};
 use crate::api::{Export, advapi32, export};
 use crate::call::call_game;
 use crate::guest::Address;
-use crate::messages::WM_COMMAND;
+use crate::messages::{
+    WM_COMMAND, WM_DESTROY, WM_GETFONT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NCDESTROY, WM_SETFONT, WM_SETTEXT,
+};
 use crate::state;
 use crate::window;
 
@@ -23,6 +28,7 @@ const WM_INITDIALOG: u32 = 0x110;
 const FIRST_HANDLE: u32 = 0x7FFF_0000;
 /// The items of the first box: the number of each one is added. The next box has the next 65536.
 const FIRST_ITEM: u32 = 0x7F00_0000;
+const ITEMS: u32 = 0x1_0000;
 /// What `DialogBoxParamA` returns when there is no box.
 const FAILED: i32 = -1;
 
@@ -30,6 +36,7 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("CheckRadioButton", 16, check_radio_button as extern "stdcall" fn(_, _, _, _) -> _),
         export("CheckDlgButton", 12, check_button as extern "stdcall" fn(_, _, _) -> _),
+        export("CreateDialogIndirectParamA", 20, create_dialog_in_memory as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("CreateDialogParamA", 20, create_dialog as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("DialogBoxIndirectParamA", 20, dialog_box_in_memory as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("DialogBoxParamA", 20, dialog_box as extern "stdcall" fn(_, _, _, _, _) -> _),
@@ -59,6 +66,13 @@ struct Open {
     checked: Vec<u32>,
     /// Whether the program goes on while it is open, and closes it with `DestroyWindow`.
     is_beside: bool,
+    /// The program is being told that it closes, and may ask for that again.
+    is_closing: bool,
+    /// What the program does with the messages of the box.
+    program: u32,
+    /// Who receives them: `box_procedure`, until the program puts its own function before it, as the library MFC does.
+    procedure: u32,
+    user_data: u32,
 }
 
 static OPEN: Mutex<Vec<Open>> = Mutex::new(Vec::new());
@@ -100,14 +114,88 @@ fn start(
             return None;
         }
     };
+    let style = template.style;
     let handle = {
         let mut open = open();
         let handle = open.last().map_or(FIRST_HANDLE, |last| last.handle + 4);
-        open.push(Open { handle, template, result: None, checked: Vec::new(), is_beside });
+        open.push(Open {
+            handle,
+            template,
+            result: None,
+            checked: Vec::new(),
+            is_beside,
+            is_closing: false,
+            program: procedure,
+            procedure: box_procedure as *const () as u32,
+            user_data: 0,
+        });
         handle
     };
-    call_game(procedure, [handle, WM_INITDIALOG, 0, parameter]);
+    // The ones of a box that had this handle before.
+    let first = first_item(handle);
+    lists::forget(first..first + ITEMS);
+    if !tell_hook(handle, style).unwrap_or(true) {
+        open().retain(|box_| box_.handle != handle);
+        return None;
+    }
+    tell(handle, WM_INITDIALOG, 0, parameter);
     Some((handle, place))
+}
+
+/// Tells the program that a box is being made, as any other window. Returns whether it may exist.
+fn tell_hook(handle: u32, style: u32) -> Result<bool, Error> {
+    /// The class of the boxes, by its number.
+    const CLASS: u32 = 0x8002;
+    let [width, height] = BOX_SIZE;
+    let details = state::get().heaps().take(48)?;
+    Address(details).write_numbers(&[0, 0, 0, 0, height, width, 0, 0, style, 0, CLASS, 0])?;
+    let may_exist = desktop::tell_hook_of_new(handle, details);
+    state::get().heaps().give_back(details);
+    may_exist
+}
+
+/// Gives a message to a box. Zero when there is no such box.
+pub fn tell(handle: u32, number: u32, first: u32, second: u32) -> u32 {
+    let procedure = open().iter().find(|box_| box_.handle == handle).map(|box_| box_.procedure);
+    procedure.map_or(0, |procedure| call_game(procedure, [handle, number, first, second]))
+}
+
+/// What a box does with a message: the program answers it, or nobody does.
+extern "stdcall" fn box_procedure(handle: u32, number: u32, first: u32, second: u32) -> u32 {
+    let program = open().iter().find(|box_| box_.handle == handle).map_or(0, |box_| box_.program);
+    if program == 0 { 0 } else { call_game(program, [handle, number, first, second]) }
+}
+
+/// Reads one of the numbers of a box, or of an item of it, and maybe changes it. `None` when the handle is of
+/// something else.
+pub fn long(handle: u32, index: i32, new: Option<u32>) -> Option<Result<u32, Error>> {
+    if let Some((_, id)) = item(handle) {
+        return Some(match index {
+            // Its messages are answered here, also when the program puts its own function before.
+            -4 => Ok(controls::procedure_address()),
+            -12 => Ok(id),
+            -16 => Ok(item_style(handle).unwrap_or(0)),
+            -20 | -21 => Ok(0),
+            _ => Err(Error::INVALID_INDEX),
+        });
+    }
+    let mut open = open();
+    let box_ = open.iter_mut().find(|box_| box_.handle == handle)?;
+    let field = match index {
+        -4 => &mut box_.procedure,
+        // `DWL_DLGPROC`.
+        4 => &mut box_.program,
+        -16 => &mut box_.template.style,
+        -21 => &mut box_.user_data,
+        // `DWL_MSGRESULT`, the module and the like: nothing reads them.
+        0 | 8 | -6 | -12 | -20 => return Some(Ok(0)),
+        _ => return Some(Err(Error::INVALID_INDEX)),
+    };
+    let old = *field;
+    if let Some(new) = new {
+        *field = new;
+    }
+    Some(Ok(old))
 }
 
 /// Runs the box until its procedure ends it, and returns what it ended with.
@@ -115,7 +203,10 @@ fn run(template: Result<(u32, Template), Error>, procedure: u32, parameter: u32)
     let Some((handle, place)) = start(template, procedure, parameter, false) else { return FAILED };
     if result(handle).is_none() {
         let button = choose(handle, place);
-        call_game(procedure, [handle, WM_COMMAND, u32::from(button), 0]);
+        // Another entry of a list may have ended it.
+        if result(handle).is_none() {
+            tell(handle, WM_COMMAND, button.into(), 0);
+        }
         // A procedure that does not end its box would wait for another button, which never comes here.
         if result(handle).is_none() {
             end(handle, i32::from(button));
@@ -162,7 +253,22 @@ fn template_at(place: Address) -> Result<(u32, Template), Error> {
 /// A box that stays open while the program goes on. One with buttons is answered at once, before the program goes on,
 /// and one without them is only told in the report.
 extern "stdcall" fn create_dialog(module: u32, name: Address, _owner: u32, procedure: u32, parameter: u32) -> u32 {
-    let Some((handle, place)) = start(read_template(module, name), procedure, parameter, true) else {
+    put_beside(read_template(module, name), procedure, parameter)
+}
+
+/// The same, for a box that the program has in its memory.
+extern "stdcall" fn create_dialog_in_memory(
+    _module: u32,
+    place: Address,
+    _owner: u32,
+    procedure: u32,
+    parameter: u32,
+) -> u32 {
+    put_beside(template_at(place), procedure, parameter)
+}
+
+fn put_beside(template: Result<(u32, Template), Error>, procedure: u32, parameter: u32) -> u32 {
+    let Some((handle, place)) = start(template, procedure, parameter, true) else {
         return value_or(0, Err(Error::RESOURCE_NAME_NOT_FOUND));
     };
     let has_buttons = open()
@@ -171,13 +277,27 @@ extern "stdcall" fn create_dialog(module: u32, name: Address, _owner: u32, proce
         .any(|box_| box_.template.items.iter().any(|item| matches!(item.kind, Kind::Button { .. })));
     if has_buttons {
         let button = choose(handle, place);
-        call_game(procedure, [handle, WM_COMMAND, u32::from(button), 0]);
+        if result(handle).is_none() {
+            tell(handle, WM_COMMAND, button.into(), 0);
+        }
     }
     handle
 }
 
 /// Closes a box, as `DestroyWindow` does. `false` when the handle is of something else.
 pub fn close(handle: u32) -> bool {
+    let is_told = match open().iter_mut().find(|box_| box_.handle == handle) {
+        Some(box_) if box_.is_closing => return true,
+        Some(box_) => {
+            box_.is_closing = box_.is_beside;
+            box_.is_beside
+        }
+        None => return false,
+    };
+    if is_told {
+        tell(handle, WM_DESTROY, 0, 0);
+        tell(handle, WM_NCDESTROY, 0, 0);
+    }
     let mut open = open();
     let Some(position) = open.iter().position(|box_| box_.handle == handle) else { return false };
     if open[position].is_beside {
@@ -200,6 +320,11 @@ fn read_template(module: u32, name: Address) -> Result<(u32, Template), Error> {
 
 fn result(handle: u32) -> Option<i32> {
     open().iter().find(|box_| box_.handle == handle).and_then(|box_| box_.result)
+}
+
+/// Whether the program ended the box, or closed it: then there is nothing more to choose, and nobody hears the answer.
+fn has_ended(handle: u32) -> bool {
+    !is_box(handle) || result(handle).is_some()
 }
 
 fn end(handle: u32, result: i32) -> bool {
@@ -240,11 +365,66 @@ fn choose(handle: u32, place: u32) -> u16 {
         answered.push(place);
         return first;
     }
+    if field.is_none() && parts(handle).1.iter().any(Option::is_some) {
+        WAITING.fetch_add(1, Ordering::Relaxed);
+        let answer = choose_in_lists(handle, &title, &buttons);
+        window::close_question();
+        WAITING.fetch_sub(1, Ordering::Relaxed);
+        TRY_AGAIN.store(false, Ordering::Relaxed);
+        return answer;
+    }
     // The desktop asks for one text, with a button that takes it and another one that does not.
     let Some((id, start)) = field else { return ask_user(&title, &text, &buttons) };
     let Some(written) = window::ask_text(&title, &text, &start) else { return cancel.unwrap_or(first) };
     change_item(handle, id.into(), written);
     first
+}
+
+/// The texts and the lists of a box, as people read them, and the numbers of the lists.
+fn parts(handle: u32) -> (Vec<Part>, Vec<Option<u16>>) {
+    let items: Vec<((i16, i16), u16, Option<String>)> = {
+        let open = open();
+        let Some(box_) = open.iter().find(|box_| box_.handle == handle) else { return Default::default() };
+        let known = box_.template.items.iter().filter(|item| matches!(item.kind, Kind::Text | Kind::Other));
+        known.map(|item| (item.place, item.id, (item.kind == Kind::Text).then(|| dialog::label(&item.text)))).collect()
+    };
+    let found = items.into_iter().filter_map(|(place, id, text)| match text {
+        Some(text) => (!text.trim().is_empty()).then(|| (place, Part::Text(text.trim().to_owned()), None)),
+        None => lists::texts(first_item(handle) + u32::from(id))
+            .map(|(entries, chosen)| (place, Part::List(entries, chosen), Some(id))),
+    });
+    let found: Vec<_> = found.collect();
+    let places: Vec<_> = found.iter().map(|(place, _, id)| (id.is_some(), *place)).collect();
+    question::order(&places).into_iter().map(|item| (found[item].1.clone(), found[item].2)).unzip()
+}
+
+/// Shows a box with lists in our window until a button is pressed. The program knows of each entry that is chosen, as
+/// it may change the other lists.
+fn choose_in_lists(handle: u32, title: &str, buttons: &[(u16, String, bool)]) -> u16 {
+    /// `LBN_SELCHANGE` and `CBN_SELCHANGE`.
+    const ANOTHER_CHOSEN: u32 = 1;
+    let button = |index: usize| buttons.get(index).map_or(dialog::OK, |&(id, ..)| id);
+    let labels: Vec<String> = buttons.iter().map(|(_, label, _)| label.clone()).collect();
+    let mut is_again = false;
+    loop {
+        let (parts, ids) = parts(handle);
+        let answer = window::ask_question(Question::new(title, parts, labels.clone()), is_again);
+        let (list, entry) = match answer {
+            None => return button(0),
+            Some(Answer::Button(index)) => return button(index),
+            Some(Answer::GaveUp) if buttons.iter().any(|&(id, ..)| id == dialog::CANCEL) => return dialog::CANCEL,
+            Some(Answer::GaveUp) => return button(0),
+            Some(Answer::Entry { list, entry }) => (list, entry),
+        };
+        is_again = true;
+        let Some(id) = ids.into_iter().flatten().nth(list) else { continue };
+        let item = first_item(handle) + u32::from(id);
+        lists::choose(item, entry);
+        tell(handle, WM_COMMAND, ANOTHER_CHOSEN << 16 | u32::from(id), item);
+        if has_ended(handle) {
+            return button(0);
+        }
+    }
 }
 
 fn change_item(handle: u32, id: u32, text: String) -> bool {
@@ -315,8 +495,21 @@ extern "stdcall" fn get_item(handle: u32, id: u32) -> u32 {
         let found = children.into_iter().find(|&child| windows.get(child).is_some_and(|window| window.id == id));
         return value_or(0, found.ok_or(Error::CONTROL_ID_NOT_FOUND));
     }
-    let item = FIRST_ITEM + (handle - FIRST_HANDLE) / 4 * 0x1_0000 + (id & 0xFFFF);
+    let item = first_item(handle) + (id & 0xFFFF);
     value_or(0, self::item(item).map(|_| item).ok_or(Error::CONTROL_ID_NOT_FOUND))
+}
+
+/// The handle of the item zero of a box.
+fn first_item(handle: u32) -> u32 {
+    FIRST_ITEM + (handle - FIRST_HANDLE) / 4 * ITEMS
+}
+
+/// The style of an item of a box, by its handle.
+pub fn item_style(handle: u32) -> Option<u32> {
+    let (box_, id) = item(handle)?;
+    let open = open();
+    let items = &open.iter().find(|open| open.handle == box_)?.template.items;
+    items.iter().find(|item| u32::from(item.id) == id).map(|item| item.style)
 }
 
 /// The box and the number of an item, by its handle.
@@ -328,16 +521,11 @@ fn item(handle: u32) -> Option<(u32, u32)> {
     items.iter().any(|item| u32::from(item.id) == id).then_some((box_, id))
 }
 
-const WM_SETTEXT: u32 = 0x0C;
-const WM_GETTEXT: u32 = 0x0D;
-const WM_GETTEXTLENGTH: u32 = 0x0E;
 const BM_GETCHECK: u32 = 0xF0;
 const BM_SETCHECK: u32 = 0xF1;
 
 /// What an item of a box does with a message. `None` when the handle is of something else.
 pub fn send_to_item(handle: u32, number: u32, first: u32, second: u32) -> Option<u32> {
-    const WM_SETFONT: u32 = 0x30;
-    const WM_GETFONT: u32 = 0x31;
     const EM_LIMITTEXT: u32 = 0xC5;
     let (box_, id) = item(handle)?;
     let text = || {
@@ -369,10 +557,10 @@ pub fn send_to_item(handle: u32, number: u32, first: u32, second: u32) -> Option
         }
         // The desktop chooses the letters, and does not limit how many are written.
         WM_SETFONT | WM_GETFONT | EM_LIMITTEXT => 0,
-        _ => {
+        _ => lists::answer(handle, number, first, second, false).unwrap_or_else(|| {
             state::get().report.add_not_found(format!("message {number:#x} to an item of a dialog box"));
             0
-        }
+        }),
     };
     Some(answer)
 }
@@ -518,6 +706,28 @@ fn write_item(handle: u32, id: u32, text: String) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn box_that_the_program_closes_or_ends_has_nothing_to_choose() {
+        /// Of no box that a program makes.
+        const HANDLE: u32 = FIRST_HANDLE + 0x1000;
+        assert!(has_ended(HANDLE));
+        open().push(Open {
+            handle: HANDLE,
+            template: Template { style: 0, title: String::new(), items: Vec::new() },
+            result: None,
+            checked: Vec::new(),
+            is_beside: true,
+            is_closing: false,
+            program: 0,
+            procedure: 0,
+            user_data: 0,
+        });
+        assert!(!has_ended(HANDLE));
+        end(HANDLE, 3);
+        assert!(has_ended(HANDLE));
+        open().retain(|box_| box_.handle != HANDLE);
+    }
 
     #[test]
     fn keys_are_not_discs() {

@@ -29,7 +29,7 @@ pub fn new_counted(interface: &Interface) -> Result<u32, Failure> {
     Ok(object)
 }
 
-fn give_new(interface: &Interface, to: Address) -> Result<(), Failure> {
+pub fn give_new(interface: &Interface, to: Address) -> Result<(), Failure> {
     Ok(to.write_u32(new_counted(interface)?)?)
 }
 
@@ -108,7 +108,7 @@ const TEXTURE: Interface = Interface {
             export("QueryInterface", 12, texture_query_interface as extern "stdcall" fn(_, _, _) -> _),
             export("AddRef", 4, add_ref as extern "stdcall" fn(_) -> _),
             export("Release", 4, texture_release as extern "stdcall" fn(_) -> _),
-            export("GetHandle", 12, get_handle as extern "stdcall" fn(_, _, _) -> _),
+            export("GetHandle", 12, texture_handle as extern "stdcall" fn(_, _, _) -> _),
             export("Load", 8, load as extern "stdcall" fn(_, _) -> _),
         ]
     },
@@ -116,6 +116,12 @@ const TEXTURE: Interface = Interface {
 
 extern "stdcall" fn texture_query_interface(texture: u32, id: Address, to: Address) -> u32 {
     query_interface(texture, id, to, &[0, 0x9328_1502])
+}
+
+/// The number by which DirectX 5 knows the texture: its surface, which stays when the game lets the texture go.
+extern "stdcall" fn texture_handle(texture: u32, _device: u32, to: Address) -> u32 {
+    let surface = if textures().contains_key(&texture) { surface_of(texture) } else { None };
+    code(surface.ok_or(Failure::INVALID_PARAMETERS).and_then(|surface| Ok(to.write_u32(surface)?)))
 }
 
 /// The picture of another texture becomes the one of this texture.
@@ -183,10 +189,12 @@ extern "stdcall" fn direct3d_query_interface(direct3d: u32, id: Address, to: Add
 
 /// `IID_IDirect3DRGBDevice`, the device of Direct3D that draws in software, as it is in memory.
 pub const SOFTWARE_DEVICE: [u8; 16] = *b"\x60\x5c\x66\xa4\x73\x26\xcf\x11\xa3\x1a\x00\xaa\x00\xb9\x33\x56";
-const SOFTWARE_NAME: &[u8] = b"RGB Emulation\0";
+pub const SOFTWARE_NAME: &[u8] = b"RGB Emulation\0";
 
 /// `D3DDEVICEDESC` of DirectX 6.
 const DEVICE_DESC_SIZE: usize = 252;
+/// The one of DirectX 5.
+const OLD_DESC_SIZE: usize = 204;
 
 /// Vertices with floating numbers, buffers, vertices and textures in the memory of the program, and drawing vertices
 /// already transformed.
@@ -231,56 +239,78 @@ pub fn device_description() -> [u8; DEVICE_DESC_SIZE] {
     description
 }
 
+/// The description in the size of a version of DirectX. The newer ones added to the end.
+fn description_of_size(size: usize) -> Vec<u8> {
+    let mut description = device_description().to_vec();
+    description.truncate(size);
+    description[..4].copy_from_slice(&u32::try_from(size).unwrap_or(0).to_le_bytes());
+    description
+}
+
 /// Tells the game about the only device.
 extern "stdcall" fn enumerate_devices(_direct3d: u32, callback: u32, context: u32) -> u32 {
+    code(tell_device(&SOFTWARE_DEVICE, SOFTWARE_NAME, callback, context).map(|_| ()))
+}
+
+/// Tells the game about a device, and returns the answer of the game.
+pub fn tell_device(id: &[u8; 16], name: &[u8], callback: u32, context: u32) -> Result<u32, Failure> {
     let description = device_description();
-    let data = [&SOFTWARE_DEVICE[..], SOFTWARE_NAME, &description, &description].concat();
-    let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
-    let Ok(place) = state::get().heaps().take(size) else { return Failure::OUT_OF_MEMORY.0 };
+    let data = [&id[..], &description, &description, name].concat();
+    let length = |data: &[u8]| u32::try_from(data.len()).unwrap_or(u32::MAX);
+    let place = state::get().heaps().take(length(&data)).map_err(|_| Failure::OUT_OF_MEMORY)?;
     let result = Address(place).write(&data).map_err(Failure::from).map(|()| {
-        let name = place + 16;
-        let card = name + u32::try_from(SOFTWARE_NAME.len()).unwrap_or(0);
-        let software = card + u32::try_from(DEVICE_DESC_SIZE).unwrap_or(0);
+        let card = place + 16;
+        let software = card + length(&description);
+        let name = software + length(&description);
         // Its name is also its description.
-        call_game(callback, [place, name, name, card, software, context]);
+        call_game(callback, [place, name, name, card, software, context])
     });
     state::get().heaps().give_back(place);
-    code(result)
+    result
 }
 
 /// Finds the only device, by its number or in any other way that it fits. The size of the answer must be set.
 extern "stdcall" fn find_device(_direct3d: u32, search: Address, to: Address) -> u32 {
+    code(find(&[(SOFTWARE_DEVICE, false)], search, to))
+}
+
+/// Finds the first of these devices that fits, each one with whether it is a card.
+pub fn find(devices: &[([u8; 16], bool)], search: Address, to: Address) -> Result<(), Failure> {
     const SEARCH_SIZE: u32 = 92;
     const BY_NUMBER: u32 = 2;
+    const BY_CARD: u32 = 4;
     const NUMBER: u32 = 16;
-    const ANSWER_SIZE: u32 = 524;
-    let find = || -> Result<(), Failure> {
-        let mut number = [0; 16];
-        search.after(NUMBER)?.read(&mut number)?;
-        let [size, flags, is_card] = search.read_numbers()?;
-        if size != SEARCH_SIZE || to.read_u32()? != ANSWER_SIZE {
-            return Err(Failure::INVALID_PARAMETERS);
-        }
-        const BY_CARD: u32 = 4;
-        if (flags & BY_NUMBER != 0 && number != SOFTWARE_DEVICE) || (flags & BY_CARD != 0 && is_card != 0) {
-            return Err(Failure::NOT_FOUND);
-        }
-        let answer = [&SOFTWARE_DEVICE[..], &device_description(), &device_description()].concat();
-        Ok(to.after(4)?.write(&answer)?)
+    let mut number = [0; 16];
+    search.after(NUMBER)?.read(&mut number)?;
+    let [search_size, flags, wants_card] = search.read_numbers()?;
+    // Its size, the number of the device and both descriptions.
+    let size = match to.read_u32()? {
+        524 => DEVICE_DESC_SIZE,
+        428 => OLD_DESC_SIZE,
+        _ => return Err(Failure::INVALID_PARAMETERS),
     };
-    code(find())
+    if search_size != SEARCH_SIZE {
+        return Err(Failure::INVALID_PARAMETERS);
+    }
+    let fits = |&&(id, is_card): &&([u8; 16], bool)| {
+        (flags & BY_NUMBER == 0 || number == id) && (flags & BY_CARD == 0 || (wants_card != 0) == is_card)
+    };
+    let (id, _) = devices.iter().find(fits).ok_or(Failure::NOT_FOUND)?;
+    let description = description_of_size(size);
+    Ok(to.after(4)?.write(&[&id[..], &description, &description].concat())?)
 }
 
 /// Tells the game about the only format for depth, as `DDPIXELFORMAT`: 16 bits.
 pub extern "stdcall" fn enumerate_depth_formats(_direct3d: u32, _kind: Address, callback: u32, context: u32) -> u32 {
     const DEPTH: u32 = 0x400;
-    tell_formats(&[[32, DEPTH, 0, 16, 0, 0xFFFF, 0, 0]], callback, context)
+    tell_each(&[[32, DEPTH, 0, 16, 0, 0xFFFF, 0, 0]], callback, context)
 }
 
-/// Calls the game with each format, until it says that it is enough.
-fn tell_formats(formats: &[[u32; 8]], callback: u32, context: u32) -> u32 {
+/// Calls the game with each description, until it says that it is enough.
+pub fn tell_each<const COUNT: usize>(formats: &[[u32; COUNT]], callback: u32, context: u32) -> u32 {
     const GO_ON: u32 = 1;
-    let Ok(place) = state::get().heaps().take(32) else { return Failure::OUT_OF_MEMORY.0 };
+    let size = u32::try_from(COUNT * 4).unwrap_or(0);
+    let Ok(place) = state::get().heaps().take(size) else { return Failure::OUT_OF_MEMORY.0 };
     let mut result = Ok(());
     for format in formats {
         result = Address(place).write_numbers(format).map_err(Failure::from);
@@ -294,13 +324,15 @@ fn tell_formats(formats: &[[u32; 8]], callback: u32, context: u32) -> u32 {
 
 /// A device that draws on a surface, which has one more user while the device is there.
 extern "stdcall" fn create_device(_direct3d: u32, _kind: Address, surface: u32, to: Address, _outer: u32) -> u32 {
-    code(new_object(&DEVICE).and_then(|device| {
-        objects().insert(device, 1);
-        if ddraw::surface_add_ref(surface) != 0 {
-            set_state(device, Group::Target, 0, surface);
-        }
-        Ok(to.write_u32(device)?)
-    }))
+    code(new_object(&DEVICE).and_then(|device| start_device(device, surface, to)))
+}
+
+pub fn start_device(device: u32, surface: u32, to: Address) -> Result<(), Failure> {
+    objects().insert(device, 1);
+    if ddraw::surface_add_ref(surface) != 0 {
+        set_state(device, Group::Target, 0, surface);
+    }
+    Ok(to.write_u32(device)?)
 }
 
 const DEVICE: Interface = Interface {
@@ -381,12 +413,12 @@ const DEVICE: Interface = Interface {
 };
 
 /// The device keeps the viewport, which then has one more user.
-extern "stdcall" fn add_viewport(_device: u32, viewport: u32) -> u32 {
+pub extern "stdcall" fn add_viewport(_device: u32, viewport: u32) -> u32 {
     if add_ref(viewport) == 0 { Failure::INVALID_PARAMETERS.0 } else { 0 }
 }
 
 /// The device lets the viewport go, which then has one user less.
-extern "stdcall" fn delete_viewport(_device: u32, viewport: u32) -> u32 {
+pub extern "stdcall" fn delete_viewport(_device: u32, viewport: u32) -> u32 {
     if objects().contains_key(&viewport) {
         viewport_release(viewport);
         0
@@ -396,7 +428,7 @@ extern "stdcall" fn delete_viewport(_device: u32, viewport: u32) -> u32 {
 }
 
 /// The device draws only in the part of the surface that the viewport says.
-extern "stdcall" fn set_current_viewport(device: u32, viewport: u32) -> u32 {
+pub extern "stdcall" fn set_current_viewport(device: u32, viewport: u32) -> u32 {
     if !objects().contains_key(&viewport) {
         return Failure::INVALID_PARAMETERS.0;
     }
@@ -408,7 +440,7 @@ const CLIP_STATUS: usize = 8;
 const HAS_EXTENTS: u32 = 2;
 
 /// The game chooses from which part of the surface the next drawings grow.
-extern "stdcall" fn set_clip_status(device: u32, from: Address) -> u32 {
+pub extern "stdcall" fn set_clip_status(device: u32, from: Address) -> u32 {
     if !objects().contains_key(&device) {
         return Failure::INVALID_PARAMETERS.0;
     }
@@ -420,7 +452,7 @@ extern "stdcall" fn set_clip_status(device: u32, from: Address) -> u32 {
 }
 
 /// Tells which part of the surface was drawn on. Revenant repairs only this part before the next picture.
-extern "stdcall" fn get_clip_status(device: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_clip_status(device: u32, to: Address) -> u32 {
     if !objects().contains_key(&device) {
         return Failure::INVALID_PARAMETERS.0;
     }
@@ -456,7 +488,7 @@ extern "stdcall" fn draw_indexed(
 }
 
 /// The same as `EnumDevices` says, in the size that the game gives.
-extern "stdcall" fn get_caps(_device: u32, card: Address, software: Address) -> u32 {
+pub extern "stdcall" fn get_caps(_device: u32, card: Address, software: Address) -> u32 {
     let describe = |to: Address| -> Result<(), Failure> {
         if to == Address(0) {
             return Ok(());
@@ -478,7 +510,7 @@ extern "stdcall" fn device_query_interface(device: u32, id: Address, to: Address
 }
 
 /// The part of the surface where a device draws.
-extern "stdcall" fn create_viewport(_direct3d: u32, to: Address, _outer: u32) -> u32 {
+pub extern "stdcall" fn create_viewport(_direct3d: u32, to: Address, _outer: u32) -> u32 {
     code(give_new(&VIEWPORT, to))
 }
 
@@ -630,7 +662,7 @@ extern "stdcall" fn clear2(
 }
 
 /// The colors of a surface that light reaches.
-extern "stdcall" fn create_material(_direct3d: u32, to: Address, _outer: u32) -> u32 {
+pub extern "stdcall" fn create_material(_direct3d: u32, to: Address, _outer: u32) -> u32 {
     code(give_new(&MATERIAL, to))
 }
 
@@ -816,7 +848,7 @@ fn get_state(device: u32, group: Group, kind: u32, to: Address) -> u32 {
 }
 
 /// The last user of the device lets its states, matrices and textures go.
-extern "stdcall" fn device_release(device: u32) -> u32 {
+pub extern "stdcall" fn device_release(device: u32) -> u32 {
     let textures: Vec<u32> = states()
         .iter()
         .filter(|&(&(owner, group, _), _)| owner == device && group == Group::Texture)
@@ -938,11 +970,11 @@ pub extern "stdcall" fn multiply_transform(device: u32, kind: u32, from: Address
     }))
 }
 
-extern "stdcall" fn set_light_state(device: u32, kind: u32, value: u32) -> u32 {
+pub extern "stdcall" fn set_light_state(device: u32, kind: u32, value: u32) -> u32 {
     set_state(device, Group::Light, kind, value)
 }
 
-extern "stdcall" fn get_light_state(device: u32, kind: u32, to: Address) -> u32 {
+pub extern "stdcall" fn get_light_state(device: u32, kind: u32, to: Address) -> u32 {
     get_state(device, Group::Light, kind, to)
 }
 
@@ -978,17 +1010,22 @@ extern "stdcall" fn get_background(viewport: u32, to: Address, is_set: Address) 
 
 /// The formats that a surface of DirectDraw can have, as `DDPIXELFORMAT`: 16 bits with 5 for red, 6 for green and 5
 /// for blue, with 5 for each one and one for opaque or not, or with 4 for each one and 4 for how opaque it is.
-pub extern "stdcall" fn enumerate_texture_formats(_device: u32, callback: u32, context: u32) -> u32 {
+pub const TEXTURE_FORMATS: [[u32; 8]; 3] = {
     const RGB: u32 = 0x40;
     const ALPHA_PIXELS: u32 = 1;
-    let plain = [32, RGB, 0, 16, 0xF800, 0x07E0, 0x001F, 0];
-    let see_through = [32, RGB | ALPHA_PIXELS, 0, 16, 0x0F00, 0x00F0, 0x000F, 0xF000];
-    let opaque_or_not = [32, RGB | ALPHA_PIXELS, 0, 16, 0x7C00, 0x03E0, 0x001F, 0x8000];
-    tell_formats(&[plain, opaque_or_not, see_through], callback, context)
+    [
+        [32, RGB, 0, 16, 0xF800, 0x07E0, 0x001F, 0],
+        [32, RGB | ALPHA_PIXELS, 0, 16, 0x7C00, 0x03E0, 0x001F, 0x8000],
+        [32, RGB | ALPHA_PIXELS, 0, 16, 0x0F00, 0x00F0, 0x000F, 0xF000],
+    ]
+};
+
+pub extern "stdcall" fn enumerate_texture_formats(_device: u32, callback: u32, context: u32) -> u32 {
+    tell_each(&TEXTURE_FORMATS, callback, context)
 }
 
 /// A light, which lights what is drawn in the viewports that have it.
-extern "stdcall" fn create_light(_direct3d: u32, to: Address, _outer: u32) -> u32 {
+pub extern "stdcall" fn create_light(_direct3d: u32, to: Address, _outer: u32) -> u32 {
     code(give_new(&LIGHT, to))
 }
 

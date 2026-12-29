@@ -59,6 +59,8 @@ extern "stdcall" fn procedure(window: u32, number: u32, first: u32, second: u32)
                 0
             }
             0x02 => {
+                // Some programs ask again for what is happening.
+                DestroyWindow(window);
                 PostQuitMessage(9);
                 0
             }

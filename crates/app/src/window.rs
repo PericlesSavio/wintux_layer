@@ -2,9 +2,11 @@
 
 #![deny(unsafe_code)]
 
+mod configure;
 pub mod install;
 mod menu;
 mod open;
+mod question;
 mod shelf;
 mod wayland;
 mod x11;
@@ -14,11 +16,12 @@ pub use open::{
     ask_buttons, ask_color, ask_entry, ask_file, ask_text, choose_disc_for_box, restart_game, return_to_grid,
     show_failure, stop_asking, tell_copied_from_disc, tell_file_is_outside,
 };
+pub use question::{ask_question, close_question};
 
-/// Whether the game has a window on the screen, where the user may not see the terminal.
 /// What the user chose in the window, which is saved when `wintux` ends.
 static IS_FULL: AtomicBool = AtomicBool::new(false);
 static HIDES_POINTER: AtomicBool = AtomicBool::new(false);
+static SHOWS_PERFORMANCE: AtomicBool = AtomicBool::new(false);
 /// Set after the user deletes the profile of the game that runs, until something is chosen again.
 static HAS_NO_PROFILE: AtomicBool = AtomicBool::new(false);
 
@@ -48,6 +51,15 @@ pub fn set_hides_pointer(is_hidden: bool) {
     HIDES_POINTER.store(is_hidden, Ordering::Relaxed);
 }
 
+/// Whether how fast the game goes, and what it takes from the computer, is shown over it.
+pub fn shows_performance() -> bool {
+    SHOWS_PERFORMANCE.load(Ordering::Relaxed)
+}
+
+pub fn set_shows_performance(is_shown: bool) {
+    SHOWS_PERFORMANCE.store(is_shown, Ordering::Relaxed);
+}
+
 /// In the environment of a `wintux` that runs an installer without showing a window: the folder that is its `C:`.
 const INSTALL_IN: &str = "WINTUX_INSTALL_IN";
 
@@ -60,6 +72,7 @@ fn is_hidden() -> bool {
     installs_in().is_some()
 }
 
+/// Whether the game has a window on the screen, where the user may not see the terminal.
 pub fn is_shown() -> bool {
     state::try_get().is_some_and(|state| state.capture.is_none()) && has_screen()
 }
@@ -76,15 +89,19 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use wintux_core::input::{self, Button, Input, Modifiers, Owner, Shortcuts, Written};
-use wintux_core::keys::{self, Name};
+use wintux_core::keys;
 use wintux_core::menu::{Menu, Place, Subject, Texts};
+use wintux_core::meter::{Meter, Usage};
+use wintux_core::pad;
 use wintux_core::pixels::Picture;
 use wintux_core::pointer::Holder;
+use wintux_core::settings_box::SettingsBox;
 use wintux_core::sound::Volume;
 use wintux_core::view;
 
 use crate::clock;
 use crate::graph;
+use crate::pads;
 use crate::report;
 use crate::settings::Section;
 use crate::state;
@@ -101,6 +118,8 @@ pub fn open() {
     }
     OPENED.call_once(|| {
         let body = || {
+            // The game creates this thread, and where the controller takes the mouse is calculated in it.
+            crate::thread::use_whole_precision();
             let Err(error) = run(None);
             report::fail(&format!("the window failed: {error}"));
             report::end(1)
@@ -124,11 +143,16 @@ pub fn run(installer: Option<&Path>) -> io::Result<std::convert::Infallible> {
         clock::wait_for_screen();
         window.read_events()?;
         window.open_chosen()?;
+        window.choose_button()?;
+        if window.show_question(&mut shown)? {
+            continue;
+        }
         if window.shelf.is_some() {
             window.finish_installing()?;
             window.show_shelf(&mut shown)?;
             continue;
         }
+        window.play_with_pad()?;
         let (has_cursor, drawn, view) = {
             let windows = state::get().windows();
             let drawn = windows.drawn_cursor().filter(|_| !hides_pointer());
@@ -145,6 +169,7 @@ pub fn run(installer: Option<&Path>) -> io::Result<std::convert::Infallible> {
         let moved = moved.map(|(x, y)| (x - window.corner.0, y - window.corner.1));
         if let Some(position) = moved
             && window.holder.game_moved(position, window.is_full, clock::milliseconds())
+            && window.settings.is_none()
         {
             window.move_pointer(position)?;
         }
@@ -153,6 +178,7 @@ pub fn run(installer: Option<&Path>) -> io::Result<std::convert::Infallible> {
             let mode = state::get().display().mode;
             graph::show_film(picture, mode, &mut state::get().graphs(), &state::get().windows());
         }
+        window.measure(picture.as_ref());
         if let (Some(picture), Some((cursor, position))) = (picture.as_mut(), drawn) {
             cursor.draw(picture, position);
         }
@@ -225,6 +251,8 @@ enum Event {
     Wheel(i32),
     /// The user went to another window.
     Left,
+    /// The user came to this one.
+    Arrived,
     Size {
         width: u32,
         height: u32,
@@ -237,6 +265,12 @@ enum Event {
 
 /// The size of the picture that most games have, which a new window shows a whole number of times.
 const FIRST_SIZE: (u32, u32) = (640, 480);
+
+/// What this program takes from the computer. Zero when Linux does not tell.
+fn usage() -> Usage {
+    let read = |file| std::fs::read_to_string(file).unwrap_or_default();
+    Usage::read(&read("/proc/self/stat"), &read("/proc/self/statm")).unwrap_or_default()
+}
 
 fn failure(text: impl Into<String>) -> io::Error {
     io::Error::other(text.into())
@@ -262,6 +296,8 @@ struct Window {
     /// The buttons of the mouse that were pressed in the game.
     game_buttons: Vec<Button>,
     is_in_menu: bool,
+    /// A box of the game is in the place of its picture.
+    has_question: bool,
     /// The picture must be drawn again, even if it is the same.
     must_repeat: bool,
     /// Whether the mouse left the window.
@@ -276,8 +312,17 @@ struct Window {
     holder: Holder,
     /// Until when the volume is shown over the game, after it changed.
     volume_until: Option<std::time::Instant>,
-    /// The shortcut whose keys the user is pressing.
-    changing: Option<Name>,
+    /// How fast the game goes, while that is shown, and its last picture.
+    meter: Option<(Meter, Option<Picture>)>,
+    /// What is told of it now.
+    performance: String,
+    /// The box where the settings are changed, while it is open.
+    settings: Option<SettingsBox>,
+    pad_keys: pad::Held,
+    /// The user is in another window, where the controller must not play this game.
+    is_away: bool,
+    /// Where the controller takes the mouse, with what is less than a dot, and where that left it.
+    pad_mouse: ([f32; 2], (i32, i32)),
 }
 
 /// The title is the name of the program and something more about it.
@@ -306,8 +351,6 @@ impl Window {
         let subject = if program.is_game() { Subject::Running } else { Subject::New };
         let mut menu = Menu::new(Texts::of(&menu::language()), subject);
         menu.disc = program.disc.as_deref().map(open::name);
-        menu.disc_in_registry = crate::api::advapi32::disc_in_registry();
-        menu.hide_pointer = hides_pointer();
         let shelf = if program.is_game() {
             open::remember_played();
             None
@@ -331,6 +374,7 @@ impl Window {
             is_full,
             game_buttons: Vec::new(),
             is_in_menu: false,
+            has_question: false,
             must_repeat: true,
             is_outside: false,
             asked_to_close: false,
@@ -338,7 +382,12 @@ impl Window {
             corner: (0, 0),
             holder: Holder::default(),
             volume_until: None,
-            changing: None,
+            meter: None,
+            performance: String::new(),
+            settings: None,
+            pad_keys: pad::Held::default(),
+            is_away: false,
+            pad_mouse: ([0.0; 2], (0, 0)),
         };
         window.shortcuts.keys = window.menu.keys;
         window.show_bar()?;
@@ -352,10 +401,6 @@ impl Window {
 
     /// Does what a shortcut asks. Returns whether the key was part of one, which the game must not see.
     fn use_shortcut(&mut self, key: &input::Key, is_down: bool, modifiers: Modifiers) -> io::Result<bool> {
-        if let Some(name) = self.changing {
-            self.choose_keys(name, key, is_down, modifiers)?;
-            return Ok(true);
-        }
         let Owner::Ours(action) = self.shortcuts.take(key, is_down, modifiers) else {
             let closes = is_down && key.code == keys::ESCAPE && self.close_menu()?;
             if closes {
@@ -374,6 +419,36 @@ impl Window {
         let Some(space) = self.space else { return Ok(()) };
         let (x, y) = view::window_position(self.area(), space, x, y);
         self.screen.move_pointer(x, y + self.top)
+    }
+
+    /// Presses the keys and moves the mouse as the controller asks, when it is a keyboard in this game.
+    fn play_with_pad(&mut self) -> io::Result<()> {
+        let is_ours = self.is_away || self.menu.is_open() || self.settings.is_some();
+        let (keys, speed) = if is_ours { (Vec::new(), [0.0; 2]) } else { pads::pressed_keys() };
+        let now = clock::milliseconds();
+        let changes = self.pad_keys.change(keys, now);
+        if !changes.is_empty() {
+            let mut windows = state::get().windows();
+            changes.into_iter().for_each(|input| windows.receive(input, now));
+        }
+        let (Some((width, height)), Some(edges), true) = (self.space, self.edges(), speed != [0.0; 2]) else {
+            return Ok(());
+        };
+        /// Of the way across the picture, in each frame, with the stick at its end.
+        const STEP: f32 = 0.9 / 60.0;
+        #[expect(clippy::cast_precision_loss, reason = "screens are small")]
+        let step = width.max(height) as f32 * STEP;
+        let position = {
+            let mut windows = state::get().windows();
+            let place = pad::moved(&mut self.pad_mouse, windows.pointer, speed.map(|speed| speed * step), edges);
+            windows.receive(Input::Pointer { x: place.0, y: place.1 }, now);
+            place
+        };
+        // The pointer of the screen goes with it, unless the game keeps the mouse in a place.
+        if !self.is_outside && !self.holder.is_holding(now) {
+            self.move_pointer((position.0 - self.corner.0, position.1 - self.corner.1))?;
+        }
+        Ok(())
     }
 
     /// The part of the window that the game has.
@@ -425,7 +500,12 @@ impl Window {
 
     fn read_events(&mut self) -> io::Result<()> {
         for event in self.screen.events()? {
-            if self.answer_installer(event)? || self.write_name(event)? || self.drag_shelf(event) {
+            if self.use_settings(event)?
+                || self.answer_question(event)
+                || self.answer_installer(event)?
+                || self.write_name(event)?
+                || self.drag_shelf(event)
+            {
                 continue;
             }
             let input = self.input(event)?;
@@ -436,7 +516,11 @@ impl Window {
                 state::get().windows().receive(input, clock::milliseconds());
             }
             match event {
-                Event::Left => self.leave()?,
+                Event::Left => {
+                    self.is_away = true;
+                    self.leave()?;
+                }
+                Event::Arrived => self.is_away = false,
                 Event::Wheel(dots) => self.scroll_shelf(dots),
                 Event::Size { width, height } => {
                     (self.width, self.height) = (width, height);
@@ -492,16 +576,30 @@ impl Window {
         self.shelf.as_ref().map_or_else(|| state::get().sound().volume, Shelf::volume)
     }
 
-    /// For a moment after it changed, the volume is over the game, at the middle of its top. While the keys of a
-    /// shortcut are chosen, what to press.
+    /// Counts a picture of the game, before anything of ours is over it.
+    fn measure(&mut self, picture: Option<&Picture>) {
+        if !shows_performance() {
+            self.meter = None;
+            self.performance.clear();
+            return;
+        }
+        let (meter, last) = self.meter.get_or_insert_default();
+        let has_changed = last.as_ref() != picture;
+        if has_changed {
+            *last = picture.cloned();
+        }
+        let flips = state::get().display().flips;
+        let shown = meter.count(clock::milliseconds(), flips, has_changed, usage);
+        if *shown != self.performance {
+            self.performance = shown.to_owned();
+        }
+    }
+
+    /// For a moment after it changed, the volume is over the game, at the middle of its top.
     fn show_notes(&mut self, picture: &mut Picture) {
         const TOP: u32 = 16;
-        if let Some(name) = self.changing {
-            let texts = self.menu.texts;
-            let text = format!("{} {} ({})", texts.press_keys, self.menu.shortcut_name(name), texts.esc_cancels);
-            let shown = self.menu.draw_note(&text);
-            picture.put(&shown, picture.width.saturating_sub(shown.width) / 2, TOP);
-            return;
+        if self.shelf.is_none() && !self.performance.is_empty() {
+            picture.put(&self.menu.draw_note(&self.performance), 0, 0);
         }
         let Some(until) = self.volume_until else { return };
         if std::time::Instant::now() >= until {

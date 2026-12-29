@@ -12,6 +12,7 @@ pub fn exports() -> Vec<Export> {
         export("IntersectRect", 12, intersect_rect as extern "stdcall" fn(_, _, _) -> _),
         export("IsRectEmpty", 4, is_rect_empty as extern "stdcall" fn(_) -> _),
         export("SetRectEmpty", 4, set_rect_empty as extern "stdcall" fn(_) -> _),
+        export("SubtractRect", 12, subtract_rect as extern "stdcall" fn(_, _, _) -> _),
         export("UnionRect", 12, union_rect as extern "stdcall" fn(_, _, _) -> _),
     ]
 }
@@ -76,5 +77,23 @@ extern "stdcall" fn union_rect(to: Address, first: Address, second: Address) -> 
         (true, _) => b,
         (_, true) => a,
         _ => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+    })
+}
+
+/// The first one without the second. Only a part that goes from one side to the other can be taken out: what is left has
+/// to be a rectangle.
+extern "stdcall" fn subtract_rect(to: Address, first: Address, second: Address) -> i32 {
+    combine(to, first, second, |[left, top, right, bottom], [from_x, from_y, to_x, to_y]| {
+        let is_apart = from_x.max(left) >= to_x.min(right) || from_y.max(top) >= to_y.min(bottom);
+        let (is_as_wide, is_as_high) = (from_x <= left && to_x >= right, from_y <= top && to_y >= bottom);
+        match (is_as_wide, is_as_high) {
+            _ if is_apart => [left, top, right, bottom],
+            (true, true) => [0; 4],
+            (true, false) if from_y <= top => [left, to_y, right, bottom],
+            (true, false) if to_y >= bottom => [left, top, right, from_y],
+            (false, true) if from_x <= left => [to_x, top, right, bottom],
+            (false, true) if to_x >= right => [left, top, from_x, bottom],
+            _ => [left, top, right, bottom],
+        }
     })
 }

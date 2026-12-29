@@ -203,6 +203,9 @@ fn failure_that_nobody_handles_is_explained() {
         // Also in a file, for who did not see the terminal.
         let saved = error.lines().find_map(|line| line.strip_prefix("wintux: the report was saved in "));
         let saved = std::fs::read_to_string(saved.expect("the report is saved")).unwrap();
+        // With who called what, which the stack still tells when it is full or was lost.
+        let has_trace = saved.contains("Where it was") && saved.contains(": 00401");
+        assert_eq!(has_trace, ["s", "e"].contains(&way), "{way}: {saved}");
         assert!(saved.contains(reason) && saved.contains("--- wintux"), "{way}: {saved}");
     }
 }

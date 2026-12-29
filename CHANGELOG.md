@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.6.0 - 2026-12-29
+
+- Direct3D of DirectX 5, with its devices, textures and states.
+- Blaze & Blade: Eternal Quest and Return to Krondor are playable.
+- BHunter finds that Direct3D and draws with it: its textures are smooth, what is transparent is mixed, and a wall that
+  jittered while the car moved does not any more.
+- Dialog boxes of the game with lists, such as the ones that choose the size of the screen, are shown in the window
+  itself, with the keyboard and the mouse. Before, their lists were not shown.
+- The depths of a scene can be cleared by a copy (`DDBLT_DEPTHFILL`), and a surface may be made with the color that is
+  not drawn.
+- Programs may take the messages of a dialog box, and make one from their memory that stays open
+  (`CreateDialogIndirectParam`), as the ones made with MFC do.
+- The thread that calls the timers of the game has the variables of each thread, which some libraries need.
+- A window that is asked to close again while it closes only closes once. Before, the program ended with its stack full.
+- `SubtractRect` exists.
+- A path of an installation that is not there, such as `C:\GOG Games\...` in the settings of a game, is looked for in
+  the folder of the game.
+- Fonts of symbols for Windows show their letters, and a text in the middle that is only measured keeps its left side:
+  its first letters were cut.
+- **Show FPS and resources**, in the settings, shows over the game its pictures per second, and the processor and
+  the memory that it takes (`show-performance` in `games.conf`).
+- Lines along a row are drawn at once, and not point by point: a game that tells the depth of its pictures with them
+  goes from 15 to 55 pictures per second.
+- The picture behind a screen in the memory of the computer stays after it is shown: a game that only corrects what
+  changes left marks of its pointer.
+- A thread that is suspended again while it wakes stays suspended. Before, it could go on, mostly with the processor
+  busy, and change what the other thread was using: the library of sound of some games does it many times each second.
+- A game that is asked to play with others tells that there is no network, instead of doing nothing or ending with an
+  error: Revenant did, as it needs at least one way to connect. TCP/IP is now told to the games, and refused when used.
+- Controllers work, whatever they are, as chosen for each game in its settings: as a joystick, in the games that read
+  one by the first functions of Windows (`joyGetPos`, `joyGetPosEx` and `joySetCapture`), or as the keyboard and the
+  mouse, in any game. The buttons and the keys can be changed, the cross and the stick have their own, and a button may
+  press two keys together. The second stick moves the mouse, as fast as it is chosen, or has keys (`controller`,
+  `controller-buttons`, `controller-keys` and `controller-mouse` in `games.conf`).
+- **Settings...**, in the menu **Game** and in the one of each game of the grid, opens a box with all that can be
+  changed, in pages, which says whether it is for this game or for all of them, and can be canceled. The menus
+  **Fixes** and **Shortcuts** are now pages of it, and what was chosen in **Screen** too.
+- The report of a program whose stack is full or damaged has its registers and the functions that it was in.
+- Drawings can leave places out, move their origins, and be read with fewer colors than they have.
+- The converters of sound are listed to the game, `GetFullPathName` accepts `*.*`, and functions that programs made with
+  MFC ask for exist.
+- The compatibility list has 62 more games that are not supported yet, and not the 20 that Proton already runs.
+
 ## 0.5.0 - 2026-12-28
 
 - Without a game, the window shows the games that were already played, with their icons, instead of a black screen.

@@ -14,6 +14,7 @@ pub fn exports() -> Vec<Export> {
     vec![
         export("CLSIDFromProgID", 8, class_from_name as extern "stdcall" fn(_, _) -> _),
         export("CLSIDFromString", 8, class_from_text as extern "stdcall" fn(_, _) -> _),
+        export("IIDFromString", 8, interface_from_text as extern "stdcall" fn(_, _) -> _),
         export("CoGetClassObject", 20, co_get_class_object as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("CoCreateInstance", 20, co_create_instance as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("CoFreeUnusedLibraries", 0, co_uninitialize as extern "stdcall" fn()),
@@ -53,12 +54,23 @@ const CLASS_NOT_REGISTERED: Failure = Failure(0x8004_0154);
 /// `CO_E_CLASSSTRING`: the text does not name a class.
 const NOT_A_CLASS: Failure = Failure(0x8004_01F3);
 
+/// `CO_E_IIDSTRING`: the text does not name an interface.
+const NOT_AN_INTERFACE: Failure = Failure(0x8004_01F4);
+
 /// The number of a class, written between braces.
 extern "stdcall" fn class_from_text(text: Address, to: Address) -> u32 {
-    code(text.read_wide_text().map_err(Failure::from).and_then(|text| {
-        let inside = text.strip_prefix('{').and_then(|text| text.strip_suffix('}'));
-        Ok(to.write(&inside.and_then(uuid::parse).ok_or(NOT_A_CLASS)?)?)
-    }))
+    code(read_number(text, to, NOT_A_CLASS))
+}
+
+/// The number of an interface, written as the one of a class.
+extern "stdcall" fn interface_from_text(text: Address, to: Address) -> u32 {
+    code(read_number(text, to, NOT_AN_INTERFACE))
+}
+
+fn read_number(text: Address, to: Address, wrong: Failure) -> Result<(), Failure> {
+    let text = text.read_wide_text()?;
+    let inside = text.strip_prefix('{').and_then(|text| text.strip_suffix('}'));
+    Ok(to.write(&inside.and_then(uuid::parse).ok_or(wrong)?)?)
 }
 
 /// The number of a class by its name, such as `MediaPlayer.MediaPlayer`: none has one here.

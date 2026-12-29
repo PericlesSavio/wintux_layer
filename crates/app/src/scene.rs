@@ -139,7 +139,7 @@ fn paint_rows_quickly<P: Point + Bytes>(
 }
 
 impl Drawing {
-    /// About how many points it has: the ones of the rectangle around it.
+    /// About how many points it has: the ones of the rectangle around it, which for a line may have no height.
     fn size(&self) -> f32 {
         let side = |place: fn(&Corner) -> f32, limits: &Range<u32>| {
             #[expect(clippy::cast_precision_loss, reason = "screens are small")]
@@ -147,7 +147,7 @@ impl Drawing {
             let places = self.corners.iter().map(place);
             inside(places.clone().fold(f32::MIN, f32::max)) - inside(places.fold(f32::MAX, f32::min))
         };
-        side(|corner| corner.x, &self.limits.x).max(0.0) * side(|corner| corner.y, &self.limits.y).max(0.0)
+        side(|corner| corner.x, &self.limits.x).max(1.0) * side(|corner| corner.y, &self.limits.y).max(1.0)
     }
 
     /// Paints the part of it that is in these rows.

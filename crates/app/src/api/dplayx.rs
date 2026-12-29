@@ -4,10 +4,15 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use wintux_core::menu::Texts;
 
 use crate::api::com::{Failure, code, count, free, new_object, refuse_interface};
-use crate::api::{Export, Interface, export};
+use crate::api::{Export, Interface, export, user32};
+use crate::call::call_game;
 use crate::guest::{Address, BadAddress};
+use crate::{state, window};
 
 pub fn exports() -> Vec<Export> {
     vec![
@@ -239,15 +244,40 @@ extern "stdcall" fn close(play: u32) -> u32 {
     if objects().contains_key(&play) { 0 } else { Failure::INVALID_PARAMETERS.0 }
 }
 
-/// There is no way to reach another computer: the function of the game is not called.
-extern "stdcall" fn enumerate_connections(
-    _play: u32,
-    _game: Address,
-    _function: u32,
-    _context: u32,
-    _flags: u32,
-) -> u32 {
-    0
+/// The one of TCP/IP, as it is in memory.
+const TCP_IP: [u8; 16] = *b"\xe0\x5e\xe9\x36\x77\x85\xcf\x11\x96\x0c\x00\x80\xc7\x53\x4e\x82";
+const TCP_IP_NAME: &[u8] = b"Internet TCP/IP Connection For DirectPlay\0";
+
+/// Tells the game about TCP/IP, which every Windows has: Revenant uses the first connection without looking whether
+/// there is one. It is refused when the game chooses it.
+extern "stdcall" fn enumerate_connections(play: u32, _game: Address, function: u32, context: u32, flags: u32) -> u32 {
+    /// Only the ones between lobbies, of which there are none.
+    const OF_LOBBIES: u32 = 2;
+    if !objects().contains_key(&play) {
+        return Failure::INVALID_PARAMETERS.0;
+    }
+    if flags == OF_LOBBIES { 0 } else { code(tell_connection(function, context)) }
+}
+
+fn tell_connection(function: u32, context: u32) -> Result<(), Failure> {
+    const NAME_SIZE: u32 = 16;
+    let length = |data: &[u8]| u32::try_from(data.len()).unwrap_or(u32::MAX);
+    let part = |kind: [u8; 16], data: &[u8]| [&kind[..], &length(data).to_le_bytes(), data].concat();
+    let provider = part(SERVICE_PROVIDER, &TCP_IP);
+    let total = PART_HEADER + 4 + length(&provider);
+    let address = [part(TOTAL_SIZE, &total.to_le_bytes()), provider].concat();
+    // The number of the connection, its address, its `DPNAME` and the text of it.
+    let place = state::get().heaps().take(16 + total + NAME_SIZE + length(TCP_IP_NAME))?;
+    let connection = place + 16;
+    let name = connection + total;
+    let text = name + NAME_SIZE;
+    let names = [NAME_SIZE, 0, text, text].map(u32::to_le_bytes).concat();
+    let written = Address(place).write(&[&TCP_IP[..], &address, &names, TCP_IP_NAME].concat());
+    if written.is_ok() {
+        call_game(function, [place, connection, total, name, 0, context]);
+    }
+    state::get().heaps().give_back(place);
+    Ok(written?)
 }
 
 /// `DPERR_BUFFERTOOSMALL`.
@@ -303,9 +333,27 @@ extern "stdcall" fn initialize_connection(play: u32, address: Address, _flags: u
     }
     match provider(address) {
         Ok(Some([0, 0, 0, 0])) => 0,
-        Ok(_) => UNAVAILABLE,
+        Ok(_) => {
+            tell_no_network();
+            UNAVAILABLE
+        }
         Err(BadAddress) => Failure::INVALID_PARAMETERS.0,
     }
+}
+
+/// The user chose to play with others. Without this, the game only does nothing. It is told once for each choice:
+/// Revenant tries twice in a row.
+fn tell_no_network() {
+    const SAME_CHOICE: Duration = Duration::from_secs(1);
+    static TOLD: Mutex<Option<Instant>> = Mutex::new(None);
+    let told = || TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    let last = *told();
+    if last.is_none_or(|last| last.elapsed() > SAME_CHOICE) {
+        let texts = Texts::of(&window::language());
+        user32::tell_user(texts.multiplayer, texts.no_network);
+    }
+    // From when the user closed it.
+    *told() = Some(Instant::now());
 }
 
 /// How an address made by `create_address` says that the other computers are reached.

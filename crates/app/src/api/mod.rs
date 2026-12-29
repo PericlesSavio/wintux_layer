@@ -13,6 +13,7 @@ mod crtdll;
 mod crypt;
 mod crypt32;
 mod d3d;
+mod d3d5;
 mod d3d7;
 mod d3d8;
 mod d3d_draw;

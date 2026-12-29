@@ -478,6 +478,7 @@ impl Wayland {
 
     fn read_keyboard(&mut self, code: u16, mut event: wayland::Event) -> Result<(), OutOfBounds> {
         const DESCRIPTION: u16 = 0;
+        const ARRIVED: u16 = 1;
         const LEFT: u16 = 2;
         const KEY: u16 = 3;
         const MODIFIERS: u16 = 4;
@@ -495,6 +496,7 @@ impl Wayland {
                     eprintln!("wintux: the description of the keyboard could not be read");
                 }
             }
+            ARRIVED => self.events.push(Event::Arrived),
             LEFT => {
                 keyboard.repeating = None;
                 self.events.push(Event::Left);

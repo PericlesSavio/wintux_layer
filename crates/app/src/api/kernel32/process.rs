@@ -144,8 +144,22 @@ pub extern "stdcall" fn get_current_directory(size: u32, buffer: Address) -> u32
 /// The whole path of a file, from the current folder, without checking that it exists. The size of the path without its
 /// end, or, when it does not fit, the size that it needs with its end. `name_at` receives where the name of the file
 /// starts, after the last `\`.
+/// The last name may be a pattern, such as `*.DAT`: MFC asks for the whole path of what it searches for.
 pub extern "stdcall" fn get_full_path_name(name: Address, size: u32, buffer: Address, name_at: Address) -> u32 {
-    value_or(0, read_path(name).and_then(|path| give_path(&path, size, buffer, name_at)))
+    let find = || {
+        let text = read_path_text(name)?;
+        let current = state::get().current_folder();
+        let path = WindowsPath::parse(&text, &current).or_else(|error| {
+            let (mut path, pattern) = WindowsPath::parse_search(&text, &current)?;
+            if !pattern.contains(['*', '?']) {
+                return Err(error);
+            }
+            path.parts.push(pattern.to_owned());
+            Ok(path)
+        });
+        give_path(&path?, size, buffer, name_at)
+    };
+    value_or(0, find())
 }
 
 /// Writes a path and where its last name starts, or returns the room that it needs, with its end.

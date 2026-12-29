@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use wintux_core::pixels::Format;
 
 use crate::api::com::{Failure, code, count, free, new_object, query_interface, refuse_interface, unsupported};
-use crate::api::{Export, Interface, d3d, d3d7, export, gdi32, user32};
+use crate::api::{Export, Interface, d3d, d3d5, d3d7, export, gdi32, user32};
 use crate::call::call_game;
 use crate::clock;
 use crate::display::{Area, Clipper, Display, GamePalette, Mirror, Mode, Surface, new_version};
@@ -209,6 +209,11 @@ const DRAW7: Interface = Interface {
     },
 };
 
+/// Whether the number is of one of the versions of `IDirectDraw`.
+pub fn is_draw(id: &[u8; 16]) -> bool {
+    [DRAW_ID, DRAW2_ID, DRAW4_ID, DRAW7_ID].contains(id)
+}
+
 /// `IID_IDirectDraw`, `IID_IDirectDraw2`, `IID_IDirectDraw4` and `IID_IDirectDraw7`, as they are in memory.
 const DRAW_ID: [u8; 16] = *b"\x80\xdb\x14\x6c\x33\xa7\xce\x11\xa5\x21\x00\x20\xaf\x0b\xe5\x60";
 const DRAW2_ID: [u8; 16] = *b"\xe0\xf3\xa6\xb3\x43\x2b\xcf\x11\xa2\xde\x00\xaa\x00\xb9\x33\x56";
@@ -233,6 +238,7 @@ pub fn new_draw(id: Address, to: Address) -> Result<(), Failure> {
         DRAW2_ID => &DRAW2,
         DRAW4_ID | DRAW7_ID => &DRAW7,
         d3d::DIRECT3D3_ID => return d3d::new_direct3d(to),
+        d3d5::ID => return d3d5::new_direct3d(to),
         d3d7::ID => return d3d7::new_direct3d(to),
         _ => {
             to.write_u32(0)?;
@@ -771,6 +777,12 @@ fn describe_mode(mode: Mode, size: u32) -> Description {
 extern "stdcall" fn create_surface(_draw: u32, description: Address, to: Address, _outer: u32) -> u32 {
     code(read_description(description).and_then(|description| {
         let surface = new_surface(&description)?;
+        if description[FLAGS] & HAS_SOURCE_KEY != 0 {
+            with_surface(surface, |surface| {
+                surface.key = Some(description[KEY]);
+                Ok(())
+            })?;
+        }
         Ok(to.write_u32(surface)?)
     }))
 }
@@ -802,7 +814,8 @@ fn new_surface(description: &Description) -> Result<u32, Failure> {
         }
         let turns = if back_count > 0 { FLIP | COMPLEX } else { 0 };
         // All of them are for Direct3D when the game asks it for the first.
-        let capabilities = |own| own | turns | VIDEO_MEMORY | asked & FOR_3D;
+        let place = if asked & SYSTEM_MEMORY == 0 { VIDEO_MEMORY } else { SYSTEM_MEMORY };
+        let capabilities = |own| own | turns | place | asked & FOR_3D;
         let back = (0..back_count)
             .map(|_| add_surface(interface, mode, capabilities(BACK_BUFFER), Vec::new()))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1328,8 +1341,10 @@ const WITH_EFFECTS: u32 = 0x0800;
 const KEY_SOURCE: u32 = 0x8000;
 const KEY_SOURCE_OVERRIDE: u32 = 0x1_0000;
 const WAIT: u32 = 0x0100_0000;
+const DEPTH_FILL: u32 = 0x0200_0000;
 // Positions in `DDBLTFX`.
 const EFFECTS: u32 = 4;
+/// Or the depth, in the points of the surface.
 const FILL_COLOR: u32 = 80;
 const OVERRIDE_KEY: u32 = 92;
 
@@ -1340,13 +1355,15 @@ extern "stdcall" fn blt(target: u32, to: Address, source: u32, from: Address, fl
     };
     let copy = |target, source, plan: &dyn Fn(&Surface, &Surface) -> Plan| copy_mirrored(target, source, mirror, plan);
     code(match flags & !(ASYNC | WAIT | WITH_EFFECTS) {
-        COLOR_FILL => effects.after(FILL_COLOR).and_then(Address::read_u32).map_err(Failure::from).and_then(|color| {
-            with_surface(target, |target| {
-                can_draw(target)?;
-                target.version = new_version();
-                Ok(target.fill(read_area(target, to)?, color)?)
+        COLOR_FILL | DEPTH_FILL => {
+            effects.after(FILL_COLOR).and_then(Address::read_u32).map_err(Failure::from).and_then(|color| {
+                with_surface(target, |target| {
+                    can_draw(target)?;
+                    target.version = new_version();
+                    Ok(target.fill(read_area(target, to)?, color)?)
+                })
             })
-        }),
+        }
         0 => copy(target, source, &|target, source| Ok((read_area(target, to)?, read_area(source, from)?, None))),
         KEY_SOURCE => copy(target, source, &|target, source| {
             let key = source.key.ok_or(Failure::NO_COLOR_KEY)?;
@@ -1427,6 +1444,13 @@ fn copy_mirrored(
     }
     let (to, from, key) = plan(target, source)?;
     Ok(target.copy(to, source, from, key, mirror)?)
+}
+
+/// Whether each point of a surface tells how opaque it is.
+pub fn has_opacity(surface: u32) -> bool {
+    let display = state::get().display();
+    let format = display.surfaces.get(&surface).map(|surface| surface.format);
+    matches!(format, Some(Format::Argb4444 | Format::Argb1555 | Format::Argb8888))
 }
 
 /// Copies all of a surface to another one, stretched if their sizes differ (`IDirect3DTexture2::Load`).
