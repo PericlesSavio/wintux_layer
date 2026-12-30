@@ -199,6 +199,7 @@ pub fn load_library(written: &str) -> Result<u32, LoadError> {
             return Err(LoadError::new(Error::DLL_INIT_FAILED, "the DLL refused to start"));
         }
     }
+    api::user32::learn_of(base);
     Ok(base)
 }
 
@@ -254,6 +255,13 @@ impl Modules {
         let module = self.find(if base == 0 { self.program() } else { base }).filter(|module| module.resources != 0)?;
         let read = |rva: u32| Address(module.base).after(rva).ok()?.read_u32().ok();
         Address(module.base).after(resources::describe(module.resources, kind, name, read)?).ok()
+    }
+
+    /// The numbers of the resources of a kind.
+    pub fn resource_numbers(&self, base: u32, kind: u32) -> Vec<u32> {
+        let Some(module) = self.find(base).filter(|module| module.resources != 0) else { return Vec::new() };
+        let read = |rva: u32| Address(module.base).after(rva).ok()?.read_u32().ok();
+        resources::numbers(module.resources, kind, read)
     }
 
     /// Finds a file in memory by its name.

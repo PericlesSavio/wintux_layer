@@ -494,6 +494,8 @@ pub enum Action {
     Settings,
     /// Saves how the game is now, for the next times.
     Save,
+    /// Shows the 16-bit programs inside this window, or lets each of their windows be one of the desktop.
+    Win16Inside,
     /// Forgets what was saved for the game.
     DeleteProfile,
     /// Opens the game that is chosen in the grid.

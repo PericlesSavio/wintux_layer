@@ -36,9 +36,11 @@ mod stubs;
 mod teb;
 mod thread;
 mod timers;
+mod win16;
 mod window;
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use cli::Command;
@@ -60,8 +62,8 @@ fn main() -> ExitCode {
             eprintln!("wintux: {error}\nTry 'wintux --help'.");
             return ExitCode::FAILURE;
         }
-        Command::Check(program) => match check::check(&program) {
-            Ok(report) => report.to_string(),
+        Command::Check(program) => match check(&program) {
+            Ok(report) => report,
             Err(error) => {
                 eprintln!("wintux: {error}");
                 return ExitCode::FAILURE;
@@ -76,5 +78,13 @@ fn main() -> ExitCode {
     match io::stdout().write_all(text.as_bytes()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn check(program: &Path) -> Result<String, String> {
+    if win16::is_program(program) {
+        win16::check(program)
+    } else {
+        check::check(program).map(|report| report.to_string())
     }
 }

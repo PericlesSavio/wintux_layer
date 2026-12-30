@@ -6,7 +6,7 @@
 use wintux_core::uuid;
 
 use crate::api::com::{Failure, code, unsupported};
-use crate::api::{Export, amstream, ddraw, dplayx, dsound, export, quartz, shell_link};
+use crate::api::{Export, amstream, ddraw, dplayx, dsound, export, quartz, rpcrt4, shell_link};
 use crate::guest::Address;
 use crate::state;
 
@@ -16,6 +16,7 @@ pub fn exports() -> Vec<Export> {
         export("CLSIDFromString", 8, class_from_text as extern "stdcall" fn(_, _) -> _),
         export("IIDFromString", 8, interface_from_text as extern "stdcall" fn(_, _) -> _),
         export("CoGetClassObject", 20, co_get_class_object as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("CoCreateGuid", 4, rpcrt4::uuid_create as extern "stdcall" fn(_) -> _),
         export("CoCreateInstance", 20, co_create_instance as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("CoFreeUnusedLibraries", 0, co_uninitialize as extern "stdcall" fn()),
         export("CoTaskMemAlloc", 4, co_task_mem_alloc as extern "stdcall" fn(_) -> _),

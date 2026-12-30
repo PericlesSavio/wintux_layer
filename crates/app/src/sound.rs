@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use wintux_core::pulse::{self, COOKIE_SIZE, Message};
 use wintux_core::sound::{self, CHANNELS, RATE, Voice, Volume, WaveFormat, WaveVolume};
+use wintux_core::wave::Wave;
 
 use crate::guest::Address;
 use crate::music;
@@ -34,15 +35,9 @@ pub struct Sound {
     /// What the game chose for the whole device of waves, which DirectSound uses too, by its number.
     pub wave_volume: WaveVolume,
     /// The one of `sndPlaySound`.
-    pub announced: Option<Announced>,
+    pub announced: Option<Wave>,
     /// All that was heard, when it is to be saved.
     heard: Vec<u8>,
-}
-
-/// A sound that is played by itself, with its own data.
-pub struct Announced {
-    pub voice: Voice,
-    pub data: Vec<u8>,
 }
 
 pub struct Buffer {
@@ -162,7 +157,7 @@ impl Sound {
                 *all += one;
             }
         }
-        if let Some(Announced { voice, data }) = &mut self.announced {
+        if let Some(Wave { voice, data, .. }) = &mut self.announced {
             voice.mix(&mut waves, |offset, into| {
                 let from = data.get(offset as usize..).unwrap_or_default();
                 let size = into.len().min(from.len());

@@ -32,6 +32,22 @@ pub fn describe(root: u32, kind: &Name, name: &Name, read: impl Fn(u32) -> Optio
     describe_one(root, kind, Some(name), read)
 }
 
+/// The numbers of the resources of a kind. The ones known by a text are left out.
+pub fn numbers(root: u32, kind: u32, read: impl Fn(u32) -> Option<u32>) -> Vec<u32> {
+    const MOST: u32 = 0x1000;
+    let entries = |table: u32| {
+        let counts = read(table.checked_add(12)?)?;
+        let count = ((counts & 0xFFFF) + (counts >> 16)).min(MOST);
+        let entry =
+            |index: u32| Some((read(table.checked_add(16 + index * 8)?)?, read(table.checked_add(20 + index * 8)?)?));
+        (0..count).map(entry).collect::<Option<Vec<_>>>()
+    };
+    let kinds = entries(root).unwrap_or_default();
+    let found = kinds.into_iter().find(|&(id, to)| id == kind && to & IS_TABLE != 0);
+    let list = found.and_then(|(_, to)| entries(root.checked_add(to & !IS_TABLE)?)).unwrap_or_default();
+    list.into_iter().map(|(id, _)| id).filter(|id| id & IS_TABLE == 0).collect()
+}
+
 /// As `describe`, or the first one of its kind without a name.
 fn describe_one(root: u32, kind: &Name, name: Option<&Name>, read: impl Fn(u32) -> Option<u32>) -> Option<u32> {
     let is_text = |entry: u32, wanted: &str| {

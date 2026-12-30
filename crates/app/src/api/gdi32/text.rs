@@ -108,7 +108,7 @@ extern "stdcall" fn set_map_mode(_context: u32, mode: u32) -> u32 {
     value_or(0, Err(Error::INVALID_PARAMETER))
 }
 
-fn add_font(name: &[u8], height: i32, width: i32, weight: i32) -> u32 {
+pub fn add_font(name: &[u8], height: i32, width: i32, weight: i32) -> u32 {
     let name = text::decode(name);
     let font = thread::with_whole_precision(|| Font::named(&name, height, width, weight));
     state::get().gdi().add(Object::Font(font))

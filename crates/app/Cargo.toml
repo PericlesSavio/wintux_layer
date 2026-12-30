@@ -1,6 +1,6 @@
 [package]
 name = "wintux"
-description = "Runs 32-bit Windows games from the 95 to the XP era on Linux"
+description = "Runs Windows games from 3.x to the XP era on Linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 wintux-core = { path = "../core" }
+wintux-win16 = { path = "../win16" }

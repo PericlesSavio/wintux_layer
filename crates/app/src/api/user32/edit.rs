@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use wintux_core::edit::Edit;
 use wintux_core::text::same_name;
 
-use super::{def_window_proc, send};
+use super::queue::{def_window_proc, send};
 use crate::api::gdi32;
 use crate::guest::Address;
 use crate::messages::{
@@ -18,6 +18,9 @@ use crate::state;
 
 const EM_GETSEL: u32 = 0xB0;
 const EM_SETSEL: u32 = 0xB1;
+const EM_GETLINECOUNT: u32 = 0xBA;
+const EM_LINELENGTH: u32 = 0xC1;
+const EM_GETLINE: u32 = 0xC4;
 const EM_LIMITTEXT: u32 = 0xC5;
 
 /// How a box is, besides its text, which is the one of its window.
@@ -48,6 +51,11 @@ pub fn procedure_address() -> u32 {
     procedure as *const () as u32
 }
 
+/// What a box does with a message, for `controls`.
+pub fn call([window, number, first, second]: [u32; 4]) -> u32 {
+    procedure(window, number, first, second)
+}
+
 fn with_box<T>(window: u32, action: impl FnOnce(&mut Box) -> T) -> T {
     let mut boxes = BOXES.lock().unwrap_or_else(PoisonError::into_inner);
     action(boxes.entry(window).or_default())
@@ -65,6 +73,17 @@ pub fn change_caret(window: u32, is_hidden: bool) {
 
 fn text_length(window: u32) -> usize {
     state::get().windows().get(window).map_or(0, |window| window.text.len())
+}
+
+/// Copies the line without an end. The size of the place for it is in its first two bytes.
+fn copy_line(window: u32, place: Address) -> u32 {
+    let Ok(room) = place.read_u32().map(|start| start as usize & 0xFFFF) else { return 0 };
+    let text = state::get().windows().get(window).map(|window| window.text.clone()).unwrap_or_default();
+    let line = &text[..text.len().min(room)];
+    if place.write(line).is_err() {
+        return 0;
+    }
+    u32::try_from(line.len()).unwrap_or(0)
 }
 
 extern "stdcall" fn procedure(window: u32, number: u32, first: u32, second: u32) -> u32 {
@@ -89,6 +108,10 @@ extern "stdcall" fn procedure(window: u32, number: u32, first: u32, second: u32)
             }
             0
         }
+        // There is only one line, whatever the character it is asked about.
+        EM_GETLINECOUNT => 1,
+        EM_LINELENGTH => u32::try_from(text_length(window)).unwrap_or(u32::MAX),
+        EM_GETLINE => copy_line(window, Address(second)),
         WM_GETFONT => with_box(window, |found| found.font),
         EM_LIMITTEXT => {
             let usual = Edit::default().limit;

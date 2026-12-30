@@ -1,11 +1,12 @@
 //! Films in files of Windows (`.avi`), as DirectShow and the commands of MCI play them. Their picture is only known in
-//! VP3, Cinepak and Indeo 3.
+//! VP3, Cinepak, Indeo 3 and Indeo 4.
 
 use crate::adpcm::{HEADER_SIZE, Sound};
 use crate::avi::{self, Stream};
 use crate::bytes::u32_at;
 use crate::cinepak::{self, Color};
 use crate::indeo3;
+use crate::indeo4;
 use crate::pixels::Picture;
 use crate::sound::{CHANNELS, RATE, Voice, WaveFormat};
 use crate::vp3;
@@ -31,6 +32,7 @@ enum Decoder {
     Vp3(Box<vp3::Decoder>),
     Cinepak(cinepak::Decoder),
     Indeo3(indeo3::Decoder),
+    Indeo4(Box<indeo4::Decoder>),
 }
 
 impl Decoder {
@@ -41,6 +43,7 @@ impl Decoder {
             // No film of the time is larger.
             b"cvid" if width <= 2048 && height <= 2048 => Some(Self::Cinepak(cinepak::Decoder::new(width, height))),
             b"iv31" | b"iv32" => indeo3::Decoder::new(width, height).map(Self::Indeo3),
+            b"iv41" => indeo4::Decoder::new(width, height).map(|decoder| Self::Indeo4(Box::new(decoder))),
             _ => None,
         }
     }
@@ -50,6 +53,7 @@ impl Decoder {
             Self::Vp3(decoder) => decoder.decode(data),
             Self::Cinepak(decoder) => decoder.decode(data),
             Self::Indeo3(decoder) => decoder.decode(data),
+            Self::Indeo4(decoder) => decoder.decode(data),
         }
     }
 
@@ -59,6 +63,7 @@ impl Decoder {
             Self::Vp3(decoder) => decoder.points().into_iter().map(color).collect(),
             Self::Cinepak(decoder) => decoder.points().iter().copied().map(color).collect(),
             Self::Indeo3(decoder) => decoder.points().into_iter().map(color).collect(),
+            Self::Indeo4(decoder) => decoder.points().into_iter().map(color).collect(),
         }
     }
 }

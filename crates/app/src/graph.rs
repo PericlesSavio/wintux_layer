@@ -8,14 +8,18 @@ use wintux_core::film::Film;
 use wintux_core::mp3::Decoder;
 use wintux_core::pixels::Picture;
 use wintux_core::sound::{CHANNELS, Speed, gain};
+use wintux_core::wave::Wave;
 
 use crate::display::Mode;
 use crate::messages::Windows;
-use crate::music::{Notice, SUCCESSFUL};
+use crate::music::Notice;
 
-/// The number of the device of MCI that plays films, after the ones of the disc and of the sequencer. It is also its object among the graphs of
-/// DirectShow, where the others are places in memory.
+/// The number of the device of MCI that plays films, after the ones of the disc and of the sequencer. It is also its
+/// object among the graphs of DirectShow, where the others are places in memory.
 pub const DEVICE: u32 = 3;
+/// The numbers of the devices of MCI that play sounds, one for each that is open.
+pub const FIRST_WAVE: u32 = 4;
+pub const LAST_WAVE: u32 = 255;
 
 #[derive(Default)]
 pub struct Graphs {
@@ -28,6 +32,7 @@ pub struct Graphs {
 pub enum Music {
     Mp3(Box<Decoder>),
     Film(Box<Film>),
+    Wave(Box<Wave>),
 }
 
 impl Music {
@@ -35,6 +40,7 @@ impl Music {
         match self {
             Self::Mp3(music) => music.next(count),
             Self::Film(film) => film.next(count),
+            Self::Wave(wave) => wave.next(count),
         }
     }
 
@@ -42,6 +48,7 @@ impl Music {
         match self {
             Self::Mp3(music) => music.rewind(),
             Self::Film(film) => film.rewind(),
+            Self::Wave(wave) => wave.go_to(0),
         }
     }
 }
@@ -56,8 +63,8 @@ pub struct Graph {
     pub is_playing: bool,
     /// The music ended, and the game was not told yet.
     pub has_ended: bool,
-    /// The window that the commands of MCI tell when it ends.
-    pub told: Option<u32>,
+    /// What the commands of MCI tell to a window when it ends.
+    pub told: Option<Notice>,
     /// The message that the game asked to have when it ends.
     pub notice: Option<Notice>,
     /// How fast it plays, when that is not as usual.
@@ -113,7 +120,7 @@ impl Graphs {
             };
             if moments.len() < frames {
                 (graph.is_playing, graph.has_ended) = (false, true);
-                told.extend(graph.told.take().map(|window| Notice::of_device(window, SUCCESSFUL, DEVICE)));
+                told.extend(graph.told.take());
                 told.extend(graph.notice);
             }
             let gains = [gain(graph.volume - graph.balance.max(0)), gain(graph.volume + graph.balance.min(0))];

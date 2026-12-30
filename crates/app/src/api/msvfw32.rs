@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wintux_core::cinepak;
 use wintux_core::indeo3;
+use wintux_core::indeo4;
 use wintux_core::truemotion1;
 use wintux_core::video::{self, Kind};
 use wintux_core::wmv9;
@@ -48,6 +49,7 @@ enum Codec {
     /// Microsoft Video 1 of 16 bits.
     Video1(Vec<cinepak::Color>),
     Indeo3(indeo3::Decoder),
+    Indeo4(Box<indeo4::Decoder>),
     Wmv9(Box<wmv9::Decoder>),
     TrueMotion1(truemotion1::Decoder),
 }
@@ -102,6 +104,7 @@ fn has_more_colors(format: &Format) -> bool {
         || is_named(format, b"wmv3")
         || is_video1_of_16_bits(format)
         || is_indeo3(format)
+        || is_named(format, b"iv41")
         || is_truemotion1(format)
 }
 
@@ -147,6 +150,8 @@ pub extern "stdcall" fn ic_locate(_kind: u32, _handler: u32, input: Address, out
         Some(Codec::Video1(vec![[0; 3]; format.width * height]))
     } else if is_indeo3(&format) {
         indeo3::Decoder::new(format.width, height).map(Codec::Indeo3)
+    } else if is_named(&format, b"iv41") {
+        indeo4::Decoder::new(format.width, height).map(|decoder| Codec::Indeo4(Box::new(decoder)))
     } else if is_truemotion1(&format) {
         truemotion1::Decoder::new(format.width, height).map(Codec::TrueMotion1)
     } else {
@@ -286,6 +291,10 @@ pub extern "C" fn ic_decompress(
             to_rows(points)
         }
         Codec::Indeo3(codec) => {
+            codec.decode(&bytes);
+            to_rows(&codec.points())
+        }
+        Codec::Indeo4(codec) => {
             codec.decode(&bytes);
             to_rows(&codec.points())
         }

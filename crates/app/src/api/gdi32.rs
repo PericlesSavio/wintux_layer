@@ -5,6 +5,7 @@ mod dib;
 mod families;
 mod figures;
 mod memory;
+mod outlines;
 mod screen;
 mod shapes;
 mod text;
@@ -13,7 +14,7 @@ mod wide;
 pub use dib::bitmap_from_picture;
 pub use memory::create_bitmap;
 pub use screen::{change_screen, close_screen};
-pub use text::{draw_box, draw_tabbed, draw_text, tabbed_size};
+pub use text::{add_font, draw_box, draw_tabbed, draw_text, tabbed_size};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::MutexGuard;
@@ -76,6 +77,7 @@ pub fn exports() -> Vec<Export> {
     all.extend(figures::exports());
     all.extend(families::exports());
     all.extend(memory::exports());
+    all.extend(outlines::exports());
     all.extend(shapes::exports());
     all.extend(text::exports());
     all.extend(wide::exports());
@@ -310,6 +312,8 @@ pub struct Context {
     holes: Vec<[i32; 4]>,
     /// of it.
     window: Option<[i32; 4]>,
+    /// For windows that may be one over the other, what is seen of the window.
+    sight: Sight,
     /// The window itself, or zero: a context that a program keeps goes with its window.
     owner: u32,
     /// How texts are placed from their point (`SetTextAlign`).
@@ -349,11 +353,100 @@ impl Context {
             clip: None,
             holes: Vec::new(),
             window: None,
+            sight: Sight::default(),
             owner: 0,
             text_align: 0,
             viewport: (0, 0),
             logical: (0, 0),
         }
+    }
+}
+
+/// What is seen of a window, by places of the screen.
+#[derive(Clone, Default)]
+pub struct Sight {
+    /// Nothing of it is seen outside of it.
+    pub limits: Option<[i32; 4]>,
+    /// What is in front of it.
+    pub covers: Vec<[i32; 4]>,
+    /// Whether the context is also of its frame.
+    pub has_frame: bool,
+}
+
+/// The same as `window_context`, for a window that others may cover.
+pub fn sight_context(owner: u32, place: [i32; 4], sight: Sight) -> u32 {
+    let handle = window_context(owner, place);
+    let _ = with_context(handle, |context| context.sight = sight);
+    handle
+}
+
+/// What is seen of the windows changed: their contexts learn it.
+pub fn change_sights(find: impl Fn(u32, bool) -> Option<([i32; 4], Sight)>) {
+    let owners: Vec<(u32, u32, bool)> = {
+        let gdi = state::get().gdi();
+        let of_windows = gdi.contexts.iter().filter(|(_, context)| context.owner != 0);
+        of_windows.map(|(&handle, context)| (handle, context.owner, context.sight.has_frame)).collect()
+    };
+    for (handle, owner, has_frame) in owners {
+        if let Some((place, sight)) = find(owner, has_frame) {
+            let _ = with_context(handle, |context| {
+                context.window = Some(place);
+                context.sight = sight;
+            });
+        }
+    }
+}
+
+/// Leaves only a rectangle of a window to draw on.
+pub fn cut_context(context: u32, rect: [i32; 4]) {
+    let _ = with_context(context, |context| context.clip = Some(rect));
+}
+
+/// Chooses how a context writes. Without a font, the one of the system for boxes.
+pub fn choose_letters(context: u32, font: u32, color: ColorRef) {
+    let _ = with_context(context, |context| {
+        context.font = if font == 0 { STOCK + 17 } else { font };
+        context.text_color = color;
+        context.is_transparent = true;
+    });
+}
+
+/// Draws a bitmap at the corner of a context.
+pub fn draw_bitmap(context: u32, bitmap: u32) {
+    const COPY: u32 = 0x00CC_0020;
+    let target = state::get().gdi().context(context).cloned();
+    if let (Ok(dots), Ok(target)) = (blit::whole(bitmap), target) {
+        let _ = dots.draw(&target, COPY, None);
+    }
+}
+
+pub fn delete(object: u32) {
+    delete_object(object);
+}
+
+pub fn text_color(context: u32) -> ColorRef {
+    with_context(context, |context| context.text_color).unwrap_or(0)
+}
+
+/// How wide the letters of a font are, and how tall.
+pub fn letter_size(font: u32) -> [i32; 2] {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let font = state::get().gdi().any_font(font).unwrap_or_default();
+    let width = crate::thread::with_whole_precision(|| font.width_of(LETTERS));
+    [(width / 26).div_ceil(2), font.height].map(|size| i32::try_from(size).unwrap_or(8).max(1))
+}
+
+/// How wide a line of text is with a font, and how tall.
+pub fn text_size(font: u32, text: &[u8]) -> [i32; 2] {
+    let font = state::get().gdi().any_font(font).unwrap_or_default();
+    let width = crate::thread::with_whole_precision(|| font.width_of(text));
+    [width, font.height].map(|size| i32::try_from(size).unwrap_or(0))
+}
+
+pub fn fill_with_color(context: u32, rect: [i32; 4], color: ColorRef) {
+    let context = state::get().gdi().context(context).cloned();
+    if let Ok(context) = context {
+        let _ = draw(&context, |canvas| canvas.fill(rect, color));
     }
 }
 
@@ -398,15 +491,30 @@ pub fn release_context(handle: u32) -> bool {
 
 /// Where dots are written.
 enum Target<'a> {
-    Surface(&'a Surface),
+    Surface(&'a Surface, &'a [[i32; 4]]),
     Bitmap(&'a mut Bitmap),
+}
+
+/// The parts of a row that nothing covers, each with where it starts and ends.
+fn uncovered(x: u32, y: u32, width: u32, covers: &[[i32; 4]]) -> Vec<(u32, u32)> {
+    let mut parts = vec![(x, x + width)];
+    for &[left, top, right, bottom] in covers.iter().filter(|cover| (cover[1]..cover[3]).contains(&y.cast_signed())) {
+        debug_assert!(top <= bottom, "it has rows");
+        let (left, right) = (left.max(0).cast_unsigned(), right.max(0).cast_unsigned());
+        parts = parts
+            .into_iter()
+            .flat_map(|(start, end)| [(start, end.min(left)), (start.max(right), end)])
+            .filter(|(start, end)| start < end)
+            .collect();
+    }
+    parts
 }
 
 impl Target<'_> {
     /// Reads dots of a row, which are all inside.
     fn read(&self, x: u32, y: u32, dots: &mut [u8]) -> Result<(), Error> {
         match self {
-            Self::Surface(surface) => surface.address(x, y)?.read(dots)?,
+            Self::Surface(surface, _) => surface.address(x, y)?.read(dots)?,
             Self::Bitmap(bitmap) => bitmap.read_dots(x, y, dots)?,
         }
         Ok(())
@@ -415,7 +523,15 @@ impl Target<'_> {
     /// Writes dots of a row, which are all inside.
     fn write(&mut self, x: u32, y: u32, dots: &[u8]) -> Result<(), Error> {
         match self {
-            Self::Surface(surface) => surface.address(x, y)?.write(dots)?,
+            Self::Surface(surface, []) => surface.address(x, y)?.write(dots)?,
+            Self::Surface(surface, covers) => {
+                let size = surface.format.bytes();
+                let width = u32::try_from(dots.len()).unwrap_or(0) / size;
+                for (start, end) in uncovered(x, y, width, covers) {
+                    let part = &dots[((start - x) * size) as usize..((end - x) * size) as usize];
+                    surface.address(start, y)?.write(part)?;
+                }
+            }
             Self::Bitmap(bitmap) => bitmap.write_dots(x, y, dots)?,
         }
         Ok(())
@@ -524,7 +640,12 @@ fn draw(context: &Context, action: impl FnOnce(&mut Canvas) -> Result<(), Error>
         };
         let Some(surface) = surface else { return Ok(()) };
         let size = [surface.width, surface.height];
-        (Target::Surface(surface), surface.format, size, colors_of(surface.palette.or(screen_palette)))
+        (
+            Target::Surface(surface, &context.sight.covers),
+            surface.format,
+            size,
+            colors_of(surface.palette.or(screen_palette)),
+        )
     };
     let [width, height] = size.map(|size| i32::try_from(size).unwrap_or(i32::MAX));
     let [left, top, right, bottom] = context.window.unwrap_or([0, 0, width, height]);
@@ -540,6 +661,9 @@ fn draw(context: &Context, action: impl FnOnce(&mut Canvas) -> Result<(), Error>
         right.min(clip[2]).min(width),
         bottom.min(clip[3]).min(height),
     ];
+    let limits = context.sight.limits.map_or(limits, |seen| {
+        [limits[0].max(seen[0]), limits[1].max(seen[1]), limits[2].min(seen[2]), limits[3].min(seen[3])]
+    });
     let mut canvas = Canvas { target, format, palette, limits, origin };
     // What is inside of the holes is put back after drawing.
     let holes: Result<Vec<_>, _> = context
@@ -968,4 +1092,18 @@ extern "stdcall" fn resize_palette(palette: u32, size: u32) -> i32 {
     let mut gdi = state::get().gdi();
     let found = gdi.palettes.get_mut(&palette).filter(|_| (1..=LARGEST).contains(&size));
     found.map(|colors| colors.resize(size as usize, [0; 4])).is_some().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uncovered;
+
+    #[test]
+    fn a_row_shows_only_what_nothing_covers() {
+        let covers = [[2, 0, 4, 10], [6, 5, 20, 10], [-5, 5, 1, 10]];
+        assert_eq!(uncovered(0, 0, 10, &covers), [(0, 2), (4, 10)]);
+        assert_eq!(uncovered(0, 5, 10, &covers), [(1, 2), (4, 6)]);
+        assert_eq!(uncovered(0, 10, 10, &covers), [(0, 10)]);
+        assert_eq!(uncovered(2, 0, 2, &covers), []);
+    }
 }

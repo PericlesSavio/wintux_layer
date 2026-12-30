@@ -4,6 +4,7 @@
 use std::io;
 use std::sync::atomic::Ordering;
 
+use wintux_core::controller::ChosenControls;
 use wintux_core::input;
 use wintux_core::menu::Place;
 use wintux_core::settings_box::{SettingsBox, Told, Values};
@@ -13,7 +14,7 @@ use super::menu::save_keys;
 use super::{Event, HAS_NO_PROFILE, Window, shelf};
 use crate::cli::Options;
 use crate::settings::Section;
-use crate::{clock, pads, run, state};
+use crate::{clock, pads, run, state, win16};
 
 impl Window {
     /// Opens the box with the settings of the game that runs or, in the grid, of the one that is chosen or of new games.
@@ -24,11 +25,18 @@ impl Window {
             Some(shelf::name_of(shelf::open_settings().as_ref(), &Section::of(&state::get().program.file)))
         };
         let values = if self.shelf.is_some() { self.chosen_values() } else { self.values_now() };
-        self.settings = Some(SettingsBox::new(self.menu.texts, game, self.menu.disc.clone(), values));
+        let chosen = self.chosen_section().map(|section| section.written);
+        let is_win16 = win16::is_inside() || chosen.is_some_and(|program| win16::is_program(&program));
+        let settings = SettingsBox::new(self.menu.texts, game, self.menu.disc.clone(), values);
+        self.settings = Some(settings.of_win16(is_win16));
         // What was pressed in the game is not released there any more.
         self.game_buttons.clear();
         self.is_in_menu = true;
-        state::get().windows().release_all(clock::milliseconds());
+        if win16::is_inside() {
+            win16::leave();
+        } else {
+            state::get().windows().release_all(clock::milliseconds());
+        }
         self.draw_menu()
     }
 
@@ -40,10 +48,8 @@ impl Window {
             hide_pointer: super::hides_pointer(),
             show_performance: super::shows_performance(),
             disc_in_registry: crate::api::advapi32::disc_in_registry(),
-            controller: pads::mode(),
-            buttons: pads::buttons(),
-            pad_keys: pads::keys(),
-            mouse_speed: pads::mouse_speed(),
+            win16_inside: self.menu.win16_inside,
+            controls: pads::controls(),
             keys: self.shortcuts.keys,
         }
     }
@@ -123,6 +129,7 @@ impl Window {
             && sound.volume.percent() != percent
         {
             sound.volume = Volume::new(percent);
+            win16::set_volume(percent);
         }
     }
 
@@ -138,6 +145,11 @@ impl Window {
         let keys = if before.keys == now.keys { Ok(()) } else { save_keys(&now.keys) };
         self.shortcuts.keys = now.keys;
         self.menu.keys = now.keys;
+        let inside =
+            if before.win16_inside == now.win16_inside { Ok(()) } else { win16::save_inside(now.win16_inside) };
+        if inside.is_ok() {
+            self.menu.win16_inside = now.win16_inside;
+        }
         let is_running = self.shelf.is_none();
         let saved = if is_running {
             self.use_values(&before, &now)?;
@@ -151,7 +163,7 @@ impl Window {
         };
         self.draw_menu()?;
         let texts = self.menu.texts;
-        let result = keys.and(saved);
+        let result = keys.and(inside).and(saved);
         if let Err(error) = &result {
             eprintln!("wintux: {error}");
         }
@@ -167,10 +179,7 @@ impl Window {
         HAS_NO_PROFILE.store(false, Ordering::Relaxed);
         super::set_hides_pointer(now.hide_pointer);
         super::set_shows_performance(now.show_performance);
-        pads::set_mode(now.controller);
-        pads::set_buttons(now.buttons);
-        pads::set_keys(now.pad_keys);
-        pads::set_mouse_speed(now.mouse_speed);
+        pads::set_controls(now.controls);
         if before.disc_in_registry != now.disc_in_registry {
             crate::api::advapi32::decide_disc_in_registry(Some(now.disc_in_registry));
         }
@@ -193,10 +202,7 @@ fn changes(before: &Values, now: &Values) -> Options {
         hide_pointer: changed(before.hide_pointer, now.hide_pointer),
         show_performance: changed(before.show_performance, now.show_performance),
         disc_in_registry: changed(before.disc_in_registry, now.disc_in_registry),
-        controller: changed(before.controller, now.controller),
-        controller_buttons: changed(before.buttons, now.buttons),
-        controller_keys: changed(before.pad_keys, now.pad_keys),
-        controller_mouse: changed(before.mouse_speed, now.mouse_speed),
+        controls: ChosenControls::changes(&before.controls, &now.controls),
         ..Options::default()
     }
 }

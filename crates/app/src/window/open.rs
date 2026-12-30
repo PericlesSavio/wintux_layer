@@ -406,7 +406,7 @@ pub(super) fn forget_played(game: &Section) {
 }
 
 /// Puts the game that runs at the top of the ones played last.
-pub(super) fn remember_played() {
+pub fn remember_played() {
     if child::is_child() {
         return;
     }
@@ -555,16 +555,19 @@ fn output(mut command: Command) -> io::Result<Output> {
 
 /// Becomes another `wintux`, with this game. Returns only if that is not possible, and then the current one goes on.
 fn change_to(file: &Path, disc: Option<&Path>, texts: &Texts) -> String {
+    // Another part of `wintux` runs the ones of 16 bits, which have no disc.
+    let mut disc = disc;
     match std::fs::read(file) {
         Err(error) => return error.to_string(),
-        Ok(data) => {
-            if let Err(error) = pe::Program::read_game(&data) {
-                return texts.refusal(&error);
-            }
-        }
+        Ok(data) => match pe::Program::read_game(&data) {
+            Ok(_) => {}
+            Err(pe::Error::Win16) => disc = None,
+            Err(error) => return texts.refusal(&error),
+        },
     }
     let mut command = another();
     child::forget_parent(&mut command);
+    command.env(FROM_WINDOW, "1");
     if let Some(disc) = disc {
         save_disc(disc, file);
         command.arg("--cd").arg(disc);
@@ -596,13 +599,20 @@ fn start_again(disc: Option<&Path>, in_window: bool) -> String {
     command.exec().to_string()
 }
 
+/// Set when the game was chosen in the window, which comes back when a 16-bit game ends.
+const FROM_WINDOW: &str = "WINTUX_FROM_WINDOW";
+
+pub fn is_from_window() -> bool {
+    env::var_os(FROM_WINDOW).is_some()
+}
+
 /// Becomes a `wintux` without a game, after the user closed the one that ran. The window of a program that another one
 /// started only closes: the one of the game is still there.
 pub fn return_to_grid() {
     if child::is_child() {
         return;
     }
-    let error = another().exec();
+    let error = another().env_remove(FROM_WINDOW).exec();
     eprintln!("wintux: the window did not open again: {error}");
 }
 

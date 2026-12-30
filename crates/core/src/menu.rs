@@ -135,6 +135,8 @@ pub struct Texts {
     pub hide_pointer: &'static str,
     /// Also in the title, when it is turned on or off.
     pub show_performance: &'static str,
+    /// Also in the title, when it is turned on or off.
+    pub win16_inside: &'static str,
     pub(crate) controller: &'static str,
     as_joystick: &'static str,
     as_keyboard: &'static str,
@@ -286,7 +288,7 @@ static ENGLISH: Texts = Texts {
     controller_is: "Controller",
     about: "About",
     quit: "Quit",
-    about_text: "Runs 32-bit Windows games from the 95 to the XP era on Linux.\n\nPéricles S.\nLicense: GPL-3.0-or-later. Free software, without any warranty.",
+    about_text: "Runs Windows games from 3.x to the XP era on Linux.\n\nPéricles S.\nLicense: GPL-3.0-or-later. Free software, without any warranty.",
     sound: "Sound",
     volume: "Volume",
     volume_of_new: "Volume of new games",
@@ -299,6 +301,7 @@ static ENGLISH: Texts = Texts {
     full_screen_of_new: "New games in full screen",
     hide_pointer: "Hide the mouse pointer",
     show_performance: "Show FPS and resources",
+    win16_inside: "Windows 3.x games in this window",
     controller: "Controller",
     as_joystick: "Joystick",
     as_keyboard: "Keyboard and mouse",
@@ -376,7 +379,7 @@ static ENGLISH: Texts = Texts {
     other_processor: "a program for another kind of processor",
     dot_net: "a .NET program",
     dll: "a DLL, not a program",
-    only_32_bits: "Only 32-bit Windows programs are supported.",
+    only_32_bits: "Only 16-bit and 32-bit Windows programs are supported.",
     this_is: "This is",
     game_is: "The game is",
     not_supported: "It is not supported.",
@@ -498,6 +501,7 @@ impl Texts {
             "full_screen_of_new" => &mut self.full_screen_of_new,
             "hide_pointer" => &mut self.hide_pointer,
             "show_performance" => &mut self.show_performance,
+            "win16_inside" => &mut self.win16_inside,
             "controller" => &mut self.controller,
             "as_joystick" => &mut self.as_joystick,
             "as_keyboard" => &mut self.as_keyboard,
@@ -616,6 +620,10 @@ pub struct Menu {
     pub disc: Option<String>,
     /// Whether the game starts in the full screen. It is not told of the one that runs.
     pub starts_full: bool,
+    /// The game that runs is a 16-bit one, which has no disc.
+    pub is_win16: bool,
+    /// Whether the 16-bit games are inside this window.
+    pub win16_inside: bool,
     /// The keys of the shortcuts.
     pub keys: Keys,
     open: Option<usize>,
@@ -697,6 +705,8 @@ impl Menu {
             subject,
             disc: None,
             starts_full: false,
+            is_win16: false,
+            win16_inside: true,
             keys: Keys::default(),
             open: None,
             context: None,
@@ -731,10 +741,14 @@ impl Menu {
         }
     }
 
+    fn kinds(&self) -> impl Iterator<Item = Kind> {
+        KINDS.into_iter().filter(|kind| !(self.is_win16 && matches!(kind, Kind::Disc)))
+    }
+
     /// The names in the bar, with where they are.
     fn names(&self) -> Vec<(&'static str, Place)> {
         let mut x = 0;
-        let place = |kind: &Kind| {
+        let place = |kind: Kind| {
             let name = match kind {
                 Kind::Game => self.texts.game,
                 Kind::Disc => self.texts.cd,
@@ -746,7 +760,7 @@ impl Menu {
             x += place.width;
             (name, place)
         };
-        KINDS.iter().map(place).collect()
+        self.kinds().map(place).collect()
     }
 
     /// The entries of the menu that is open.
@@ -782,10 +796,11 @@ impl Menu {
         let marked = |is_on: bool, label: &str| format!("{} {label}", if is_on { "[x]" } else { "[ ]" });
         let keys = |name| self.keys.of(name).to_string();
         let sound = |label: &str, name, change| item(label, keys(name), Some(Action::Volume(change)));
-        match KINDS[menu] {
+        let Some(kind) = self.kinds().nth(menu) else { return Vec::new() };
+        match kind {
             Kind::Game => {
                 let has_profile = self.subject != Subject::New;
-                vec![
+                let mut items = vec![
                     plain(texts.open, Action::Open),
                     Item::plain(texts.restart, of_running(Action::Restart)),
                     Item::plain(texts.close_game, of_running(Action::CloseGame)),
@@ -793,7 +808,13 @@ impl Menu {
                     Item::plain(texts.save, of_running(Action::Save)),
                     Item::plain(texts.delete_profile, has_profile.then_some(Action::DeleteProfile)),
                     plain(texts.quit, Action::Quit),
-                ]
+                ];
+                // The other games are always inside.
+                if self.is_win16 || !is_running {
+                    let choice = plain(&marked(self.win16_inside, texts.win16_inside), Action::Win16Inside);
+                    items.insert(items.len() - 1, choice);
+                }
+                items
             }
             Kind::Disc => {
                 let name = self.disc.as_deref().map(shorten);
@@ -991,8 +1012,9 @@ mod tests {
         menu.subject = Subject::New;
         let missing = [Action::Restart, Action::CloseGame, Action::Save, Action::DeleteProfile, Action::Capture];
         assert_eq!(not_in(&actions(&menu)), missing);
-        // Everything is at the same place.
-        assert_eq!((menu.names(), actions(&menu).len()), (places, with_game.len()));
+        // Everything is at the same place, and there is one choice more, for the 16-bit games.
+        assert_eq!((menu.names(), actions(&menu).len()), (places, with_game.len() + 1));
+        assert!(!with_game.contains(&Some(Action::Win16Inside)) && actions(&menu).contains(&Some(Action::Win16Inside)));
         menu.press(5, 5);
         assert_eq!((menu.press(5, 49), menu.is_open()), (Click::Inside, true));
     }
@@ -1025,6 +1047,20 @@ mod tests {
     }
 
     #[test]
+    fn game_of_16_bits_has_no_disc_and_chooses_where_its_windows_are() {
+        let mut menu = menu("en");
+        menu.is_win16 = true;
+        let names: Vec<_> = menu.names().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["Game", "Sound", "Screen", "Help"]);
+        let labels = |menu: &Menu| menu.items(0, 0).into_iter().map(|item| item.label).collect::<Vec<_>>();
+        assert_eq!(labels(&menu)[6], "[x] Windows 3.x games in this window");
+        menu.win16_inside = false;
+        assert_eq!(labels(&menu)[6], "[ ] Windows 3.x games in this window");
+        menu.press(5, 5);
+        assert_eq!(menu.press(5, 24 * 7 + 1), Click::Do(Action::Win16Inside));
+    }
+
+    #[test]
     fn volume_keeps_its_menu_open() {
         let mut menu = menu("en");
         menu.press(80, 0);
@@ -1050,7 +1086,7 @@ mod tests {
 
     #[test]
     fn refusal_says_what_the_file_is() {
-        let only = "Só há suporte a programas de Windows de 32 bits.";
+        let only = "Só há suporte a programas de Windows de 16 e de 32 bits.";
         let refusal = |error| Texts::of("pt_BR.UTF-8").refusal(&error);
         assert_eq!(refusal(pe::Error::Win16), "Este arquivo é um programa de Windows de 16 bits. Não é suportado.");
         let game = Texts::of("pt_BR.UTF-8").refusal_of_game(&pe::Error::Dos);
@@ -1154,6 +1190,7 @@ mod tests {
             "full_screen_of_new",
             "hide_pointer",
             "show_performance",
+            "win16_inside",
             "controller",
             "as_joystick",
             "as_keyboard",

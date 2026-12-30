@@ -38,6 +38,7 @@ pub const WM_CLOSE: u32 = 0x10;
 pub const WM_QUIT: u32 = 0x12;
 pub const WM_ERASEBKGND: u32 = 0x14;
 pub const WM_KILLFOCUS: u32 = 0x08;
+pub const WM_ENABLE: u32 = 0x0A;
 pub const WM_SETTEXT: u32 = 0x0C;
 pub const WM_GETTEXT: u32 = 0x0D;
 pub const WM_GETTEXTLENGTH: u32 = 0x0E;
@@ -49,11 +50,14 @@ pub const WM_GETFONT: u32 = 0x31;
 pub const WM_DISPLAYCHANGE: u32 = 0x7E;
 pub const WM_NCCREATE: u32 = 0x81;
 pub const WM_NCDESTROY: u32 = 0x82;
+pub const WM_NCHITTEST: u32 = 0x84;
+pub const WM_GETDLGCODE: u32 = 0x87;
 pub const WM_KEYDOWN: u32 = 0x100;
 pub const WM_KEYUP: u32 = 0x101;
 pub const WM_CHAR: u32 = 0x102;
 pub const WM_SYSKEYDOWN: u32 = 0x104;
 pub const WM_SYSKEYUP: u32 = 0x105;
+pub const WM_INITDIALOG: u32 = 0x110;
 pub const WM_COMMAND: u32 = 0x111;
 pub const WM_TIMER: u32 = 0x113;
 pub const WM_CTLCOLOREDIT: u32 = 0x133;
@@ -62,7 +66,9 @@ const WITH_ALT: u32 = 4;
 /// From a button that is pressed to a double click.
 const TO_DOUBLE_CLICK: u32 = 2;
 pub const WM_MOUSEMOVE: u32 = 0x200;
-const WM_LBUTTONDOWN: u32 = 0x201;
+pub const WM_LBUTTONDOWN: u32 = 0x201;
+pub const WM_LBUTTONUP: u32 = 0x202;
+pub const WM_LBUTTONDBLCLK: u32 = 0x203;
 const WM_RBUTTONDOWN: u32 = 0x204;
 const WM_MBUTTONDOWN: u32 = 0x207;
 /// The last of the messages of the mouse in use.
@@ -109,10 +115,32 @@ pub struct Window {
     pub class: String,
     /// The program is being told that it closes, and may ask for that again.
     pub is_closing: bool,
+    pub whole: Whole,
+}
+
+/// What a window has only when the program shows several windows of Windows: see `Windows::is_whole`.
+#[derive(Clone, Debug, Default)]
+pub struct Whole {
+    /// The windows with a higher number are in front.
+    pub order: i32,
+    /// How wide the frame is at the left, at the top, at the right and at the bottom.
+    pub frame: [i32; 4],
+    /// The window that it stays in front of.
+    pub owner: u32,
+    /// The part of its inside to paint, when `needs_paint`.
+    pub update: Option<[i32; 4]>,
+    pub needs_frame: bool,
+    pub needs_erase: bool,
+    /// `SW_SHOWMINIMIZED`, `SW_SHOWMAXIMIZED` or zero.
+    pub shown_as: u32,
+    /// Its place before it filled the screen.
+    pub restored: [i32; 4],
+    pub font: u32,
 }
 
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
+pub const WS_DISABLED: u32 = 0x0800_0000;
 
 /// Where the buttons are in `DIMOUSESTATE`, after the three axes, in the order of `Button`.
 const MOUSE_BUTTONS: std::ops::Range<u8> = 12..16;
@@ -152,6 +180,9 @@ struct Timer {
 
 #[derive(Default)]
 pub struct Windows {
+    /// Whether the windows are as in Windows: with frames, one over the other, and with boxes made of them. The games
+    /// that fill the screen with one window do not need it.
+    pub is_whole: bool,
     classes: Vec<(u16, Class)>,
     windows: BTreeMap<u32, Window>,
     queues: BTreeMap<u32, Queue>,
@@ -257,6 +288,12 @@ impl Windows {
         self.classes.iter().find(is_it).map(|(_, class)| class.clone())
     }
 
+    /// Gives another procedure to a class, and returns the one that it had.
+    pub fn change_procedure(&mut self, name: &str, procedure: u32) -> u32 {
+        let class = self.classes.iter_mut().find(|(_, class)| same_name(&class.name, name));
+        class.map_or(0, |(_, class)| std::mem::replace(&mut class.procedure, procedure))
+    }
+
     pub fn add(&mut self, window: Window) -> u32 {
         // Never used again, and unlike any handle of another kind.
         const FIRST: u32 = 0x1_0000;
@@ -273,6 +310,11 @@ impl Windows {
     /// The window of the screen that comes right after another one, or the first. The newest is in front. Windows
     /// inside others are not of the screen.
     pub fn below(&self, handle: Option<u32>) -> Option<u32> {
+        if self.is_whole {
+            let screen = self.of_screen();
+            let position = handle.map_or(Some(screen.len()), |handle| screen.iter().position(|&other| other == handle));
+            return position.and_then(|position| position.checked_sub(1)).map(|position| screen[position]);
+        }
         let mut before = self.windows.range(..handle.unwrap_or(u32::MAX)).rev();
         before.find(|(_, window)| window.style & WS_CHILD == 0).map(|(&next, _)| next)
     }
@@ -284,10 +326,72 @@ impl Windows {
         while current.style & WS_CHILD != 0
             && let Some(parent) = self.windows.get(&current.parent)
         {
-            (x, y) = (x.saturating_add(parent.x), y.saturating_add(parent.y));
+            let [left, top, ..] = parent.whole.frame;
+            (x, y) = (x.saturating_add(parent.x + left), y.saturating_add(parent.y + top));
             current = parent;
         }
         Some([x, y, x.saturating_add(window.width), y.saturating_add(window.height)])
+    }
+
+    /// The same for its inside, without its frame.
+    pub fn inner_place(&self, handle: u32) -> Option<[i32; 4]> {
+        let [left, top, right, bottom] = self.place(handle)?;
+        let frame = self.windows.get(&handle)?.whole.frame;
+        let (left, top) = (left + frame[0], top + frame[1]);
+        Some([left, top, (right - frame[2]).max(left), (bottom - frame[3]).max(top)])
+    }
+
+    /// From the one behind all the others to the one in front.
+    fn in_order(&self, mut found: Vec<u32>) -> Vec<u32> {
+        if self.is_whole {
+            found.sort_by_key(|handle| self.windows.get(handle).map(|window| window.whole.order));
+        }
+        found
+    }
+
+    /// Puts a window in front of the others that are where it is, or behind them.
+    pub fn put(&mut self, handle: u32, is_in_front: bool) {
+        let Some(window) = self.windows.get(&handle) else { return };
+        let is_inside = window.style & WS_CHILD != 0;
+        let beside = if is_inside { self.children(window.parent) } else { self.of_screen() };
+        let orders = beside.iter().filter(|&&other| other != handle).filter_map(|other| self.windows.get(other));
+        let orders = orders.map(|window| window.whole.order);
+        let order = if is_in_front {
+            orders.max().map_or(0, |last| last + 1)
+        } else {
+            orders.min().map_or(0, |first| first - 1)
+        };
+        if let Some(window) = self.windows.get_mut(&handle) {
+            window.whole.order = order;
+        }
+    }
+
+    /// The window of the screen that this one is, or is inside of.
+    pub fn outermost(&self, mut handle: u32) -> u32 {
+        while let Some(window) =
+            self.windows.get(&handle).filter(|window| window.style & WS_CHILD != 0 && window.parent != 0)
+        {
+            handle = window.parent;
+        }
+        handle
+    }
+
+    /// Whether it and all those that it is inside of are visible.
+    pub fn is_seen(&self, mut handle: u32) -> bool {
+        loop {
+            let Some(window) = self.windows.get(&handle).filter(|window| window.style & WS_VISIBLE != 0) else {
+                return false;
+            };
+            if window.style & WS_CHILD == 0 || window.parent == 0 {
+                return true;
+            }
+            handle = window.parent;
+        }
+    }
+
+    /// All the windows.
+    pub fn all(&self) -> Vec<u32> {
+        self.windows.keys().copied().collect()
     }
 
     /// The windows inside another one, directly or not, from the oldest.
@@ -306,24 +410,37 @@ impl Windows {
     /// The windows directly inside another one, from the oldest.
     pub fn children(&self, parent: u32) -> Vec<u32> {
         let is_it = |window: &Window| window.style & WS_CHILD != 0 && window.parent == parent;
-        self.windows.iter().filter(|(_, window)| is_it(window)).map(|(&handle, _)| handle).collect()
+        self.in_order(self.windows.iter().filter(|(_, window)| is_it(window)).map(|(&handle, _)| handle).collect())
     }
 
     /// For a window inside another one, the one behind it there, if there is any. `None` for a window of the screen.
     pub fn next_inside(&self, handle: u32) -> Option<Option<u32>> {
         let window = self.windows.get(&handle).filter(|window| window.style & WS_CHILD != 0)?;
+        if self.is_whole {
+            return Some(self.children(window.parent).into_iter().rev().skip_while(|&other| other != handle).nth(1));
+        }
         Some(self.children(window.parent).into_iter().rfind(|&other| other < handle))
     }
 
     /// The visible window at a point of the screen: the one in front, and of those inside it, the deepest.
     pub fn at(&self, (x, y): (i32, i32)) -> Option<u32> {
         let has_point = |handle: u32| {
-            let is_visible = self.windows.get(&handle).is_some_and(|window| window.style & WS_VISIBLE != 0);
+            let is_visible = self.windows.get(&handle).is_some_and(|window| {
+                // A control that cannot be used leaves the mouse to the window that it is in.
+                let is_out = self.is_whole && window.style & (WS_CHILD | WS_DISABLED) == WS_CHILD | WS_DISABLED;
+                window.style & WS_VISIBLE != 0 && !is_out
+            });
             let place = self.place(handle).filter(|_| is_visible);
             place.is_some_and(|[left, top, right, bottom]| (left..right).contains(&x) && (top..bottom).contains(&y))
         };
         let mut found = self.of_screen().into_iter().rev().find(|&handle| has_point(handle))?;
-        while let Some(inside) = self.children(found).into_iter().rev().find(|&handle| has_point(handle)) {
+        let is_inner = |handle: u32| {
+            let place = self.inner_place(handle);
+            place.is_some_and(|[left, top, right, bottom]| (left..right).contains(&x) && (top..bottom).contains(&y))
+        };
+        while is_inner(found)
+            && let Some(inside) = self.children(found).into_iter().rev().find(|&handle| has_point(handle))
+        {
             found = inside;
         }
         Some(found)
@@ -338,7 +455,7 @@ impl Windows {
     /// The windows of the screen, of all threads.
     pub fn of_screen(&self) -> Vec<u32> {
         let found = self.windows.iter().filter(|(_, window)| window.style & WS_CHILD == 0);
-        found.map(|(&handle, _)| handle).collect()
+        self.in_order(found.map(|(&handle, _)| handle).collect())
     }
 
     /// All the visible windows, from the oldest.
@@ -353,6 +470,15 @@ impl Windows {
         let is_shown = |window: &Window| {
             window.style & (WS_CHILD | WS_VISIBLE) == WS_VISIBLE && window.width > 0 && window.height > 0
         };
+        if self.is_whole {
+            // The one that all the others are over.
+            let shown = self.windows.iter().filter(|(_, window)| is_shown(window));
+            let places: Vec<[i32; 4]> = shown.filter_map(|(&handle, _)| self.place(handle)).collect();
+            let has = |whole: &[i32; 4], [left, top, right, bottom]: [i32; 4]| {
+                whole[0] <= left && whole[1] <= top && whole[2] >= right && whole[3] >= bottom
+            };
+            return places.iter().find(|whole| places.iter().all(|&place| has(whole, place))).copied();
+        }
         let mut shown = self.windows.iter().filter(|(_, window)| is_shown(window));
         let (&handle, _) = shown.next()?;
         let [left, top, right, bottom] = self.place(handle).filter(|_| shown.next().is_none())?;
@@ -743,11 +869,21 @@ impl Windows {
 
     /// The window that receives the mouse.
     fn mouse_window(&self) -> Option<u32> {
+        if self.is_whole {
+            let is_usable = |&handle: &u32| {
+                self.windows.get(&self.outermost(handle)).is_some_and(|window| window.style & WS_DISABLED == 0)
+            };
+            return self.capture.or_else(|| self.at(self.pointer).filter(is_usable));
+        }
         self.capture.or(self.active)
     }
 
     /// The position inside that window, in two numbers of 16 bits.
     fn pointer_details(&self) -> u32 {
+        if self.is_whole {
+            let place = self.mouse_window().and_then(|handle| self.inner_place(handle)).unwrap_or_default();
+            return pair(self.pointer.0 - place[0], self.pointer.1 - place[1]);
+        }
         let start = self
             .mouse_window()
             .and_then(|handle| self.windows.get(&handle))
@@ -784,7 +920,20 @@ impl Windows {
         let waits = |(handle, window): &(&u32, &Window)| {
             window.thread == thread && window.needs_paint && filter.accepts(**handle, WM_PAINT)
         };
-        if let Some((&window, _)) = self.windows.iter().find(waits) {
+        let mut waiting = self.windows.iter().filter(waits).map(|(&handle, _)| handle);
+        let waiting = if self.is_whole {
+            // The ones inside come after the one that they are in, which could paint over them.
+            let depth = |&handle: &u32| {
+                std::iter::successors(Some(handle), |handle| {
+                    self.windows.get(handle).filter(|window| window.style & WS_CHILD != 0).map(|window| window.parent)
+                })
+                .count()
+            };
+            waiting.filter(|&handle| self.is_seen(handle)).min_by_key(depth)
+        } else {
+            waiting.next()
+        };
+        if let Some(window) = waiting {
             return Some(Message { window, number: WM_PAINT, ..Message::default() });
         }
         // Only when there is nothing else, so a slow program does not receive more than it can handle.
@@ -910,6 +1059,7 @@ mod tests {
             parent: 0,
             class: String::new(),
             is_closing: false,
+            whole: Whole::default(),
         }
     }
 

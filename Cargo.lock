@@ -4,11 +4,19 @@ version = 4
 
 [[package]]
 name = "wintux"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "wintux-core",
+ "wintux-win16",
 ]
 
 [[package]]
 name = "wintux-core"
-version = "0.6.0"
+version = "0.7.0"
+
+[[package]]
+name = "wintux-win16"
+version = "0.7.0"
+dependencies = [
+ "wintux-core",
+]

@@ -9,8 +9,9 @@ use wintux_core::dialog::label;
 use wintux_core::resources::{self, Action, MenuItem};
 use wintux_core::text::{decode, encode_known};
 
+use super::exists;
+use super::queue::{post_message, send};
 use super::resources::find_named;
-use super::{exists, post_message, send};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export};
 use crate::guest::Address;

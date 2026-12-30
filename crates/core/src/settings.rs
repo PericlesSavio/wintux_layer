@@ -26,11 +26,15 @@
 //! # and the ones of the controller.
 //! [new games]
 //! volume = 50
+//!
+//! # The games of Windows 3.x: inside the window of `wintux`, or with each window on the desktop.
+//! [windows-3.x]
+//! inside = yes
 //! ```
 
 use std::fmt;
 
-use crate::pad::{Buttons, Keys, Mode, MouseSpeed};
+use crate::controller::{ChosenControls, WrongValue};
 
 /// What is set for one game.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,11 +51,10 @@ pub struct Settings {
     pub hide_pointer: Option<bool>,
     /// How fast the game goes, and what it takes from the computer, is over it.
     pub show_performance: Option<bool>,
+    /// The 16-bit programs are inside the window of `wintux`. Only in the section `WIN16`, for all of them.
+    pub win16_inside: Option<bool>,
     /// What the controllers of the user are for the game.
-    pub controller: Option<Mode>,
-    pub controller_buttons: Option<Buttons>,
-    pub controller_keys: Option<Keys>,
-    pub controller_mouse: Option<MouseSpeed>,
+    pub controls: ChosenControls,
 }
 
 impl Settings {
@@ -63,10 +66,7 @@ impl Settings {
             volume: self.volume.or(others.volume),
             hide_pointer: self.hide_pointer.or(others.hide_pointer),
             show_performance: self.show_performance.or(others.show_performance),
-            controller: self.controller.or(others.controller),
-            controller_buttons: self.controller_buttons.or(others.controller_buttons),
-            controller_keys: self.controller_keys.or(others.controller_keys),
-            controller_mouse: self.controller_mouse.or(others.controller_mouse),
+            controls: self.controls.or(others.controls),
             ..self
         }
     }
@@ -111,10 +111,9 @@ pub const VOLUME: &str = "volume";
 pub const DISC_IN_REGISTRY: &str = "disc-in-registry";
 pub const HIDE_POINTER: &str = "hide-pointer";
 pub const SHOW_PERFORMANCE: &str = "show-performance";
-pub const CONTROLLER: &str = "controller";
-pub const CONTROLLER_BUTTONS: &str = "controller-buttons";
-pub const CONTROLLER_KEYS: &str = "controller-keys";
-pub const CONTROLLER_MOUSE: &str = "controller-mouse";
+pub const WIN16_INSIDE: &str = "inside";
+/// The section of what is set for all the 16-bit programs.
+pub const WIN16: &str = "windows-3.x";
 /// The section of what new games have, until they have their own settings.
 pub const NEW_GAMES: &str = "new games";
 const YES: &str = "yes";
@@ -164,10 +163,14 @@ pub fn read(file: &str, is_game: impl Fn(&str) -> bool) -> (Settings, Vec<Warnin
             Line::Section(name) => is_inside = is_game(name),
             Line::Setting(NAME, value) if is_inside => settings.name = Some(value.to_owned()),
             Line::Setting(CD, value) if is_inside => settings.cd = Some(Value { text: value.to_owned(), line }),
-            Line::Setting(key @ (WINDOW | DISC_IN_REGISTRY | HIDE_POINTER | SHOW_PERFORMANCE), value) if is_inside => {
+            Line::Setting(
+                key @ (WINDOW | DISC_IN_REGISTRY | HIDE_POINTER | SHOW_PERFORMANCE | WIN16_INSIDE),
+                value,
+            ) if is_inside => {
                 let (key, place) = match key {
                     WINDOW => (WINDOW, &mut settings.window),
                     DISC_IN_REGISTRY => (DISC_IN_REGISTRY, &mut settings.disc_in_registry),
+                    WIN16_INSIDE => (WIN16_INSIDE, &mut settings.win16_inside),
                     SHOW_PERFORMANCE => (SHOW_PERFORMANCE, &mut settings.show_performance),
                     _ => (HIDE_POINTER, &mut settings.hide_pointer),
                 };
@@ -185,37 +188,13 @@ pub fn read(file: &str, is_game: impl Fn(&str) -> bool) -> (Settings, Vec<Warnin
                     warnings.push(Warning { line, kind });
                 }
             },
-            Line::Setting(CONTROLLER, value) if is_inside => match Mode::read(value) {
-                Some(mode) => settings.controller = Some(mode),
-                None => {
-                    let expected = "'joystick', 'keyboard' or 'no'";
-                    warnings.push(Warning { line, kind: WarningKind::WrongValue { key: CONTROLLER, expected } });
-                }
-            },
-            Line::Setting(CONTROLLER_MOUSE, value) if is_inside => match MouseSpeed::read(value) {
-                Some(speed) => settings.controller_mouse = Some(speed),
-                None => {
-                    let expected = "a percent from 1 to 400, or 'no'";
-                    warnings.push(Warning { line, kind: WarningKind::WrongValue { key: CONTROLLER_MOUSE, expected } });
-                }
-            },
-            Line::Setting(CONTROLLER_KEYS, value) if is_inside => match Keys::read(value) {
-                Some(keys) => settings.controller_keys = Some(keys),
-                None => {
-                    let kind = WarningKind::WrongValue { key: CONTROLLER_KEYS, expected: "the 24 keys" };
-                    warnings.push(Warning { line, kind });
-                }
-            },
-            Line::Setting(CONTROLLER_BUTTONS, value) if is_inside => match Buttons::read(value) {
-                Some(buttons) => settings.controller_buttons = Some(buttons),
-                None => {
-                    let expected = "the 12 buttons, each one once";
-                    let kind = WarningKind::WrongValue { key: CONTROLLER_BUTTONS, expected };
-                    warnings.push(Warning { line, kind });
-                }
-            },
-            Line::Setting(key, _) if is_inside => {
-                warnings.push(Warning { line, kind: WarningKind::UnknownKey(key.to_owned()) });
+            Line::Setting(key, value) if is_inside => {
+                let kind = match settings.controls.read(key, value) {
+                    Some(Ok(())) => continue,
+                    Some(Err(WrongValue { key, expected })) => WarningKind::WrongValue { key, expected },
+                    None => WarningKind::UnknownKey(key.to_owned()),
+                };
+                warnings.push(Warning { line, kind });
             }
             Line::Unknown if is_inside => warnings.push(Warning { line, kind: WarningKind::NoValue }),
             Line::Nothing | Line::Setting(..) | Line::Unknown => {}
@@ -307,6 +286,7 @@ pub fn clear(file: &str, is_game: impl Fn(&str) -> bool, keeps_section: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pad::{Button, Mode, MouseSpeed};
     use crate::random::for_each_seed;
 
     const FILE: &str = "# my games\n\n[/a/One.exe]\ncd = /discs/one = 1.iso\n[/b/[Two] #2.exe]\n  speed=9\nnothing\n\
@@ -420,11 +400,11 @@ mod tests {
                     controller-buttons = B A X Y LB RB Back Start L3 R3 LT RT\n[/b.exe]\ncontroller-buttons = A B\n";
         let new = read(file, |name| name == NEW_GAMES).0;
         let (a, warnings) = read(file, |name| name == "/a.exe");
-        assert_eq!((a.controller, a.controller_keys, warnings.len()), (Some(Mode::Keyboard), None, 1));
-        assert_eq!(a.controller_mouse, Some(MouseSpeed::KEYS));
-        assert_eq!(a.controller_buttons.map(|buttons| buttons.all()[0]), Some(crate::pad::Button::B));
+        assert_eq!((a.controls.mode, a.controls.keys, warnings.len()), (Some(Mode::Keyboard), None, 1));
+        assert_eq!(a.controls.mouse_speed, Some(MouseSpeed::KEYS));
+        assert_eq!(a.controls.buttons.map(|buttons| buttons.all()[0]), Some(Button::B));
         let (b, warnings) = read(file, |name| name == "/b.exe");
-        assert_eq!((b.controller_buttons, warnings.len(), b.or(&new).controller), (None, 1, Some(Mode::Off)));
+        assert_eq!((b.controls.buttons, warnings.len(), b.or(&new).controls.mode), (None, 1, Some(Mode::Off)));
     }
 
     #[test]

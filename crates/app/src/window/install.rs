@@ -73,7 +73,7 @@ fn install(file: &Path, root: &Path) -> Result<PathBuf, Problem> {
     }
     let data = std::fs::read(&program).map_err(failed)?;
     match pe::Program::read_game(&data) {
-        Ok(_) => Ok(program),
+        Ok(_) | Err(pe::Error::Win16) => Ok(program),
         Err(error) => Err(Problem::NotAGame(folder, Some(error))),
     }
 }

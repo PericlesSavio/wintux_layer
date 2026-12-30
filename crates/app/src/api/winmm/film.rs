@@ -7,7 +7,7 @@ use crate::api::kernel32::{locate_existing, read_path};
 pub use crate::graph::DEVICE;
 use crate::graph::Music;
 use crate::guest::Address;
-use crate::music;
+use crate::music::{self, Notice};
 use crate::state;
 
 use super::cd_audio::{
@@ -18,10 +18,14 @@ use super::midi::{CANNOT_LOAD, MODE, MODE_PLAY, MODE_STOP, OPEN_ELEMENT};
 
 const WINDOW: u32 = 0x0841;
 const PUT: u32 = 0x0842;
+const WHERE: u32 = 0x0843;
 const OPEN_WITH_PARENT: u32 = 0x2_0000;
 const WINDOW_HANDLE: u32 = 0x1_0000;
 /// `MCI_DGV_RECT` and `MCI_DGV_PUT_DESTINATION`: the place of the film in its window.
 const IN_THE_WINDOW: u32 = 0x5_0000;
+/// What a game asks where it is: the film as it was made, and the film in its window.
+const SOURCE: u32 = 0x2_0000;
+const DESTINATION: u32 = 0x4_0000;
 
 /// Whether an open is for a film: a file for the player of films by its name, or a `.avi` one without the kind.
 pub fn is_for_film(flags: u32, kind: u32, element: u32) -> bool {
@@ -78,7 +82,14 @@ pub fn command(message: u32, flags: u32, parameters: Address) -> Result<(), u32>
             let [_, place @ ..] = parameters.read_numbers::<5>().map_err(|_| OUT_OF_RANGE)?;
             graph.place = place;
         }
-        WINDOW if flags & !WAIT == WINDOW_HANDLE => {
+        WHERE if matches!(flags & !(WAIT | NOTIFY), SOURCE | DESTINATION) => {
+            let Some(Music::Film(film)) = &graph.music else { return Err(INVALID_DEVICE_ID) };
+            let [width, height] = film.size;
+            let whole = [0, 0, width, height];
+            let place = if flags & SOURCE != 0 || graph.place[2..] == [0, 0] { whole } else { graph.place };
+            parameters.after(4).and_then(|to| to.write_numbers(&place)).map_err(|_| OUT_OF_RANGE)?;
+        }
+        WINDOW if flags & !(WAIT | NOTIFY) == WINDOW_HANDLE => {
             [_, graph.owner] = parameters.read_numbers().map_err(|_| OUT_OF_RANGE)?;
         }
         PLAY if flags & !(FROM | NOTIFY) == 0 => {
@@ -92,7 +103,8 @@ pub fn command(message: u32, flags: u32, parameters: Address) -> Result<(), u32>
                     film.rewind();
                 }
             }
-            graph.told = if flags & NOTIFY == 0 { None } else { parameters.read_u32().ok() };
+            let window = if flags & NOTIFY == 0 { None } else { parameters.read_u32().ok() };
+            graph.told = window.map(|window| Notice::of_device(window, music::SUCCESSFUL, DEVICE));
             (graph.is_playing, graph.has_ended) = (true, false);
             drop(graphs);
             crate::sound::start();
@@ -100,6 +112,7 @@ pub fn command(message: u32, flags: u32, parameters: Address) -> Result<(), u32>
         STATUS if flags & !WAIT == STATUS_ITEM => {
             const LENGTH: u32 = 1;
             const POSITION: u32 = 2;
+            const ITS_WINDOW: u32 = 0x4001;
             let [_, _, item] = parameters.read_numbers().map_err(|_| OUT_OF_RANGE)?;
             // Times are in frames, until the game asks for another format.
             let [length, passed] = match &graph.music {
@@ -113,6 +126,8 @@ pub fn command(message: u32, flags: u32, parameters: Address) -> Result<(), u32>
                 POSITION => passed,
                 MODE if graph.is_playing => MODE_PLAY,
                 MODE => MODE_STOP,
+                // The one that the game gave: the film has none of its own.
+                ITS_WINDOW => graph.owner,
                 _ => {
                     not_found(&format!("the status {item:#x} of a film"));
                     return Err(UNSUPPORTED_FUNCTION);
@@ -129,8 +144,8 @@ pub fn command(message: u32, flags: u32, parameters: Address) -> Result<(), u32>
 }
 
 /// Tells the window of a film that it was stopped before its end.
-fn tell_stop(window: Option<u32>) {
-    if let Some(window) = window {
-        music::tell_from(window, music::ABORTED, DEVICE);
+fn tell_stop(told: Option<Notice>) {
+    if let Some(notice) = told {
+        notice.ending(music::ABORTED).post();
     }
 }

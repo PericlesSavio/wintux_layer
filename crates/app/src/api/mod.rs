@@ -205,6 +205,8 @@ fn exports(dll: &str) -> Option<&'static [Export]> {
         "ole32.dll" => Some(OLE32.get_or_init(ole32::exports)),
         "oleaut32.dll" => Some(OLEAUT32.get_or_init(oleaut32::exports)),
         "opengl32.dll" => Some(OPENGL32.get_or_init(opengl32::exports)),
+        // It has a class of windows, and nothing to call.
+        "riched32.dll" => Some(&[]),
         "rpcrt4.dll" => Some(RPCRT4.get_or_init(rpcrt4::exports)),
         "shell32.dll" => Some(SHELL32.get_or_init(shell32::exports)),
         "user32.dll" => Some(USER32.get_or_init(user32::exports)),

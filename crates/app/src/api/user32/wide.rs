@@ -7,11 +7,12 @@ use std::time::Instant;
 use wintux_core::format::{self, Values};
 use wintux_core::text::decode;
 
+use super::classes::{read_class_name, register_named, unregister_class};
+use super::message_box::message_box;
+use super::queue::{def_window_proc, get_message, peek_message, post_message};
 use super::resources::load_string as load_string_bytes;
-use super::{
-    MAX_TEXT, WM_GETTEXT, WM_SETTEXT, create, def_window_proc, get_message, message_box, peek_message, post_message,
-    read_class_name, register_named, thread, unregister_class,
-};
+use super::thread;
+use super::windows::{MAX_TEXT, create};
 use super::{controls, desktop, dialogs, edit, leftovers, lists, menus, text};
 use crate::api::error::{Error, FALSE, TRUE, value_or};
 use crate::api::kernel32::global_add_atom;
@@ -21,7 +22,8 @@ use crate::api::{Export, export, export_c};
 use crate::clock;
 use crate::guest::Address;
 use crate::messages::{
-    Filter, Message, WM_CHAR, WM_KEYDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SYSKEYUP, WM_TIMER,
+    Filter, Message, WM_CHAR, WM_GETTEXT, WM_KEYDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETTEXT, WM_SYSKEYUP,
+    WM_TIMER,
 };
 use crate::signal::Signal;
 use crate::state;
@@ -40,12 +42,12 @@ pub fn exports() -> Vec<Export> {
         export("DefMDIChildProcW", 16, default_procedure as extern "stdcall" fn(_, _, _, _) -> _),
         export("FindWindowW", 8, find_window as extern "stdcall" fn(_, _) -> _),
         export("GetClassInfoW", 12, get_class_info as extern "stdcall" fn(_, _, _) -> _),
-        export("GetClassLongW", 8, super::get_class_long as extern "stdcall" fn(_, _) -> _),
-        export("SetClassLongW", 12, super::set_class_long as extern "stdcall" fn(_, _, _) -> _),
+        export("GetClassLongW", 8, super::classes::get_class_long as extern "stdcall" fn(_, _) -> _),
+        export("SetClassLongW", 12, super::classes::set_class_long as extern "stdcall" fn(_, _, _) -> _),
         export("GetKeyNameTextW", 12, get_key_name as extern "stdcall" fn(_, _, _) -> _),
         export("GetWindowTextW", 12, get_window_text as extern "stdcall" fn(_, _, _) -> _),
         export("SetWindowTextW", 8, set_window_text as extern "stdcall" fn(_, _) -> _),
-        export("MapVirtualKeyW", 8, super::map_virtual_key as extern "stdcall" fn(_, _) -> _),
+        export("MapVirtualKeyW", 8, super::keyboard::map_virtual_key as extern "stdcall" fn(_, _) -> _),
         export("GetPropW", 8, get_prop as extern "stdcall" fn(_, _) -> _),
         export("RemovePropW", 8, remove_prop as extern "stdcall" fn(_, _) -> _),
         export("SetPropW", 12, set_prop as extern "stdcall" fn(_, _, _) -> _),
@@ -60,12 +62,12 @@ pub fn exports() -> Vec<Export> {
         export("LoadStringW", 16, load_string as extern "stdcall" fn(_, _, _, _) -> _),
         export("CreateWindowExW", 48, create_window as extern "stdcall" fn(_, _, _, _, _, _, _, _, _, _, _, _) -> _),
         export("DefWindowProcW", 16, default_procedure as extern "stdcall" fn(_, _, _, _) -> _),
-        export("DispatchMessageW", 4, super::dispatch_message as extern "stdcall" fn(_) -> _),
+        export("DispatchMessageW", 4, super::queue::dispatch_message as extern "stdcall" fn(_) -> _),
         export("GetMessageW", 16, get_wide_message as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetQueueStatus", 4, get_queue_status as extern "stdcall" fn(_) -> _),
-        export("GetWindowLongW", 8, super::get_window_long as extern "stdcall" fn(_, _) -> _),
-        export("LoadCursorW", 8, super::load_shared as extern "stdcall" fn(_, _) -> _),
-        export("LoadIconW", 8, super::load_shared as extern "stdcall" fn(_, _) -> _),
+        export("GetWindowLongW", 8, super::windows::get_window_long as extern "stdcall" fn(_, _) -> _),
+        export("LoadCursorW", 8, super::pointer::load_shared as extern "stdcall" fn(_, _) -> _),
+        export("LoadIconW", 8, super::pointer::load_shared as extern "stdcall" fn(_, _) -> _),
         export("MapVirtualKeyExW", 12, map_virtual_key as extern "stdcall" fn(_, _, _) -> _),
         export("MessageBoxW", 16, wide_message_box as extern "stdcall" fn(_, _, _, _) -> _),
         export("MsgWaitForMultipleObjects", 20, wait_for_objects as extern "stdcall" fn(_, _, _, _, _) -> _),
@@ -75,8 +77,8 @@ pub fn exports() -> Vec<Export> {
         export("RegisterClassExW", 4, register_class_ex as extern "stdcall" fn(_) -> _),
         export("RegisterClassW", 4, register_class as extern "stdcall" fn(_) -> _),
         export("RegisterWindowMessageW", 4, register_name as extern "stdcall" fn(_) -> _),
-        export("SendMessageW", 16, super::send_message as extern "stdcall" fn(_, _, _, _) -> _),
-        export("SetWindowLongW", 12, super::set_window_long as extern "stdcall" fn(_, _, _) -> _),
+        export("SendMessageW", 16, super::queue::send_message as extern "stdcall" fn(_, _, _, _) -> _),
+        export("SetWindowLongW", 12, super::windows::set_window_long as extern "stdcall" fn(_, _, _) -> _),
         export("ToAsciiEx", 24, to_ascii as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("UnregisterClassW", 8, unregister_wide_class as extern "stdcall" fn(_, _) -> _),
         export_c("wsprintfW", wsprintf as extern "C" fn(_, _) -> _),
@@ -205,7 +207,7 @@ pub extern "stdcall" fn wait_for_objects(
     let end = time_limit(milliseconds).and_then(|limit| Instant::now().checked_add(limit));
     crate::thread::end_if_asked();
     loop {
-        super::answer_sent();
+        super::queue::answer_sent();
         let (has_message, changed, until_timer) = {
             let mut windows = state::get().windows();
             let has_message = windows.next(thread(), any, false).is_some();
@@ -229,11 +231,11 @@ pub extern "stdcall" fn wait_for_objects(
 }
 
 extern "stdcall" fn map_virtual_key(number: u32, way: u32, _layout: u32) -> u32 {
-    super::map_virtual_key(number, way)
+    super::keyboard::map_virtual_key(number, way)
 }
 
 extern "stdcall" fn to_ascii(code: u32, scan: u32, keys: Address, to: Address, flags: u32, _layout: u32) -> i32 {
-    super::to_ascii(code, scan, keys, to, flags)
+    super::keyboard::to_ascii(code, scan, keys, to, flags)
 }
 
 extern "stdcall" fn wide_message_box(window: u32, message: Address, title: Address, kind: u32) -> i32 {
@@ -363,12 +365,12 @@ extern "stdcall" fn call_window_proc(procedure: u32, window: u32, number: u32, f
     }
     match number {
         WM_SETTEXT if is_ours => {
-            super::call_window_proc(procedure, window, number, first, narrow(Address(second)).at().0)
+            super::queue::call_window_proc(procedure, window, number, first, narrow(Address(second)).at().0)
         }
         WM_GETTEXT if is_ours => give(Address(second), first, |place, size| {
-            super::call_window_proc(procedure, window, number, size, place.0)
+            super::queue::call_window_proc(procedure, window, number, size, place.0)
         }),
-        _ => super::call_window_proc(procedure, window, number, first, second),
+        _ => super::queue::call_window_proc(procedure, window, number, first, second),
     }
 }
 
@@ -382,11 +384,11 @@ extern "stdcall" fn set_window_text(window: u32, text: Address) -> i32 {
     if let Some(result) = dialogs::set_text(window, narrow(text).at()) {
         return result;
     }
-    i32::from(super::send_message(window, WM_SETTEXT, 0, text.0) != 0)
+    i32::from(super::queue::send_message(window, WM_SETTEXT, 0, text.0) != 0)
 }
 
 extern "stdcall" fn get_window_text(window: u32, to: Address, size: i32) -> i32 {
-    super::get_window_text(window, to, size)
+    super::windows::get_window_text(window, to, size)
 }
 
 extern "stdcall" fn default_frame_procedure(window: u32, _inside: u32, number: u32, first: u32, second: u32) -> u32 {
@@ -394,15 +396,15 @@ extern "stdcall" fn default_frame_procedure(window: u32, _inside: u32, number: u
 }
 
 extern "stdcall" fn find_window(class: Address, title: Address) -> u32 {
-    super::find_window(narrow(class).at(), narrow(title).at())
+    super::windows::find_window(narrow(class).at(), narrow(title).at())
 }
 
 extern "stdcall" fn get_class_info(module: u32, name: Address, to: Address) -> i32 {
-    super::get_class_info(module, narrow(name).at(), to)
+    super::classes::get_class_info(module, narrow(name).at(), to)
 }
 
 extern "stdcall" fn get_key_name(message: u32, to: Address, size: u32) -> u32 {
-    give(to, size, |place, size| super::get_key_name(message, place, size))
+    give(to, size, |place, size| super::keyboard::get_key_name(message, place, size))
 }
 
 extern "stdcall" fn get_prop(window: u32, name: Address) -> u32 {

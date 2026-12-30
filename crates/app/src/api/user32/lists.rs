@@ -123,6 +123,20 @@ pub fn forget(windows: Range<u32>) {
     LISTS.lock().unwrap_or_else(PoisonError::into_inner).retain(|window, _| !windows.contains(window));
 }
 
+/// Adds a text at the end of a list.
+pub fn add(window: u32, text: &[u8]) {
+    let mut lists = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
+    lists.entry(window).or_default().items.push(Item { text: text.to_vec(), data: 0 });
+}
+
+/// The texts of a list, the numbers of the program with them, and the one that is chosen.
+pub fn contents(window: u32) -> (Vec<(Vec<u8>, u32)>, Option<usize>) {
+    let lists = LISTS.lock().unwrap_or_else(PoisonError::into_inner);
+    lists.get(&window).map_or((Vec::new(), None), |list| {
+        (list.items.iter().map(|item| (item.text.clone(), item.data)).collect(), list.chosen)
+    })
+}
+
 /// The answer to a message of a list, or nothing when it is another one.
 pub fn answer(window: u32, number: u32, first: u32, second: u32, is_wide: bool) -> Option<u32> {
     if number == WM_NCDESTROY {

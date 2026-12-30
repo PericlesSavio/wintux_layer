@@ -11,6 +11,7 @@ use wintux_core::question::{self, Answer, Part, Question};
 use wintux_core::resources::Name;
 use wintux_core::text::{decode, encode_known};
 
+use super::{boxes, frames};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::kernel32::{find_resource, read_name, resource_data};
 use crate::api::user32::{controls, desktop, lists};
@@ -18,12 +19,12 @@ use crate::api::{Export, advapi32, export};
 use crate::call::call_game;
 use crate::guest::Address;
 use crate::messages::{
-    WM_COMMAND, WM_DESTROY, WM_GETFONT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NCDESTROY, WM_SETFONT, WM_SETTEXT,
+    WM_COMMAND, WM_DESTROY, WM_GETFONT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_INITDIALOG, WM_NCDESTROY, WM_SETFONT,
+    WM_SETTEXT,
 };
 use crate::state;
 use crate::window;
 
-const WM_INITDIALOG: u32 = 0x110;
 /// Unlike the handles of windows, which start at `0x1_0000` and grow slowly.
 const FIRST_HANDLE: u32 = 0x7FFF_0000;
 /// The items of the first box: the number of each one is added. The next box has the next 65536.
@@ -50,7 +51,7 @@ pub fn exports() -> Vec<Export> {
         export("SetDlgItemInt", 16, set_item_number as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetDlgItem", 8, get_item as extern "stdcall" fn(_, _) -> _),
         // The windows of the game have no frame, and start at the corner of the screen: both are the same.
-        export("GetClientRect", 8, get_window_rect as extern "stdcall" fn(_, _) -> _),
+        export("GetClientRect", 8, get_client_rect as extern "stdcall" fn(_, _) -> _),
         export("GetWindowRect", 8, get_window_rect as extern "stdcall" fn(_, _) -> _),
         export("SetDlgItemTextA", 12, set_item_text as extern "stdcall" fn(_, _, _) -> _),
         export("SetWindowPos", 28, set_window_pos as extern "stdcall" fn(_, _, _, _, _, _, _) -> _),
@@ -217,18 +218,24 @@ fn run(template: Result<(u32, Template), Error>, procedure: u32, parameter: u32)
     position.and_then(|position| open.remove(position).result).unwrap_or(FAILED)
 }
 
-extern "stdcall" fn dialog_box(module: u32, name: Address, _owner: u32, procedure: u32, parameter: u32) -> i32 {
+extern "stdcall" fn dialog_box(module: u32, name: Address, owner: u32, procedure: u32, parameter: u32) -> i32 {
+    if frames::is_whole() {
+        return boxes::run_box(module, name, owner, procedure, parameter);
+    }
     run(read_template(module, name), procedure, parameter)
 }
 
 /// The same, for a box that the program has in its memory.
 extern "stdcall" fn dialog_box_in_memory(
-    _module: u32,
+    module: u32,
     place: Address,
-    _owner: u32,
+    owner: u32,
     procedure: u32,
     parameter: u32,
 ) -> i32 {
+    if frames::is_whole() {
+        return boxes::run_box_at(module, place, owner, procedure, parameter);
+    }
     run(template_at(place), procedure, parameter)
 }
 
@@ -252,7 +259,10 @@ fn template_at(place: Address) -> Result<(u32, Template), Error> {
 
 /// A box that stays open while the program goes on. One with buttons is answered at once, before the program goes on,
 /// and one without them is only told in the report.
-extern "stdcall" fn create_dialog(module: u32, name: Address, _owner: u32, procedure: u32, parameter: u32) -> u32 {
+extern "stdcall" fn create_dialog(module: u32, name: Address, owner: u32, procedure: u32, parameter: u32) -> u32 {
+    if frames::is_whole() {
+        return boxes::create_box(module, name, owner, procedure, parameter);
+    }
     put_beside(read_template(module, name), procedure, parameter)
 }
 
@@ -488,7 +498,7 @@ pub fn is_box(handle: u32) -> bool {
 }
 
 /// The item of a box, or the window with this number inside of another one.
-extern "stdcall" fn get_item(handle: u32, id: u32) -> u32 {
+pub extern "stdcall" fn get_item(handle: u32, id: u32) -> u32 {
     if !is_box(handle) {
         let mut windows = state::get().windows();
         let children = windows.children(handle);
@@ -568,7 +578,7 @@ pub fn send_to_item(handle: u32, number: u32, first: u32, second: u32) -> Option
 extern "stdcall" fn send_item_message(handle: u32, id: u32, number: u32, first: u32, second: u32) -> u32 {
     match get_item(handle, id) {
         0 => 0,
-        item => super::send_message(item, number, first, second),
+        item => super::queue::send_message(item, number, first, second),
     }
 }
 
@@ -618,7 +628,10 @@ extern "stdcall" fn is_button_checked(handle: u32, id: u32) -> u32 {
 }
 
 /// The messages of a box go to the desktop, which shows it, and not to the program.
-pub extern "stdcall" fn is_dialog_message(_handle: u32, _message: Address) -> i32 {
+pub extern "stdcall" fn is_dialog_message(handle: u32, message: Address) -> i32 {
+    if frames::is_whole() {
+        return boxes::is_message(handle, message);
+    }
     FALSE
 }
 
@@ -629,7 +642,10 @@ pub fn set_text(handle: u32, text: Address) -> Option<i32> {
 
 /// The user cannot choose in a box which has more than buttons, so what the game allows there does not matter. Returns
 /// whether it was disabled before.
-extern "stdcall" fn enable_window(handle: u32, _is_enabled: u32) -> i32 {
+extern "stdcall" fn enable_window(handle: u32, is_enabled: u32) -> i32 {
+    if frames::is_whole() {
+        return frames::enable(handle, is_enabled != 0);
+    }
     if item(handle).is_none() {
         state::get().report.add_not_found("EnableWindow for something that is not in a dialog box".to_owned());
     }
@@ -639,6 +655,12 @@ extern "stdcall" fn enable_window(handle: u32, _is_enabled: u32) -> i32 {
 /// Marks one item of a group, and no other of it. The user does not see them: the game goes on with the one that it
 /// marks at the start.
 extern "stdcall" fn check_radio_button(handle: u32, first: u32, last: u32, marked: u32) -> i32 {
+    if frames::is_whole() {
+        for id in first..=last {
+            send_item_message(handle, id, BM_SETCHECK, u32::from(id == marked), 0);
+        }
+        return TRUE;
+    }
     let mut open = open();
     let box_ = open.iter_mut().find(|box_| box_.handle == handle);
     success(box_.ok_or(Error::INVALID_WINDOW_HANDLE).map(|box_| {
@@ -649,6 +671,10 @@ extern "stdcall" fn check_radio_button(handle: u32, first: u32, last: u32, marke
 
 /// The windows of the game have no frame, and fill the screen from its corner. The desktop is the whole screen.
 extern "stdcall" fn get_window_rect(handle: u32, to: Address) -> i32 {
+    if frames::is_whole() && handle != super::desktop::DESKTOP && handle != 0 {
+        let place = state::get().windows().place(handle).ok_or(Error::INVALID_WINDOW_HANDLE);
+        return success(place.and_then(|place| Ok(to.write_numbers(&place.map(i32::cast_unsigned))?)));
+    }
     let size = if is_box(handle) {
         Some(BOX_SIZE)
     } else if handle == super::desktop::DESKTOP {
@@ -663,20 +689,40 @@ extern "stdcall" fn get_window_rect(handle: u32, to: Address) -> i32 {
     )
 }
 
+/// The inside of a window, which starts at zero.
+extern "stdcall" fn get_client_rect(handle: u32, to: Address) -> i32 {
+    let place = {
+        let windows = state::get().windows();
+        windows.inner_place(handle).filter(|_| windows.is_whole)
+    };
+    match place {
+        Some([left, top, right, bottom]) => {
+            success(to.write_numbers(&[0, 0, right - left, bottom - top].map(i32::cast_unsigned)).map_err(Error::from))
+        }
+        None => get_window_rect(handle, to),
+    }
+}
+
 /// Only boxes are moved: the windows of the game are where the screen is.
-extern "stdcall" fn set_window_pos(
+pub extern "stdcall" fn set_window_pos(
     handle: u32,
-    _after: u32,
+    after: u32,
     x: i32,
     y: i32,
     width: i32,
     height: i32,
     flags: u32,
 ) -> i32 {
-    if is_box(handle) { TRUE } else { super::change_place(handle, [x, y, width, height], flags) }
+    if frames::is_whole() {
+        return frames::set_place(handle, after, [x, y, width, height], flags);
+    }
+    if is_box(handle) { TRUE } else { super::places::change_place(handle, [x, y, width, height], flags) }
 }
 
 extern "stdcall" fn end_dialog(handle: u32, result: i32) -> i32 {
+    if frames::is_whole() {
+        return boxes::end(handle, result);
+    }
     if end(handle, result) { TRUE } else { FALSE }
 }
 
@@ -698,7 +744,8 @@ fn write_item(handle: u32, id: u32, text: String) -> i32 {
     let mut bytes = encode_known(&text).0;
     bytes.push(0);
     let Ok(place) = state::get().heaps().take(u32::try_from(bytes.len()).unwrap_or(u32::MAX)) else { return FALSE };
-    let is_written = Address(place).write(&bytes).is_ok() && super::set_window_text(child, Address(place)) != 0;
+    let is_written =
+        Address(place).write(&bytes).is_ok() && super::windows::set_window_text(child, Address(place)) != 0;
     state::get().heaps().give_back(place);
     is_written.into()
 }

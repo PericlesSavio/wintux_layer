@@ -808,6 +808,23 @@ fn a_film_plays_by_the_name_of_its_player_and_its_place_reaches_the_end() {
 }
 
 #[test]
+fn sounds_are_played_by_mci() {
+    let folder = empty_folder("devices_mci_wave");
+    let program = compile_exe("mci_wave", &folder);
+    // A fifth of a second, always at the same height.
+    let samples: Vec<u8> = [1000_i16; 2 * 8820].iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let format = [1 | 2 << 16, 44_100, 176_400, 4 | 16 << 16_u32].map(u32::to_le_bytes).concat();
+    let pieces = [b"WAVE".to_vec(), piece(b"fmt ", &format), piece(b"data", &samples)].concat();
+    std::fs::write(folder.join("song.wav"), piece(b"RIFF", &pieces)).unwrap();
+    let file = folder.join("sound.wav");
+    run(&["--capture", "15", file.to_str().expect("plain name")], &program);
+    let file = std::fs::read(file).expect("the sound was saved");
+    let heard = file[44..].as_chunks::<4>().0.iter().filter(|&&moment| moment == [0xE8, 3, 0xE8, 3]).count();
+    // The whole sound, then 50 milliseconds of it, and whatever was heard before the last ones were stopped.
+    assert!((8820 + 2205..8820 + 2205 + 4410).contains(&heard), "{heard}");
+}
+
+#[test]
 fn volume_changes_all_the_sounds() {
     let folder = empty_folder("devices_volume");
     let program = compile_exe("plays", &folder);

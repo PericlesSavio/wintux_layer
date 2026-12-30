@@ -19,8 +19,14 @@ pub fn exports() -> Vec<Export> {
         export("CreateFileMappingA", 24, create_file_mapping as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("OpenFileMappingA", 12, open_file_mapping as extern "stdcall" fn(_, _, _) -> _),
         export("MapViewOfFile", 20, map_view_of_file as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("FlushViewOfFile", 8, flush_view_of_file as extern "stdcall" fn(_, _) -> _),
         export("UnmapViewOfFile", 4, unmap_view_of_file as extern "stdcall" fn(_) -> _),
     ]
+}
+
+/// What is written in the memory of a file is already in the file for every program.
+extern "stdcall" fn flush_view_of_file(_view: u32, _size: u32) -> i32 {
+    1
 }
 
 /// Memory that is not of a file. It is given back when no handle and no view has it.

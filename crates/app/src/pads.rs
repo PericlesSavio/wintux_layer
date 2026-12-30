@@ -8,7 +8,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use wintux_core::pad::{Button, Buttons, Control, Joystick, Keys, Layout, Mode, MouseSpeed, Pad};
+use wintux_core::controller::Controls;
+use wintux_core::pad::{Button, Control, Joystick, Layout, Mode, Pad};
 
 use crate::linux;
 use crate::state;
@@ -23,10 +24,8 @@ struct Controller {
 
 #[derive(Default)]
 struct Pads {
-    mode: Mode,
-    buttons: Buttons,
-    keys: Keys,
-    mouse_speed: MouseSpeed,
+    /// What the user chose for this game.
+    controls: Controls,
     controllers: Vec<Controller>,
     /// When new ones were last looked for.
     looked: Option<Instant>,
@@ -106,31 +105,13 @@ impl Pads {
     }
 }
 
-/// What the controllers are for the game.
-pub fn mode() -> Mode {
-    pads().mode
+/// How the controllers are in this game.
+pub fn controls() -> Controls {
+    pads().controls
 }
 
-pub fn set_mode(mode: Mode) {
-    pads().mode = mode;
-}
-
-/// The key that each button presses, in this game.
-pub fn keys() -> Keys {
-    pads().keys
-}
-
-pub fn set_keys(keys: Keys) {
-    pads().keys = keys;
-}
-
-/// How fast the second stick takes the mouse, in this game.
-pub fn mouse_speed() -> MouseSpeed {
-    pads().mouse_speed
-}
-
-pub fn set_mouse_speed(speed: MouseSpeed) {
-    pads().mouse_speed = speed;
+pub fn set_controls(controls: Controls) {
+    pads().controls = controls;
 }
 
 /// The keys that the controllers press now, and how fast they take the mouse on each axis. Nothing when
@@ -138,13 +119,14 @@ pub fn set_mouse_speed(speed: MouseSpeed) {
 pub fn pressed_keys() -> (Vec<&'static str>, [f32; 2]) {
     let mut pads = pads();
     let (mut pressed, mut mouse) = (Vec::new(), [0.0_f32; 2]);
-    if pads.mode == Mode::Keyboard {
+    if pads.controls.mode == Mode::Keyboard {
         pads.refresh();
+        let Controls { keys, mouse_speed, .. } = pads.controls;
         for pad in pads.all() {
             let new: Vec<_> =
-                pads.keys.pressed(&pad, pads.mouse_speed).into_iter().filter(|key| !pressed.contains(key)).collect();
+                keys.pressed(&pad, mouse_speed).into_iter().filter(|key| !pressed.contains(key)).collect();
             pressed.extend(new);
-            let more = pad.mouse(pads.mouse_speed);
+            let more = pad.mouse(mouse_speed);
             // The fastest of them.
             mouse =
                 std::array::from_fn(|axis| if more[axis].abs() > mouse[axis].abs() { more[axis] } else { mouse[axis] });
@@ -153,19 +135,10 @@ pub fn pressed_keys() -> (Vec<&'static str>, [f32; 2]) {
     (pressed, mouse)
 }
 
-/// Which button of the controller is each one of the joystick, in this game.
-pub fn buttons() -> Buttons {
-    pads().buttons
-}
-
-pub fn set_buttons(buttons: Buttons) {
-    pads().buttons = buttons;
-}
-
 /// The joystick with this number, from zero, as the game sees it. `None` when there is none.
 pub fn joystick(number: u32, asks_cross: bool) -> Option<Joystick> {
     let mut pads = pads();
-    if pads.mode != Mode::Joystick {
+    if pads.controls.mode != Mode::Joystick {
         return None;
     }
     pads.refresh();
@@ -173,7 +146,7 @@ pub fn joystick(number: u32, asks_cross: bool) -> Option<Joystick> {
     let pad = *all.get(number as usize)?;
     pads.is_held &= all.iter().any(Pad::has_button_down);
     let seen = if pads.choosing.is_some() || pads.is_held { Pad::default() } else { pad };
-    Some(seen.joystick(&pads.buttons, asks_cross))
+    Some(seen.joystick(&pads.controls.buttons, asks_cross))
 }
 
 /// Does what the script of a capture asks.

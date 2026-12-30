@@ -1,13 +1,12 @@
 //! `sndPlaySoundA` and `PlaySoundA`: one sound at a time, from a file `.wav` or from the memory of the game.
 
-use wintux_core::bytes::slice;
-use wintux_core::riff::{self, Wanted};
-use wintux_core::sound::{RATE, Voice, WaveFormat};
+use wintux_core::riff;
+use wintux_core::sound::RATE;
+use wintux_core::wave::Wave;
 
 use crate::api::error::{FALSE, TRUE};
 use crate::api::kernel32::{locate_existing, read_path};
 use crate::guest::Address;
-use crate::sound::Announced;
 use crate::state;
 
 const ASYNC: u32 = 0x1;
@@ -36,7 +35,7 @@ pub extern "stdcall" fn snd_play_sound(name: Address, flags: u32) -> i32 {
         return TRUE;
     }
     let data = if flags & MEMORY != 0 { read_memory(name) } else { read_file(name) };
-    let Some(mut announced) = data.and_then(|data| read_wave(&data)) else {
+    let Some(mut announced) = data.and_then(|data| Wave::read(&data)) else {
         state::get().report.add_not_found("winmm.dll: sndPlaySoundA, a sound that cannot be read".to_owned());
         return FALSE;
     };
@@ -63,18 +62,6 @@ fn read_memory(from: Address) -> Option<Vec<u8>> {
     Some(data)
 }
 
-fn read_file(name: Address) -> Option<Vec<u8>> {
+pub fn read_file(name: Address) -> Option<Vec<u8>> {
     locate_existing(&read_path(name).ok()?).ok()?.read().ok()
-}
-
-fn read_wave(data: &[u8]) -> Option<Announced> {
-    let find = |from, name: [u8; 4]| riff::find(data, from, u32::MAX, Wanted::Named(u32::from_le_bytes(name)));
-    let (_, start) = riff::find(data, 0, u32::MAX, Wanted::Riff(u32::from_le_bytes(*b"WAVE")))?;
-    let (format, _) = find(start, *b"fmt ")?;
-    let format = WaveFormat::from_bytes(slice(data, format.data, 16).ok()?.try_into().ok()?)?;
-    let (wave, _) = find(start, *b"data")?;
-    // Some files say that they have more than what is there.
-    let size = wave.size.min(u32::try_from(data.len()).ok()?.checked_sub(wave.data)?);
-    let data = slice(data, wave.data, size).ok()?.to_vec();
-    (size >= format.frame_size()).then(|| Announced { voice: Voice::new(format, size), data })
 }

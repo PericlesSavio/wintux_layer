@@ -9,6 +9,7 @@ mod midi_stream;
 mod mixer;
 mod mmio;
 mod play_sound;
+mod wave_audio;
 mod wave_out;
 
 use std::time::Duration;
@@ -65,6 +66,7 @@ pub fn exports() -> Vec<Export> {
         export("mixerGetControlDetailsA", 12, mixer::no_control as extern "stdcall" fn(_, _, _) -> _),
         export("mixerSetControlDetails", 12, mixer::no_control as extern "stdcall" fn(_, _, _) -> _),
         export("mciGetErrorStringA", 12, cd_audio::mci_get_error_string as extern "stdcall" fn(_, _, _) -> _),
+        export("mciSendCommandW", 16, cd_audio::mci_send_command as extern "stdcall" fn(_, _, _, _) -> _),
         export("mciSendCommandA", 16, cd_audio::mci_send_command as extern "stdcall" fn(_, _, _, _) -> _),
         export("mciSendStringA", 16, mci_string::mci_send_string as extern "stdcall" fn(_, _, _, _) -> _),
         export("mmioAdvance", 12, mmio::mmio_advance as extern "stdcall" fn(_, _, _) -> _),

@@ -1,6 +1,8 @@
 //! The cursors that programs make from a bitmap of one bit for each point, as Windows draws them over the screen.
 
+use crate::bytes::u32_at;
 use crate::pixels::Picture;
+use crate::riff::{self, Wanted};
 
 /// What a point of a cursor does to the point of the screen under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,38 @@ impl Cursor {
         Some(Self { width, height: half, hot, points })
     }
 
+    /// From a `.cur` file, or from the first picture of an `.ani` one, which is not moved. Only of two colors.
+    #[must_use]
+    pub fn from_file(data: &[u8]) -> Option<Self> {
+        const ICON: u32 = u32::from_le_bytes(*b"icon");
+        const PICTURES: u32 = u32::from_le_bytes(*b"fram");
+        const CURSOR: u32 = 2 << 16;
+        const HEADER: u32 = 40;
+        const PALETTE: u32 = 8;
+        let all = u32::try_from(data.len()).ok()?;
+        let data = if let Some((_, inside)) = riff::find(data, 0, all, Wanted::Riff(u32::from_le_bytes(*b"ACON"))) {
+            let (pictures, first) = riff::find(data, inside, all, Wanted::List(PICTURES))?;
+            let (icon, start) = riff::find(data, first, pictures.end(), Wanted::Named(ICON))?;
+            data.get(start as usize..icon.end() as usize)?
+        } else {
+            data
+        };
+        if u32_at(data, 0).ok()? != CURSOR {
+            return None;
+        }
+        let (hot, picture) = (u32_at(data, 10).ok()?, u32_at(data, 18).ok()?);
+        let [width, height, shape] = [4, 8, 12].map(|place| u32_at(data, picture.saturating_add(place)).unwrap_or(0));
+        // One plane, of one bit for each point.
+        if !(1..=256).contains(&width) || !(2..=512).contains(&height) || shape != 0x1_0001 {
+            return None;
+        }
+        // From the lowest row to the highest, the colors and then the mask: the opposite of the other way.
+        let row = width.div_ceil(32) as usize * 4;
+        let rows = data.get(picture.checked_add(HEADER + PALETTE)? as usize..)?.get(..row * height as usize)?;
+        let rows: Vec<u8> = rows.chunks_exact(row).rev().flatten().copied().collect();
+        Self::from_mask(width, height, row, &rows, (hot & 0xFFFF, hot >> 16))
+    }
+
     /// Draws it with its point that points at `x` and `y`. What is outside of the picture is cut.
     pub fn draw(&self, picture: &mut Picture, (x, y): (i32, i32)) {
         let left = i64::from(x) - i64::from(self.hot.0);
@@ -87,5 +121,33 @@ mod tests {
         assert_eq!(picture.colors[0], 0x12_3456 ^ WHITE);
         assert!(Cursor::from_mask(2, 4, 2, &data[..7], (0, 0)).is_none());
         assert!(Cursor::from_mask(2, 3, 2, &data, (0, 0)).is_none());
+    }
+
+    /// A cursor of 32 x 2, whose upper row is painted black and whose lower one stays, in a file `.cur`.
+    fn file() -> Vec<u8> {
+        let mut data = vec![0, 0, 2, 0, 1, 0, 32, 2, 0, 0, 7, 0, 1, 0, 64, 0, 0, 0, 22, 0, 0, 0];
+        for number in [40_u32, 32, 4, 0x1_0001, 0, 0, 0, 0, 0, 0, 0, 0xFF_FFFF, 0, 0, u32::MAX, 0] {
+            data.extend(number.to_le_bytes());
+        }
+        data
+    }
+
+    #[test]
+    fn reads_files_of_cursors() {
+        let data = file();
+        let cursor = Cursor::from_file(&data).expect("a whole file");
+        assert_eq!((cursor.width, cursor.height, cursor.hot), (32, 2, (7, 1)));
+        assert_eq!((cursor.points[0], cursor.points[32]), (Point::Color(BLACK), Point::Clear));
+        // The same one as the picture of a file that moves.
+        let piece = |name: &[u8], inside: &[u8]| {
+            let size = u32::try_from(inside.len()).expect("a small piece");
+            [name, &size.to_le_bytes(), inside].concat()
+        };
+        let pictures = piece(b"LIST", &[&b"fram"[..], &piece(b"icon", &data)].concat());
+        let moving = piece(b"RIFF", &[&b"ACON"[..], &piece(b"anih", &[0; 36]), &pictures].concat());
+        assert_eq!(Cursor::from_file(&moving), Some(cursor));
+        for end in 0..moving.len() {
+            assert_eq!(Cursor::from_file(&moving[..end]), None);
+        }
     }
 }

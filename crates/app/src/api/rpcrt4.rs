@@ -28,7 +28,7 @@ const RPC_S_INVALID_ARG: u32 = 87;
 const RPC_S_INVALID_STRING_UUID: u32 = 1705;
 
 /// A number unlike any other.
-extern "stdcall" fn uuid_create(to: Address) -> u32 {
+pub extern "stdcall" fn uuid_create(to: Address) -> u32 {
     let mut random = [0; 16];
     let read = File::open("/dev/urandom").and_then(|mut source| source.read_exact(&mut random));
     match read.ok().map(|()| to.write(&uuid::from_random(random))) {

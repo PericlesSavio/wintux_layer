@@ -235,6 +235,38 @@ extern "stdcall" fn create_di_bitmap(
     bitmap
 }
 
+/// The points of a picture kept as runs of the same color (`BI_RLE8`), with rows of a whole number of 32 bits.
+fn unpack_runs(packed: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let row = width.next_multiple_of(4);
+    let mut points = vec![0; row * height];
+    let (mut x, mut y) = (0, 0);
+    let mut packed = packed.iter().copied();
+    while let (Some(count), Some(value)) = (packed.next(), packed.next()) {
+        let mut put = |x: &mut usize, value: u8| {
+            if *x < width && y < height {
+                points[y * row + *x] = value;
+            }
+            *x += 1;
+        };
+        match (count, value) {
+            (0, 0) => (x, y) = (0, y + 1),
+            (0, 1) => break,
+            (0, 2) => {
+                let (Some(right), Some(up)) = (packed.next(), packed.next()) else { break };
+                (x, y) = (x + usize::from(right), y + usize::from(up));
+            }
+            (0, count) => {
+                (0..count).map_while(|_| packed.next()).for_each(|value| put(&mut x, value));
+                if count % 2 != 0 {
+                    packed.next();
+                }
+            }
+            (count, value) => (0..count).for_each(|_| put(&mut x, value)),
+        }
+    }
+    points
+}
+
 /// A bitmap from a resource, which is a picture (`BITMAPINFO`) with its points after its colors. Pictures of 1 and 4
 /// bits become of 8 first. The bitmap is as the screen, or, for `keeps_format`, as the picture, with points that the
 /// program can read.
@@ -256,6 +288,12 @@ pub fn bitmap_from_picture(data: &[u8], keeps_format: bool) -> Result<u32, Error
     let points_at = size as usize + (colors + masks) as usize * 4;
     let points = data.get(points_at..).ok_or(bad)?;
     let mut picture = data[..points_at].to_vec();
+    let height = number(8)?;
+    let unpacked = (bits == 8 && compression == 1 && height <= MAX_SIDE).then(|| {
+        picture[16..24].fill(0);
+        unpack_runs(points, width as usize, height as usize)
+    });
+    let points = unpacked.as_deref().unwrap_or(points);
     if matches!(bits, 1 | 4) {
         let row = (width as usize * bits as usize).div_ceil(32) * 4;
         picture[14] = 8;
@@ -460,4 +498,18 @@ extern "stdcall" fn set_di_bits_to_device(
     }
     let drawn = stretch_di_bits(context, x, y, width, height, from_x, from_y, width, height, points, info, usage, COPY);
     if drawn == 0 { 0 } else { count }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unpack_runs;
+
+    #[test]
+    fn unpacks_runs_of_colors() {
+        // A run, letters as they are with one byte of padding, a jump, and the end.
+        let packed = [3, 7, 0, 0, 0, 3, 1, 2, 3, 0, 0, 2, 0, 1, 1, 9, 0, 1, 5, 5];
+        assert_eq!(unpack_runs(&packed, 4, 3), [7, 7, 7, 0, 1, 2, 3, 0, 0, 0, 0, 9]);
+        // What does not fit is left out, and a cut picture is not an error.
+        assert_eq!(unpack_runs(&[200, 1, 0, 0, 0, 9, 4], 2, 1), [1, 1, 0, 0]);
+    }
 }

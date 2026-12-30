@@ -6,8 +6,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use wintux_core::controller::ChosenControls;
 use wintux_core::input;
-use wintux_core::pad::{Buttons, Keys, Mode, MouseSpeed};
 use wintux_core::settings::read_volume;
 
 use crate::capture::{Capture, Script};
@@ -17,7 +17,9 @@ Usage: wintux
        wintux GAME.EXE [ARGUMENT]...
        wintux OPTION
 
-Runs 32-bit Windows games on Linux. The list of the ones that were tested is in docs/COMPATIBILITY.md, in the source.
+Runs Windows games on Linux. The list of the ones that were tested is in docs/COMPATIBILITY.md, in the source.
+'--cd' and '--report' do not work with games of Windows 3.x (16 bits). They are inside the window or, by a choice in the
+menu, have their own windows on the desktop.
 The game sees its own folder as drive C:. Without a game, a window opens with the ones that were already played, where
 one can be chosen and its options changed.
 The options to run a game may also come after it. The other arguments, and all of them after '--', are for the game.
@@ -65,11 +67,8 @@ pub struct Options {
     pub hide_pointer: Option<bool>,
     /// Whether how fast the game goes is shown over it, as chosen in the menu.
     pub show_performance: Option<bool>,
-    /// What the controllers are for the game, the buttons of its joystick and the keys, as chosen in the menu.
-    pub controller: Option<Mode>,
-    pub controller_buttons: Option<Buttons>,
-    pub controller_keys: Option<Keys>,
-    pub controller_mouse: Option<MouseSpeed>,
+    /// How the controllers are in the game, as chosen in the menu.
+    pub controls: ChosenControls,
     /// Only together with something that can be saved.
     pub save: bool,
     pub capture: Option<Capture>,

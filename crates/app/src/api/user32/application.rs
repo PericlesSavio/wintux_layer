@@ -1,7 +1,9 @@
 //! What the libraries of windows of whole applications, such as the installers, ask of the desktop. Nothing here
 //! draws: what would be seen is noted in the report.
 
-use super::{exists, get_dc, send_message, wide};
+use super::painting::get_dc;
+use super::queue::send_message;
+use super::{exists, wide};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export, gdi32};
 use crate::guest::Address;

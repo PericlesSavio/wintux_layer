@@ -1,11 +1,17 @@
 //! Calculations with rectangles, which are left, top, right and bottom.
 
 use crate::api::error::{Error, success};
-use crate::api::{Export, export};
+use crate::api::{Export, export, gdi32};
 use crate::guest::{Address, BadAddress};
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("FillRect", 12, fill_rect as extern "stdcall" fn(_, _, _) -> _),
+        export("FrameRect", 12, frame_rect as extern "stdcall" fn(_, _, _) -> _),
+        export("InvertRect", 8, invert_rect as extern "stdcall" fn(_, _) -> _),
+        export("PtInRect", 12, is_in_rect as extern "stdcall" fn(_, _, _) -> _),
+        export("SetRect", 20, set_rect as extern "stdcall" fn(_, _, _, _, _) -> _),
+        export("OffsetRect", 12, offset_rect as extern "stdcall" fn(_, _, _) -> _),
         export("CopyRect", 8, copy_rect as extern "stdcall" fn(_, _) -> _),
         export("EqualRect", 8, equal_rect as extern "stdcall" fn(_, _) -> _),
         export("InflateRect", 12, inflate_rect as extern "stdcall" fn(_, _, _) -> _),
@@ -96,4 +102,69 @@ extern "stdcall" fn subtract_rect(to: Address, first: Address, second: Address) 
             _ => [left, top, right, bottom],
         }
     })
+}
+
+/// The left and the top edges are inside; the other ones are not.
+extern "stdcall" fn is_in_rect(rectangle: Address, x: i32, y: i32) -> i32 {
+    rectangle
+        .read_numbers()
+        .is_ok_and(|edges| {
+            let [left, top, right, bottom] = edges.map(u32::cast_signed);
+            (left..right).contains(&x) && (top..bottom).contains(&y)
+        })
+        .into()
+}
+
+extern "stdcall" fn set_rect(to: Address, left: i32, top: i32, right: i32, bottom: i32) -> i32 {
+    success(to.write_numbers(&[left, top, right, bottom].map(i32::cast_unsigned)).map_err(Error::from))
+}
+
+extern "stdcall" fn offset_rect(rect: Address, x: i32, y: i32) -> i32 {
+    let moved = rect.read_numbers().map(|[left, top, right, bottom]| {
+        let by = [x, y, x, y];
+        [left, top, right, bottom]
+            .map(u32::cast_signed)
+            .iter()
+            .zip(by)
+            .map(|(side, by)| side.wrapping_add(by))
+            .collect::<Vec<_>>()
+    });
+    success(
+        moved
+            .and_then(|sides| rect.write_numbers(&sides.into_iter().map(i32::cast_unsigned).collect::<Vec<_>>()))
+            .map_err(Error::from),
+    )
+}
+
+pub(super) extern "stdcall" fn fill_rect(context: u32, rect: Address, brush: u32) -> i32 {
+    let fill = || {
+        let rect = rect.read_numbers::<4>()?.map(u32::cast_signed);
+        gdi32::fill_rect(context, rect, brush)
+    };
+    success(fill())
+}
+
+/// The edge of a rectangle, one dot wide.
+extern "stdcall" fn frame_rect(context: u32, rect: Address, brush: u32) -> i32 {
+    let frame = || {
+        let [left, top, right, bottom] = rect.read_numbers::<4>()?.map(u32::cast_signed);
+        for side in [
+            [left, top, right, top + 1],
+            [left, bottom - 1, right, bottom],
+            [left, top, left + 1, bottom],
+            [right - 1, top, right, bottom],
+        ] {
+            gdi32::fill_rect(context, side, brush)?;
+        }
+        Ok(())
+    };
+    success(frame())
+}
+
+pub(super) extern "stdcall" fn invert_rect(context: u32, rect: Address) -> i32 {
+    let invert = || {
+        let rect = rect.read_numbers::<4>()?.map(u32::cast_signed);
+        gdi32::invert_rect(context, rect)
+    };
+    success(invert())
 }

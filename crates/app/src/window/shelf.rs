@@ -276,10 +276,8 @@ impl Window {
             hide_pointer: profile.hide_pointer == Some(true),
             show_performance: profile.show_performance == Some(true),
             disc_in_registry: profile.disc_in_registry == Some(true),
-            controller: profile.controller.unwrap_or_default(),
-            buttons: profile.controller_buttons.unwrap_or_default(),
-            pad_keys: profile.controller_keys.unwrap_or_default(),
-            mouse_speed: profile.controller_mouse.unwrap_or_default(),
+            win16_inside: self.menu.win16_inside,
+            controls: profile.controls.complete(),
             keys: self.shortcuts.keys,
         }
     }
@@ -467,7 +465,7 @@ impl Window {
             (texts.screen_is, if profile.window == Some(false) { texts.full_screen } else { texts.in_window }.into()),
             (texts.pointer_is, yes_or_no(profile.hide_pointer == Some(true))),
             (texts.performance_is, yes_or_no(profile.show_performance == Some(true))),
-            (texts.controller_is, texts.mode_name(profile.controller.unwrap_or_default()).to_owned()),
+            (texts.controller_is, texts.mode_name(profile.controls.mode.unwrap_or_default()).to_owned()),
             (texts.disc_in_registry, yes_or_no(profile.disc_in_registry == Some(true))),
         ];
         shelf.grid.details = Some(lines.map(|(label, value)| (label.to_owned(), value)).into());

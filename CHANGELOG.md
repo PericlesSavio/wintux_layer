@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.0 - 2026-12-30
+
+- Games whose windows are the ones of Windows, with boxes that they draw by themselves, are shown: windows with frames,
+  one over the other, that are moved, and buttons, texts, lists, boxes to write in and boxes with choices. Only a game
+  with a library that has boxes with no title and with such buttons is opened in this way: the others go on as before.
+- The boxes of Windows for texts with fonts and colors (`RICHEDIT`) show their text, to be read.
+- The cursors that a game has in files of two colors are shown. The ones that move stay still.
+- Programs can ask about the shape and the measures of the letters of a TrueType font (`GetGlyphOutline`).
+- Pictures packed in runs of the same color, in the resources of a program, are read.
+- Films in Indeo 4 are shown, by Video for Windows, by the commands of MCI and by DirectShow. A game may also ask those
+  commands for the window of a film and its size.
+- Sounds in files `.wav` are played by the commands of MCI, several at the same time.
+- Outpost 2: Divided Destiny is playable, with its films and its music.
+- The Reap no longer runs three times too fast during the missions.
+- Games of Windows 3.x (16 bits) open too, inside the window of WinTux Layer or, without **Windows 3.x games in this
+  window** in the menu **Game** or in the settings, with each of their windows on the desktop. When such a game ends,
+  the window where it was chosen comes back. Castle of the Winds, Indiana Jones and his Desktop Adventures,
+  JezzBall, Sid Meier's Civilization for Windows, Sid Meier's Colonization, SimAnt, SimCity for Windows, SimFarm and
+  SimTower are the first ones, and the icons of such games are in the grid. This is experimental.
+- `--cd` works with the games of Windows 3.x too, with the music of the disc: the image has to be in a folder with the
+  files of the disc.
+- Screen savers of Windows 3.x (`.SCR`) open in a window. Their first picture stays for 5 seconds, as it was only there
+  while the disk was read, and Space skips a scene. Johnny Castaway was tested: after some skips, its next scene may not
+  come.
+- What 16-bit programs draw with a clipping region takes less time.
+- The segments of 16-bit programs take few calls of `modify_ldt`: one that is already right is not written again, and
+  freed selectors are reused before new ones. `--check` makes none.
+
 ## 0.6.0 - 2026-12-29
 
 - Direct3D of DirectX 5, with its devices, textures and states.

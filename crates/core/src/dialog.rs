@@ -160,6 +160,115 @@ pub fn read(data: &[u8]) -> Result<Template, OutOfBounds> {
     Ok(Template { style: box_style, title, items })
 }
 
+/// All that a template says, for a box that is made of windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Whole {
+    pub style: u32,
+    pub extended_style: u32,
+    /// Left, top, width and height, in units that follow the size of the letters.
+    pub place: [i16; 4],
+    pub class: ClassName,
+    pub title: String,
+    /// The size in points, the weight and the name.
+    pub font: Option<(u16, u16, String)>,
+    pub controls: Vec<Control>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Control {
+    pub style: u32,
+    pub extended_style: u32,
+    pub id: u32,
+    pub place: [i16; 4],
+    pub class: ClassName,
+    pub text: ClassName,
+}
+
+/// A class, or what is in a control: a text, or the number of something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClassName {
+    Number(u16),
+    Text(String),
+}
+
+impl From<Name> for ClassName {
+    fn from(name: Name) -> Self {
+        match name {
+            Name::Number(number) => Self::Number(number),
+            Name::Text(text) => Self::Text(text),
+        }
+    }
+}
+
+impl Whole {
+    /// Whether the program draws the whole box by itself: its buttons, and the frame, as it is a window of its own with
+    /// no title. Boxes with a title and one such button are common, as the options in the extensions of Clickteam.
+    #[must_use]
+    pub fn is_drawn_by_program(&self) -> bool {
+        const OWN: u32 = 0xB;
+        const CHILD: u32 = 0x4000_0000;
+        const TITLE: u32 = 0x00C0_0000;
+        if self.style & CHILD != 0 || self.style & TITLE == TITLE {
+            return false;
+        }
+        let is_button = |class: &ClassName| match class {
+            ClassName::Number(number) => *number == BUTTON,
+            ClassName::Text(text) => text.eq_ignore_ascii_case("button"),
+        };
+        self.controls.iter().any(|control| control.style & 0xF == OWN && is_button(&control.class))
+    }
+}
+
+/// Reads all of a template.
+pub fn read_whole(data: &[u8]) -> Result<Whole, OutOfBounds> {
+    let mut reader = Reader { data, at: 0 };
+    let is_extended = bytes::u32_at(data, 0)? == 0xFFFF_0001;
+    let styles = |reader: &mut Reader| -> Result<(u32, u32), OutOfBounds> {
+        if is_extended {
+            reader.skip(4)?;
+            let extended_style = reader.u32()?;
+            Ok((reader.u32()?, extended_style))
+        } else {
+            Ok((reader.u32()?, reader.u32()?))
+        }
+    };
+    let place = |reader: &mut Reader| -> Result<[i16; 4], OutOfBounds> {
+        let mut place = [0; 4];
+        for side in &mut place {
+            *side = reader.u16()?.cast_signed();
+        }
+        Ok(place)
+    };
+    if is_extended {
+        reader.skip(4)?;
+    }
+    let (style, extended_style) = styles(&mut reader)?;
+    let count = reader.u16()?;
+    let size = place(&mut reader)?;
+    let (_menu, class, title) = (reader.name()?, reader.name()?, reader.name()?.text());
+    let mut font = None;
+    if style & WITH_FONT != 0 {
+        let points = reader.u16()?;
+        let weight = if is_extended { reader.u16()? } else { 400 };
+        if is_extended {
+            reader.skip(2)?;
+        }
+        font = Some((points, weight, reader.name()?.text()));
+    }
+    let mut controls = Vec::new();
+    for _ in 0..count {
+        reader.align();
+        let (style, extended_style) = styles(&mut reader)?;
+        let place = place(&mut reader)?;
+        let id = if is_extended { reader.u32()? } else { u32::from(reader.u16()?) };
+        let (class, text) = (reader.name()?.into(), reader.name()?.into());
+        let extra = reader.u16()?;
+        reader.skip(u32::from(extra))?;
+        controls.push(Control { style, extended_style, id, place, class, text });
+    }
+    Ok(Whole { style, extended_style, place: size, class: class.into(), title, font, controls })
+}
+
 fn button(style: u32) -> Kind {
     match style & 0xF {
         0 => Kind::Button { is_default: false },
@@ -288,5 +397,28 @@ mod tests {
             data.truncate(random.below(u32::try_from(data.len()).unwrap() + 1) as usize);
             let _ = read(&data);
         });
+    }
+
+    #[test]
+    fn reads_all_of_a_box() {
+        const OWN: u32 = 0x5000_000B;
+        let mut data = template(&[(0x5000_0000, 5, 0x82, "Name:"), (OWN, 6, 0x80, "Save")]);
+        let whole = read_whole(&data).expect("a whole box");
+        assert_eq!((whole.title.as_str(), whole.controls.len()), ("Data File Error", 2));
+        assert_eq!(whole.font.as_ref().map(|(points, _, name)| (*points, name.as_str())), Some((8, "MS Sans Serif")));
+        let save = &whole.controls[1];
+        assert_eq!((save.id, &save.class, &save.text), (6, &ClassName::Number(0x80), &ClassName::Text("Save".into())));
+        let is_drawn = |data: &[u8]| read_whole(data).expect("a whole box").is_drawn_by_program();
+        let mut usual = template(&[(0x5000_0000, 5, 0x82, "Name:"), (0x5000_0001, 6, 0x80, "Save")]);
+        // Of its own without a title, with a title, and inside another one.
+        for (style, expected) in [(0x8200_0040_u32, true), (0x90C0_00C0, false), (0x4000_0040, false)] {
+            data[..4].copy_from_slice(&style.to_le_bytes());
+            usual[..4].copy_from_slice(&style.to_le_bytes());
+            assert_eq!(is_drawn(&data), expected, "{style:#x}");
+            assert!(!is_drawn(&usual), "{style:#x}");
+        }
+        for end in 0..data.len() {
+            let _ = read_whole(&data[..end]);
+        }
     }
 }

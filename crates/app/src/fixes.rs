@@ -1,6 +1,8 @@
-//! Mistakes of a game that Windows hid, because it had something that we do not have.
+//! Mistakes of a game that Windows hid, because it had something that we do not have, or because computers were slow.
 
 #![deny(unsafe_code)]
+
+use std::sync::OnceLock;
 
 use crate::guest::Address;
 
@@ -24,6 +26,24 @@ pub fn continue_at(instruction: u32, table: u32) -> Option<u32> {
 fn is_syndicate() -> bool {
     let mut code = [0; SYNDICATE_CODE.len()];
     Address(SYNDICATE_READS).read(&mut code).is_ok() && code == SYNDICATE_CODE
+}
+
+/// The Reap moves everything a step for each hundredth of a second that has passed, but never less than one step for
+/// each picture. This is the end of that loop: count the hundredth, then go back if there is another one.
+const REAP_STEP: u32 = 0x0042_2D5A;
+const REAP_CODE: [u8; 21] = [
+    0x83, 0x05, 0xA4, 0x66, 0x56, 0x00, 0x0A, 0xE8, 0xEA, 0xAD, 0x00, 0x00, 0x4E, 0x85, 0xF6, 0x0F, 0x8F, 0x5C, 0xFF,
+    0xFF, 0xFF,
+];
+
+/// Whether the game draws as many pictures as it can and then runs too fast, so that each one has to wait for the
+/// screen. The computers of its time were slow enough.
+pub fn draws_too_fast() -> bool {
+    static IS_REAP: OnceLock<bool> = OnceLock::new();
+    *IS_REAP.get_or_init(|| {
+        let mut code = [0; REAP_CODE.len()];
+        Address(REAP_STEP).read(&mut code).is_ok() && code == REAP_CODE
+    })
 }
 
 /// Whether a message of the game only tells of what is fixed here, so that there is no reason to show it: Syndicate

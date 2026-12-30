@@ -6,13 +6,16 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wintux_core::text::{decode, encode};
 
-use super::{exists, move_window, set_active_window, thread, uses_direct_draw};
+use super::focus::set_active_window;
+use super::painting::uses_direct_draw;
+use super::places::move_window;
+use super::{exists, frames, thread};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export};
 use crate::call::call_game;
 use crate::guest::Address;
 use crate::messages::{
-    Message, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    Message, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_DISABLED,
 };
 use crate::state;
 
@@ -113,11 +116,18 @@ extern "stdcall" fn get_input_state() -> i32 {
 
 /// No window fills the screen by a button of its frame, because there are no frames.
 extern "stdcall" fn is_zoomed(window: u32) -> i32 {
+    if frames::is_whole() {
+        const MAXIMIZED: u32 = 3;
+        return state::get().windows().get(window).is_some_and(|window| window.whole.shown_as == MAXIMIZED).into();
+    }
     success(exists(window));
     FALSE
 }
 
 extern "stdcall" fn is_window_enabled(window: u32) -> i32 {
+    if frames::is_whole() {
+        return state::get().windows().get(window).is_some_and(|window| window.style & WS_DISABLED == 0).into();
+    }
     success(exists(window))
 }
 
@@ -150,6 +160,17 @@ extern "stdcall" fn enum_windows(function: u32, user: u32) -> i32 {
 
 /// `WINDOWPLACEMENT`: its size, flags, how it is shown, two points that only icons use and its rectangle.
 extern "stdcall" fn get_window_placement(window: u32, to: Address) -> i32 {
+    if frames::is_whole() {
+        let found = state::get().windows().get(window).map(|window| {
+            let place = [window.x, window.y, window.width, window.height];
+            if window.whole.shown_as == 0 { (1, place) } else { (window.whole.shown_as, window.whole.restored) }
+        });
+        return success(found.ok_or(Error::INVALID_WINDOW_HANDLE).and_then(|(shown, [x, y, width, height])| {
+            const NONE: u32 = u32::MAX;
+            let [left, top, right, bottom] = [x, y, x + width, y + height].map(i32::cast_unsigned);
+            Ok(to.write_numbers(&[44, 0, shown, NONE, NONE, NONE, NONE, left, top, right, bottom])?)
+        }));
+    }
     const SIZE: u32 = 44;
     const NORMAL: u32 = 1;
     const NONE: u32 = u32::MAX;
@@ -163,11 +184,35 @@ extern "stdcall" fn get_window_placement(window: u32, to: Address) -> i32 {
 extern "stdcall" fn set_window_placement(window: u32, from: Address) -> i32 {
     let Ok(numbers) = from.read_numbers::<11>() else { return success(Err(Error::NOACCESS)) };
     let [.., left, top, right, bottom] = numbers.map(u32::cast_signed);
+    if frames::is_whole() {
+        const QUIET: u32 = 0x14;
+        const MAXIMIZED: u32 = 3;
+        let place = [left, top, right.wrapping_sub(left), bottom.wrapping_sub(top)];
+        frames::set_place(window, 0, place, QUIET);
+        frames::show(window, numbers[2]);
+        if let Some(window) = state::get().windows().get(window).filter(|window| window.whole.shown_as == MAXIMIZED) {
+            window.whole.restored = place;
+        }
+        return TRUE;
+    }
     move_window(window, left, top, right.wrapping_sub(left), bottom.wrapping_sub(top), TRUE)
 }
 
 /// All of the window or nothing, as our windows are painted as a whole. Returns whether it has to be painted.
 extern "stdcall" fn get_update_rect(window: u32, to: Address, _erase: i32) -> i32 {
+    if frames::is_whole() {
+        let part = {
+            let mut windows = state::get().windows();
+            let whole =
+                windows.inner_place(window).map(|[left, top, right, bottom]| [0, 0, right - left, bottom - top]);
+            let window = windows.get(window).filter(|window| window.needs_paint);
+            window.and_then(|window| window.whole.update).or(whole.filter(|_| false))
+        };
+        if to != Address(0) {
+            let _ = to.write_numbers(&part.unwrap_or([0; 4]).map(i32::cast_unsigned));
+        }
+        return part.is_some().into();
+    }
     let found = state::get()
         .windows()
         .get(window)
@@ -181,12 +226,32 @@ extern "stdcall" fn get_update_rect(window: u32, to: Address, _erase: i32) -> i3
 }
 
 /// Asks to paint a window, and paints it at once when the flags say so.
-extern "stdcall" fn redraw_window(window: u32, _rect: Address, _region: u32, flags: u32) -> i32 {
+extern "stdcall" fn redraw_window(window: u32, rect: Address, _region: u32, flags: u32) -> i32 {
+    if frames::is_whole() && window != 0 && window != DESKTOP {
+        const ERASE: u32 = 0x4;
+        const NOW: u32 = 0x100;
+        const FRAME: u32 = 0x400;
+        if flags & 1 != 0 {
+            let part = if rect == Address(0) { None } else { rect.read_numbers().ok() };
+            frames::invalidate(window, part.map(|part| part.map(u32::cast_signed)), flags & ERASE != 0);
+            if flags & FRAME != 0
+                && let Some(window) = state::get().windows().get(window)
+            {
+                window.whole.needs_frame = true;
+            }
+        } else if flags & 8 != 0 {
+            frames::validate(window);
+        }
+        if flags & NOW != 0 {
+            frames::update(window);
+        }
+        return TRUE;
+    }
     const INVALIDATE: u32 = 0x1;
     const VALIDATE: u32 = 0x8;
     const UPDATE_NOW: u32 = 0x100;
     if window == 0 || window == DESKTOP {
-        super::paint_all();
+        super::painting::paint_all();
         return TRUE;
     }
     let needs_paint = {
@@ -200,7 +265,7 @@ extern "stdcall" fn redraw_window(window: u32, _rect: Address, _region: u32, fla
         window.needs_paint
     };
     if needs_paint && flags & UPDATE_NOW != 0 {
-        super::send(window, WM_PAINT, 0, 0);
+        super::queue::send(window, WM_PAINT, 0, 0);
     }
     TRUE
 }
@@ -210,7 +275,7 @@ extern "stdcall" fn redraw_window(window: u32, _rect: Address, _region: u32, fla
 extern "stdcall" fn map_window_points(from: u32, to: u32, points: Address, count: u32) -> u32 {
     let corner = |window: u32| {
         let is_screen = window == 0 || window == DESKTOP || uses_direct_draw();
-        let place = if is_screen { None } else { state::get().windows().place(window) };
+        let place = if is_screen { None } else { state::get().windows().inner_place(window) };
         place.map_or((0, 0), |[left, top, _, _]| (left, top))
     };
     let (from, to) = (corner(from), corner(to));
@@ -248,7 +313,7 @@ const MOUSE_HOOK: i32 = 7;
 
 pub extern "stdcall" fn set_windows_hook(kind: i32, function: u32, _module: u32, thread: u32) -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(0x0300_0000);
-    if ![WINDOWS_HOOK, KEYBOARD_HOOK, MOUSE_HOOK].contains(&kind) {
+    if ![WINDOWS_HOOK, KEYBOARD_HOOK, MOUSE_HOOK, -1].contains(&kind) {
         state::get().report.add_not_found(format!("user32.dll: SetWindowsHookExA of the kind {kind}"));
     }
     let handle = NEXT.fetch_add(4, Ordering::Relaxed);
@@ -307,6 +372,13 @@ pub fn tell_hook_of_input(message: Message, is_removed: bool) -> Result<bool, Er
         }
         _ => Ok(true),
     }
+}
+
+/// Tells the last hook of this thread about a message that a dialog box is going to receive (`WH_MSGFILTER`). Returns
+/// whether the hook took it.
+pub fn tell_hook_of_box(message: Address) -> bool {
+    const MESSAGE_HOOK: i32 = -1;
+    last_hook(MESSAGE_HOOK).is_some_and(|function| call_game(function, [0, 0, message.0]) != 0)
 }
 
 /// Tells the last hook of this thread that a window is being made, before the window itself hears of it. `details` is

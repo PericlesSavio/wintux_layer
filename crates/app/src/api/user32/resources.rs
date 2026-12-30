@@ -3,7 +3,7 @@
 use wintux_core::resources::{self, Name};
 use wintux_core::text;
 
-use super::send;
+use super::queue::send;
 use crate::api::error::{Error, FALSE, TRUE, value_or};
 use crate::api::kernel32::{find_resource, read_name, resource_data};
 use crate::api::{Export, export};

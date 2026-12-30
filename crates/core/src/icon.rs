@@ -1,5 +1,6 @@
 //! The icon of a program, from its file: the first one, which is the one that Windows shows. Layouts from Microsoft's
-//! "PE Format" and from its documentation of `GRPICONDIR` and `BITMAPINFOHEADER`.
+//! "PE Format", from its documentation of `GRPICONDIR` and `BITMAPINFOHEADER` and, for programs of 16 bits, from "Executable-File
+//! Header Format" of Windows 3.1.
 
 use crate::bytes::{u16_at, u32_at};
 use crate::resources;
@@ -41,6 +42,9 @@ pub fn of_program(read: impl Fn(u64, usize) -> Option<Vec<u8>>) -> Option<Icon> 
     let start = read(0, 0x40)?;
     let headers = u32_at(&start, 0x3C).ok()?;
     let headers = read(headers.into(), HEADERS)?;
+    if headers.starts_with(b"NE") {
+        return of_win16(&read, u32_at(&start, 0x3C).ok()?, &headers);
+    }
     let is_32_bits = u32_at(&headers, 0) == Ok(0x4550) && u16_at(&headers, 24) == Ok(0x10B);
     let root = u32_at(&headers, RESOURCES).ok().filter(|&root| is_32_bits && root != 0)?;
     let count = u32::from(u16_at(&headers, 6).ok()?);
@@ -57,6 +61,43 @@ pub fn of_program(read: impl Fn(u64, usize) -> Option<Vec<u8>>) -> Option<Icon> 
     };
     let group = part(resources::find_first(root, resources::ICONS, four)?)?;
     let icon = |number| part(resources::find(root, resources::ICON, number, four)?).and_then(from_bitmap);
+    best_of(group, icon)
+}
+
+/// The same for a program of 16 bits, whose table of resources has the place of each one in the file.
+fn of_win16(read: impl Fn(u64, usize) -> Option<Vec<u8>>, start: u32, headers: &[u8]) -> Option<Icon> {
+    const LARGEST_TABLE: usize = 0x1_0000;
+    /// Before the names of its own, the kinds have this bit in their numbers.
+    const IS_NUMBER: u16 = 0x8000;
+    let table = read(u64::from(start) + u64::from(u16_at(headers, 0x24).ok()?), LARGEST_TABLE)?;
+    let shift = u32::from(u16_at(&table, 0).ok()?);
+    // The kind, the number, the place and the size of each one.
+    let mut all = Vec::new();
+    let mut at = 2;
+    while let Ok(kind) = u16_at(&table, at)
+        && kind != 0
+    {
+        let count = u32::from(u16_at(&table, at + 2).ok()?);
+        at += 8;
+        for entry in (0..count).map(|index| at + index * 12) {
+            let field = |field| u16_at(&table, entry + field).ok();
+            let (Some(place), Some(size), Some(number)) = (field(0), field(2), field(6)) else { break };
+            all.push((kind, number, u64::from(place).checked_shl(shift)?, usize::from(size).checked_shl(shift)?));
+        }
+        at += count * 12;
+    }
+    let part = |kind: u32, number: Option<u32>| {
+        let is_it = |one: &&(u16, u16, _, _)| {
+            u32::from(one.0 ^ IS_NUMBER) == kind && number.is_none_or(|number| u32::from(one.1 ^ IS_NUMBER) == number)
+        };
+        let &(_, _, place, size) = all.iter().find(is_it)?;
+        read(place, size.min(LARGEST_SECTION as usize))
+    };
+    best_of(&part(resources::ICONS, None)?, |number| from_bitmap(&part(resources::ICON, Some(number))?))
+}
+
+/// The first one of a list that can be read and has something to see.
+fn best_of(group: &[u8], icon: impl Fn(u32) -> Option<Icon>) -> Option<Icon> {
     best_first(group).into_iter().filter_map(icon).find(|icon| icon.dots.iter().any(|dot| dot.1 != 0))
 }
 
@@ -232,6 +273,24 @@ mod tests {
         data
     }
 
+    /// The same of 16 bits.
+    fn win16_program() -> Vec<u8> {
+        let mut data = vec![0; 0x200];
+        let mut put = |at: usize, words: &[u16]| {
+            let bytes = words.iter().flat_map(|word| word.to_le_bytes());
+            data.iter_mut().skip(at).zip(bytes).for_each(|(to, byte)| *to = byte);
+        };
+        put(0x3C, &[0x40]);
+        put(0x40, &[u16::from_le_bytes(*b"NE")]);
+        put(0x40 + 0x24, &[0x40]);
+        // Places and sizes in pieces of 16 bytes.
+        put(0x80, &[4, 0x8003, 1, 0, 0, 0x12, 6, 0, 0x8007, 0, 0, 0x800E, 1, 0, 0, 0x10, 2, 0, 0x8100, 0, 0, 0]);
+        data[0x100..0x114].copy_from_slice(&[0, 0, 1, 0, 1, 0, 2, 2, 4, 0, 1, 0, 4, 0, 72, 0, 0, 0, 7, 0]);
+        let icon = four_bits();
+        data[0x120..0x120 + icon.len()].copy_from_slice(&icon);
+        data
+    }
+
     fn read_from(data: &[u8]) -> Option<Icon> {
         of_program(|start, size| {
             let start = usize::try_from(start).ok()?;
@@ -243,20 +302,22 @@ mod tests {
     #[test]
     fn icon_is_found_in_a_program() {
         assert_eq!(read_from(&program()).unwrap().dots, EXPECTED);
+        assert_eq!(read_from(&win16_program()).unwrap().dots, EXPECTED);
         assert_eq!(read_from(b"MZ"), None);
         assert_eq!(read_from(&[]), None);
     }
 
     #[test]
     fn damaged_programs_are_only_refused() {
-        let program = program();
-        for_each_seed(3000, |random| {
-            let mut data = program.clone();
-            for _ in 0..4 {
-                let at = random.below(u32::try_from(data.len()).unwrap()) as usize;
-                data[at] = random.byte();
-            }
-            let _ = read_from(&data);
-        });
+        for program in [program(), win16_program()] {
+            for_each_seed(3000, |random| {
+                let mut data = program.clone();
+                for _ in 0..4 {
+                    let at = random.below(u32::try_from(data.len()).unwrap()) as usize;
+                    data[at] = random.byte();
+                }
+                let _ = read_from(&data);
+            });
+        }
     }
 }

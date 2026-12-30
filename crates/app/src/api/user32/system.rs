@@ -1,5 +1,6 @@
 //! What the system is like for all programs: its colors and its settings.
 
+use super::frames;
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::kernel32::global_add_atom;
 use crate::api::{Export, export, gdi32};
@@ -8,6 +9,7 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("GetSystemMetrics", 4, get_system_metrics as extern "stdcall" fn(_) -> _),
         export("RegisterHotKey", 16, register_hot_key as extern "stdcall" fn(_, _, _, _) -> _),
         export("UnregisterHotKey", 8, unregister_hot_key as extern "stdcall" fn(_, _) -> _),
         export("WindowFromDC", 4, window_from_dc as extern "stdcall" fn(_) -> _),
@@ -130,4 +132,31 @@ extern "stdcall" fn get_keyboard_type(what: i32) -> i32 {
 /// In milliseconds, as Windows comes.
 extern "stdcall" fn caret_blink_time() -> u32 {
     530
+}
+
+extern "stdcall" fn get_system_metrics(index: i32) -> i32 {
+    let mode = state::get().display().mode;
+    match index {
+        // The screen, and the inside and the whole of a window that fills it.
+        0 | 16 | 61 => mode.width.cast_signed(),
+        1 | 17 | 62 => mode.height.cast_signed(),
+        // The title, the menu and the frame of a window, which ours do not have; and whether Windows is the version for
+        // finding defects.
+        // The bars that move what a window shows, and an icon.
+        2 | 3 => 16,
+        11 | 12 => 32,
+        4 if frames::is_whole() => 19,
+        5 | 6 if frames::is_whole() => 1,
+        7 | 8 if frames::is_whole() => 3,
+        32 | 33 if frames::is_whole() => 4,
+        45 | 46 if frames::is_whole() => 2,
+        13 | 14 => 32,
+        49 | 50 => 16,
+        30 | 31 | 51..=53 => 18,
+        4..=8 | 15 | 22 | 32 | 33 => 0,
+        _ => {
+            state::get().report.add_not_found(format!("GetSystemMetrics {index}"));
+            0
+        }
+    }
 }

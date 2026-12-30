@@ -158,6 +158,11 @@ impl Notice {
         Self { window, number: MM_MCINOTIFY, first: how, second: device }
     }
 
+    /// The same, of a device that ended in another way.
+    pub const fn ending(self, how: u32) -> Self {
+        Self { first: how, ..self }
+    }
+
     pub fn post(self) {
         let Self { window, number, first, second } = self;
         let mut windows = state::get().windows();

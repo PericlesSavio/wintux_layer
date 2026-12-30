@@ -1,11 +1,12 @@
 //! The box over the game where its settings are changed, a page for each subject. Nothing is used before it is saved: it
 //! only has the values, draws them, and says what a click or a key did.
 
+use crate::controller::Controls;
 use crate::font::{LETTER_HEIGHT, LETTER_WIDTH};
 use crate::input::{self, Button, Key, Modifiers};
 use crate::keys::{self, Combo, Keys, Name};
 use crate::menu::{BACKGROUND, CHOSEN, FAINT, LETTERS, Place, Shape, Texts, paint, shorten, text_width};
-use crate::pad::{self, Buttons, COUNT, Keys as PadKeys, Mode, MouseSpeed, Press};
+use crate::pad::{self, COUNT, Mode, MouseSpeed, Press};
 use crate::pad_picture;
 use crate::pixels::Picture;
 
@@ -18,10 +19,9 @@ pub struct Values {
     pub hide_pointer: bool,
     pub show_performance: bool,
     pub disc_in_registry: bool,
-    pub controller: Mode,
-    pub buttons: Buttons,
-    pub pad_keys: PadKeys,
-    pub mouse_speed: MouseSpeed,
+    /// The games of Windows 3.x are inside the window, which is the same for all of them.
+    pub win16_inside: bool,
+    pub controls: Controls,
     /// Of the shortcuts, which are the same in all the games.
     pub keys: Keys,
 }
@@ -34,10 +34,8 @@ impl Default for Values {
             hide_pointer: false,
             show_performance: false,
             disc_in_registry: false,
-            controller: Mode::default(),
-            buttons: Buttons::default(),
-            pad_keys: PadKeys::default(),
-            mouse_speed: MouseSpeed::default(),
+            win16_inside: true,
+            controls: Controls::default(),
             keys: Keys::default(),
         }
     }
@@ -72,6 +70,7 @@ enum Part {
     Pointer,
     Performance,
     DiscInRegistry,
+    Win16Inside,
     Mode(Mode),
     /// A button of the joystick or, for the keyboard, one of the controller, from zero.
     Button(u8),
@@ -102,6 +101,8 @@ pub struct SettingsBox {
     /// The game that this is of. `None` is for the ones without settings.
     game: Option<String>,
     disc: Option<String>,
+    /// The game is a 16-bit one, for which there are no fixes.
+    is_win16: bool,
     before: Values,
     pub values: Values,
     page: Page,
@@ -162,6 +163,7 @@ impl SettingsBox {
             texts,
             game,
             disc,
+            is_win16: false,
             before: values,
             values,
             page: Page::General,
@@ -170,6 +172,16 @@ impl SettingsBox {
             first: None,
             is_holding: false,
         }
+    }
+
+    #[must_use]
+    pub fn of_win16(self, is_win16: bool) -> Self {
+        Self { is_win16, ..self }
+    }
+
+    /// Games of 32 bits are always inside the window. A new one may be of 16 bits.
+    fn has_win16(&self) -> bool {
+        self.is_win16 || self.game.is_none()
     }
 
     /// What it started with.
@@ -188,13 +200,13 @@ impl SettingsBox {
     /// Whether it waits for a button of the controller.
     #[must_use]
     pub fn waits_for_controller(&self) -> bool {
-        self.values.controller == Mode::Joystick && matches!(self.waiting, Some(Part::Button(_)))
+        self.values.controls.mode == Mode::Joystick && matches!(self.waiting, Some(Part::Button(_)))
     }
 
     /// The controller has this button for the one of the joystick that waits.
     pub fn choose_button(&mut self, button: pad::Button) {
         if let (true, Some(Part::Button(place))) = (self.waits_for_controller(), self.waiting) {
-            self.values.buttons.change(place.into(), button);
+            self.values.controls.buttons.change(place.into(), button);
             self.waiting = None;
         }
     }
@@ -219,7 +231,7 @@ impl SettingsBox {
     }
 
     fn finish(&mut self, place: u8, press: Press) {
-        self.values.pad_keys.change(place.into(), press);
+        self.values.controls.keys.change(place.into(), press);
         self.stop_waiting();
     }
 
@@ -227,9 +239,9 @@ impl SettingsBox {
         (self.waiting, self.first) = (None, None);
     }
 
-    /// The pages. Fixes are only for a game that is known.
+    /// The pages. Fixes are only for a game that is known, of 32 bits.
     fn pages(&self) -> impl Iterator<Item = (Page, &'static str)> {
-        let fixes = self.game.is_some().then_some((Page::Fixes, self.texts.fixes));
+        let fixes = (self.game.is_some() && !self.is_win16).then_some((Page::Fixes, self.texts.fixes));
         let first = [(Page::General, self.texts.general), (Page::Controller, self.texts.controller)];
         first.into_iter().chain(fixes).chain([(Page::Shortcuts, self.texts.shortcuts)])
     }
@@ -251,20 +263,20 @@ impl SettingsBox {
     }
 
     fn keys_of(&self, place: usize) -> String {
-        let press = self.values.pad_keys.all().get(place).copied();
+        let press = self.values.controls.keys.all().get(place).copied();
         press.map_or_else(String::new, |press| press.keys().map(shown_key).collect::<Vec<_>>().join("+"))
     }
 
     /// The part of a control of the picture. In a joystick, it is the button of the game that the control is.
     fn part_of(&self, control: usize) -> Option<Part> {
-        let place = match self.values.controller {
+        let place = match self.values.controls.mode {
             Mode::Off => None,
             // The second stick has the mouse.
-            Mode::Keyboard if control >= COUNT + 2 * WAYS && !self.values.mouse_speed.has_keys() => None,
+            Mode::Keyboard if control >= COUNT + 2 * WAYS && !self.values.controls.mouse_speed.has_keys() => None,
             Mode::Keyboard => Some(control),
             Mode::Joystick => {
                 let button = pad::Button::ALL.get(control)?;
-                self.values.buttons.all().iter().position(|other| other == button)
+                self.values.controls.buttons.all().iter().position(|other| other == button)
             }
         };
         Some(Part::Button(u8::try_from(place?).ok()?))
@@ -281,7 +293,7 @@ impl SettingsBox {
     /// What the second stick is, below the picture.
     fn right_stick(&self) -> Vec<Cell> {
         let texts = self.texts;
-        let (speed, first) = (self.values.mouse_speed, PAD.x + 2 * SPACE);
+        let (speed, first) = (self.values.controls.mouse_speed, PAD.x + 2 * SPACE);
         let cell = |x, row: u32, width, part, label: String| Cell {
             place: Place { x, y: TOP + (row + 2) * ROW, width, height: ROW },
             part,
@@ -324,7 +336,9 @@ impl SettingsBox {
             let value = match self.first {
                 Some(first) if is_waiting => format!("{}+...", shown_key(first)),
                 None if is_waiting => "...".to_owned(),
-                _ if self.values.controller == Mode::Joystick => format!("{} {}", self.texts.game_button, number + 1),
+                _ if self.values.controls.mode == Mode::Joystick => {
+                    format!("{} {}", self.texts.game_button, number + 1)
+                }
                 _ => self.keys_of(control),
             };
             let taken = 3 * SPACE + text_width(&label) + if arrow.is_some() { 2 * SPACE } else { 0 };
@@ -332,7 +346,7 @@ impl SettingsBox {
             let value = if value.chars().count() > most { value.chars().take(most).collect() } else { value };
             cells.push(Cell { place: place(x, row), part: Some(part), label, value, is_lit: is_waiting, arrow });
         }
-        if self.values.controller == Mode::Keyboard {
+        if self.values.controls.mode == Mode::Keyboard {
             cells.extend(self.right_stick());
         }
         cells
@@ -354,7 +368,7 @@ impl SettingsBox {
             Some(Part::Shortcut(name)) => {
                 format!("{} {} ({})", texts.press_keys, texts.shortcut_name(name), texts.esc_cancels)
             }
-            Some(Part::Button(place)) if self.values.controller == Mode::Joystick => {
+            Some(Part::Button(place)) if self.values.controls.mode == Mode::Joystick => {
                 format!("{} {} ({})", texts.press_button, place + 1, texts.esc_cancels)
             }
             Some(Part::Button(place)) => {
@@ -363,7 +377,7 @@ impl SettingsBox {
             }
             // There may be no room for all of it beside the picture.
             None if let (Page::Controller, Mode::Keyboard, Some(Part::Button(place))) =
-                (self.page, self.values.controller, self.hovered) =>
+                (self.page, self.values.controls.mode, self.hovered) =>
             {
                 let place = usize::from(place);
                 format!("{}: {}", self.control_name(place), self.keys_of(place))
@@ -414,17 +428,22 @@ impl SettingsBox {
                 let disc = self.disc.as_deref().map(shorten);
                 let disc = disc.map_or_else(|| texts.no_cd.to_owned(), |disc| format!("{}: {disc}", texts.cd));
                 add(row(5), None, disc, String::new(), false);
+                if self.has_win16() {
+                    let label = marked(values.win16_inside, texts.win16_inside);
+                    let owner = texts.for_all_games.to_owned();
+                    add(row(6), Some(Part::Win16Inside), label, owner, false);
+                }
             }
             Page::Controller => {
                 let mut x = SPACE;
                 for mode in [Mode::Joystick, Mode::Keyboard, Mode::Off] {
-                    let is_it = mode == values.controller;
+                    let is_it = mode == values.controls.mode;
                     let label = format!("{} {}", if is_it { "(o)" } else { "( )" }, texts.mode_name(mode));
                     let place = Place { x, width: button_width(&label), ..row(0) };
                     x += place.width + SPACE;
                     add(place, Some(Part::Mode(mode)), label, String::new(), false);
                 }
-                if values.controller != Mode::Off {
+                if values.controls.mode != Mode::Off {
                     add(row(1), None, self.hint(), String::new(), self.waiting.is_some());
                     cells.extend(self.controls());
                 }
@@ -513,7 +532,7 @@ impl SettingsBox {
                     | Part::Cancel
             )
         );
-        if let (Some(Part::Button(place)), Mode::Keyboard, false) = (self.waiting, self.values.controller, leaves) {
+        if let (Some(Part::Button(place)), Mode::Keyboard, false) = (self.waiting, self.values.controls.mode, leaves) {
             return self.hold(place, input::name_of_button(button));
         }
         let (Button::Left, Some(part)) = (button, part) else { return Told::Nothing };
@@ -531,12 +550,13 @@ impl SettingsBox {
             Part::Pointer => values.hide_pointer ^= true,
             Part::Performance => values.show_performance ^= true,
             Part::DiscInRegistry => values.disc_in_registry ^= true,
-            Part::Mode(mode) => values.controller = mode,
-            Part::RightKeys(has_keys) if has_keys == values.mouse_speed.has_keys() => {}
-            Part::RightKeys(true) => values.mouse_speed = MouseSpeed::KEYS,
-            Part::RightKeys(false) => values.mouse_speed = MouseSpeed::default(),
-            Part::Slower => values.mouse_speed = values.mouse_speed.slower(),
-            Part::Faster => values.mouse_speed = values.mouse_speed.faster(),
+            Part::Win16Inside => values.win16_inside ^= true,
+            Part::Mode(mode) => values.controls.mode = mode,
+            Part::RightKeys(has_keys) if has_keys == values.controls.mouse_speed.has_keys() => {}
+            Part::RightKeys(true) => values.controls.mouse_speed = MouseSpeed::KEYS,
+            Part::RightKeys(false) => values.controls.mouse_speed = MouseSpeed::default(),
+            Part::Slower => values.controls.mouse_speed = values.controls.mouse_speed.slower(),
+            Part::Faster => values.controls.mouse_speed = values.controls.mouse_speed.faster(),
             Part::Button(_) | Part::Shortcut(_) => self.waiting = Some(part),
             Part::Defaults => self.return_to_defaults(),
             Part::Save => return Told::Save,
@@ -555,12 +575,16 @@ impl SettingsBox {
                 is_full: first.is_full,
                 hide_pointer: first.hide_pointer,
                 show_performance: first.show_performance,
+                win16_inside: if self.has_win16() { first.win16_inside } else { now.win16_inside },
                 ..now
             },
-            Page::Controller if now.controller == Mode::Keyboard => {
-                Values { pad_keys: first.pad_keys, mouse_speed: first.mouse_speed, ..now }
+            Page::Controller if now.controls.mode == Mode::Keyboard => {
+                let Controls { keys, mouse_speed, .. } = first.controls;
+                Values { controls: Controls { keys, mouse_speed, ..now.controls }, ..now }
             }
-            Page::Controller => Values { buttons: first.buttons, ..now },
+            Page::Controller => {
+                Values { controls: Controls { buttons: first.controls.buttons, ..now.controls }, ..now }
+            }
             Page::Fixes => Values { disc_in_registry: first.disc_in_registry, ..now },
             Page::Shortcuts => Values { keys: first.keys, ..now },
         };
@@ -573,7 +597,7 @@ impl SettingsBox {
         }
         match self.waiting {
             // Esc too, which many games use. Another one can be chosen after a mistake.
-            Some(Part::Button(place)) if self.values.controller == Mode::Keyboard => {
+            Some(Part::Button(place)) if self.values.controls.mode == Mode::Keyboard => {
                 return input::name_of_key(key).map_or(Told::Nothing, |name| self.hold(place, name));
             }
             Some(_) if key.code == keys::ESCAPE => {
@@ -731,6 +755,25 @@ mod tests {
     }
 
     #[test]
+    fn games_of_windows_3_are_inside_the_window_or_not() {
+        let has_choice = |settings: &SettingsBox| settings.cells().iter().any(|c| c.part == Some(Part::Win16Inside));
+        let mut settings = settings("en");
+        settings.values.win16_inside = false;
+        assert!(!has_choice(&settings));
+        press(&mut settings, Part::Defaults);
+        assert!(!settings.values.win16_inside); // what is not shown does not change
+        settings.game = None;
+        assert!(has_choice(&settings));
+        settings = SettingsBox { game: Some("JezzBall".to_owned()), ..settings }.of_win16(true);
+        assert!(has_choice(&settings));
+        press(&mut settings, Part::Win16Inside);
+        assert!(settings.values.win16_inside);
+        press(&mut settings, Part::Win16Inside);
+        press(&mut settings, Part::Defaults);
+        assert!(settings.values.win16_inside);
+    }
+
+    #[test]
     fn volume_follows_the_mouse_while_it_is_held() {
         let mut settings = settings("en");
         assert_eq!(settings.press(Button::Left, Some((BAR.x + 100, BAR.y + 5))), Told::Changed);
@@ -750,7 +793,7 @@ mod tests {
         assert!(settings.waits_for_controller() && settings.hint().contains("button 3"));
         assert_eq!(settings.key(&key("a"), true, NONE), Told::Nothing);
         settings.choose_button(pad::Button::A);
-        assert_eq!((settings.values.buttons.all()[2], settings.waiting), (pad::Button::A, None));
+        assert_eq!((settings.values.controls.buttons.all()[2], settings.waiting), (pad::Button::A, None));
         press(&mut settings, Part::Button(2));
         assert_eq!((settings.key(&key("esc"), true, NONE), settings.waiting), (Told::Changed, None));
 
@@ -771,16 +814,16 @@ mod tests {
         assert!(settings.hint().ends_with("Stick: Right"));
         settings.key(&key("ctrl"), true, NONE);
         settings.press(Button::Left, None);
-        let keys = settings.values.pad_keys.all();
+        let keys = settings.values.controls.keys.all();
         let expected = [Press("esc", None), Press("middle", None), Press("ctrl", Some("left"))];
         assert_eq!(([keys[0], keys[15], keys[19]], settings.waiting), (expected, None));
         settings.key(&key("ctrl"), false, NONE);
-        assert_eq!(settings.values.pad_keys.all(), keys);
+        assert_eq!(settings.values.controls.keys.all(), keys);
         // The buttons of the box are not taken for the mouse of the game.
         press(&mut settings, Part::Button(1));
         assert_eq!((press(&mut settings, Part::Defaults), settings.waiting), (Told::Changed, None));
-        assert_eq!(settings.values.pad_keys, PadKeys::default());
-        assert_eq!(settings.values.buttons.all()[2], pad::Button::A, "of the joystick, which is not shown");
+        assert_eq!(settings.values.controls.keys, pad::Keys::default());
+        assert_eq!(settings.values.controls.buttons.all()[2], pad::Button::A, "of the joystick, which is not shown");
     }
 
     #[test]
@@ -788,12 +831,12 @@ mod tests {
         let mut settings = settings("en");
         press(&mut settings, Part::Page(Page::Controller));
         // Each button of the game goes with its button of the controller.
-        settings.values.buttons.change(0, pad::Button::Y);
+        settings.values.controls.buttons.change(0, pad::Button::Y);
         let [_, _, _, y] = pad_picture::LETTERS;
         let place = Some((PAD.x + y.1, PAD.y + y.2));
         assert_eq!(settings.press(Button::Left, place), Told::Changed);
         assert_eq!((settings.waiting, settings.lit_control()), (Some(Part::Button(0)), Some((3, WAITING))));
-        settings.values.controller = Mode::Keyboard;
+        settings.values.controls.mode = Mode::Keyboard;
         settings.stop_waiting();
         assert!(settings.hover(PAD.x + y.1, PAD.y + y.2));
         assert_eq!((settings.lit_control(), settings.hint().as_str()), (Some((3, LETTERS)), "Y: ctrl"));
@@ -802,16 +845,16 @@ mod tests {
         let others = |settings: &SettingsBox| settings.right_stick().iter().filter(|cell| cell.part.is_some()).count();
         assert_eq!(count(&settings) - others(&settings), pad::KEY_COUNT - WAYS);
         press(&mut settings, Part::Faster);
-        assert_eq!(settings.values.mouse_speed.percent(), 125);
+        assert_eq!(settings.values.controls.mouse_speed.percent(), 125);
         press(&mut settings, Part::RightKeys(true));
         assert_eq!(count(&settings) - others(&settings), pad::KEY_COUNT);
         press(&mut settings, Part::Button(23));
         assert!(settings.hint().ends_with("R stick: Right"));
         press(&mut settings, Part::RightKeys(false));
-        assert_eq!((settings.values.mouse_speed.percent(), settings.waiting), (100, None));
-        settings.values.controller = Mode::Joystick;
+        assert_eq!((settings.values.controls.mouse_speed.percent(), settings.waiting), (100, None));
+        settings.values.controls.mode = Mode::Joystick;
         assert_eq!(count(&settings), COUNT);
-        settings.values.controller = Mode::Off;
+        settings.values.controls.mode = Mode::Off;
         assert_eq!((settings.press(Button::Left, place), count(&settings)), (Told::Nothing, 0));
     }
 
@@ -858,7 +901,7 @@ mod tests {
             settings.game = Some("W".repeat(90));
             settings.disc = Some("w".repeat(90));
             for place in 0..pad::KEY_COUNT {
-                settings.values.pad_keys.change(place, Press("right-windows", Some("right-windows")));
+                settings.values.controls.keys.change(place, Press("right-windows", Some("right-windows")));
             }
             for (page, mode, speed) in [
                 (Page::General, Mode::Off, MouseSpeed::default()),
@@ -869,8 +912,9 @@ mod tests {
                 (Page::Fixes, Mode::Off, MouseSpeed::default()),
                 (Page::Shortcuts, Mode::Off, MouseSpeed::default()),
             ] {
-                (settings.page, settings.values.controller) = (page, mode);
-                settings.values.mouse_speed = speed;
+                (settings.page, settings.values.controls.mode) = (page, mode);
+                settings.values.controls.mouse_speed = speed;
+                settings.is_win16 = page == Page::General;
                 for waiting in [None, Some(Part::Button(11)), Some(Part::Shortcut(Name::Capture))] {
                     settings.waiting = waiting;
                     let cells: Vec<Cell> = settings.cells().into_iter().chain(settings.foot()).collect();

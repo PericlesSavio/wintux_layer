@@ -12,13 +12,13 @@ use crate::guest::Address;
 use crate::music::{self, DEVICE, Place};
 use crate::sequencer;
 
-use super::{film, midi};
+use super::{film, midi, wave_audio};
 use crate::state;
 
 const OPEN: u32 = 0x0803;
 pub(super) const CLOSE: u32 = 0x0804;
 pub(super) const PLAY: u32 = 0x0806;
-const SEEK: u32 = 0x0807;
+pub(super) const SEEK: u32 = 0x0807;
 pub(super) const STOP: u32 = 0x0808;
 pub(super) const PAUSE: u32 = 0x0809;
 pub(super) const SET: u32 = 0x080D;
@@ -56,7 +56,9 @@ pub extern "stdcall" fn mci_send_command(device: u32, message: u32, flags: u32, 
                 && message != PLAY
                 && let Ok(window) = parameters.read_u32()
             {
-                music::tell(window, music::SUCCESSFUL);
+                // What was just opened has its number in the answer.
+                let opened = parameters.after(4).and_then(|at| at.read_u32()).ok().filter(|_| message == OPEN);
+                music::tell_from(window, music::SUCCESSFUL, opened.unwrap_or(device));
             }
             0
         }
@@ -77,6 +79,9 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
     }
     if device == film::DEVICE {
         return film::command(message, flags, parameters);
+    }
+    if wave_audio::is_device(device) {
+        return wave_audio::command(device, message, flags, parameters);
     }
     let mut player = state::get().music();
     if !(player.is_open && (device == DEVICE || device == ALL_DEVICES && message == CLOSE)) {
@@ -204,6 +209,9 @@ fn open(flags: u32, parameters: Address) -> Result<(), u32> {
     }
     if film::is_for_film(flags, kind, element) {
         return film::open(flags, parameters, element);
+    }
+    if wave_audio::is_for_wave(flags, kind, element) {
+        return wave_audio::open(parameters, element);
     }
     // The number counts only with the name, which it replaces.
     let name = match flags & (OPEN_TYPE | OPEN_TYPE_ID) {
