@@ -2,7 +2,7 @@
 
 use wintux_core::text::decode;
 
-use super::controls;
+use super::{controls, menus};
 use crate::api::error::{Error, success, value_or};
 use crate::api::{Export, export};
 use crate::guest::Address;
@@ -61,19 +61,25 @@ pub(super) extern "stdcall" fn unregister_class(name: Address, _module: u32) -> 
 
 fn register(class: Address) -> Result<u16, Error> {
     const NAME: u32 = 36;
-    register_named(class, read_class_name(Address(class.after(NAME)?.read_u32()?)))
+    const MENU: u32 = 32;
+    let menu = Address(class.after(MENU)?.read_u32()?);
+    register_named(class, read_class_name(Address(class.after(NAME)?.read_u32()?)), menu)
 }
 
-pub(super) fn register_named(class: Address, name: Result<ClassName, Error>) -> Result<u16, Error> {
-    // `WNDCLASSA`. The icon and the menu have no use without a desktop.
-    let [style, procedure, _, window_bytes, _, _, cursor, background] = class.read_numbers()?;
+/// `menu` is the name of the one that its windows start with, or zero.
+pub(super) fn register_named(class: Address, name: Result<ClassName, Error>, menu: Address) -> Result<u16, Error> {
+    // `WNDCLASSA`. The icon has no use without a desktop.
+    let [style, procedure, _, window_bytes, module, _, cursor, background] = class.read_numbers()?;
     let ClassName::Text(name) = name? else { return Err(Error::INVALID_PARAMETER) };
     // Windows 9x has the same limit for these bytes.
     let window_bytes = usize::try_from(window_bytes).ok().filter(|&size| size <= 0x1_0000);
     let window_bytes = window_bytes.ok_or(Error::INVALID_PARAMETER)?;
     let has_double_clicks = style & CS_DBLCLKS != 0;
+    let menu_of = name.clone();
     let class = Class { name, procedure, cursor, background, window_bytes, has_double_clicks };
-    state::get().windows().register(class).ok_or(Error::CLASS_ALREADY_EXISTS)
+    let atom = state::get().windows().register(class).ok_or(Error::CLASS_ALREADY_EXISTS)?;
+    menus::learn_class(&menu_of, module, menu);
+    Ok(atom)
 }
 
 /// Describes, as `WNDCLASSA`, a class that the program registered or one of Windows itself, which programs change to

@@ -1,11 +1,12 @@
 # Compatibility
 
-Windows games tested with WinTux Layer, and some that were not worked on yet. Last updated: 2026-12-30. The names lead
+Windows games tested with WinTux Layer, and some that were not worked on yet. Last updated: 2026-12-31. The names lead
 to the page of each game on MobyGames or, when it is not there, on another site; some names and years there are
 different.
 
 | Game | Year | Version | Status | Test | Date | Graphics | Sound | Input | Saves | Functions | Missing |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| [3D Pinball: Space Cadet](https://www.mobygames.com/game/46248/microsoft-plus-companion-for-windows-95-included-game/) | 1995 | 0.7.1 | Playable, no bugs found | Quick | 2026-12-31 | GDI, 640x480 | `waveOut`, MIDI music | Keyboard and mouse | None | 207 | 0 |
 | [Abomination: The Nemesis Project](https://www.mobygames.com/game/638/abomination/) | 1999 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Age of Empires](https://www.mobygames.com/game/384/age-of-empires/) | 1997 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes | 253 | 1 |
 | [Age of Empires: The Rise of Rome](https://www.mobygames.com/game/1249/age-of-empires-the-rise-of-rome/) | 1998 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 800x600, 8 bits | DirectSound, MIDI music | Keyboard and mouse | Yes | 241 | 0 |
@@ -93,21 +94,22 @@ different.
 | [Railroad Tycoon II](https://www.mobygames.com/game/238/railroad-tycoon-ii/) | 1998 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 1024x768, 8 bits, Smacker videos | DirectSound | Keyboard and mouse | Yes | 183 | 0 |
 | [Redline](https://www.mobygames.com/game/2581/redline/) | 1999 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Restricted Area](https://www.mobygames.com/game/15479/restricted-area/) (ReBuild 1.13) | 2004 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw 7 and Direct3D 7, 1024x768, 32 bits, VP3 videos | DirectSound (FMOD) | Keyboard and mouse | Yes | 195 | 0 |
-| [Return to Krondor](https://www.mobygames.com/game/458/return-to-krondor/) | 1998 | 0.6.0 | Playable, no bugs found | Quick | 2026-12-28 | DirectDraw, 640x480, 16 bits, Direct3D or software 3D | DirectSound | Keyboard and mouse | Yes | 464 | 36 |
-| [Revenant](https://www.mobygames.com/game/1099/revenant/) (GOG) | 1999 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 16 bits, software 3D or Direct3D (DirectX 6), Smacker videos | DirectSound (Miles), music in Ogg Vorbis | Keyboard and mouse | Yes | 459 | 86 |
+| [Return to Krondor](https://www.mobygames.com/game/458/return-to-krondor/) | 1998 | 0.6.0 | Playable, no bugs found | Quick | 2026-12-28 | DirectDraw, 640x480, 16 bits, Direct3D or software 3D | DirectSound | Keyboard and mouse | Yes | 464 | 34 |
+| [Revenant](https://www.mobygames.com/game/1099/revenant/) (GOG) | 1999 | 0.2.0 | Playable, no bugs found | Quick | 2026-12-22 | DirectDraw, 640x480, 16 bits, software 3D or Direct3D (DirectX 6), Smacker videos | DirectSound (Miles), music in Ogg Vorbis | Keyboard and mouse | Yes | 459 | 84 |
 | [Rising Lands](https://www.mobygames.com/game/12269/rising-lands/) | 1997 | 0.4.0 | Playable, no bugs found | Quick | 2026-12-24 | DirectDraw, 800x600, Cinepak videos | DirectSound, CD music | Keyboard and mouse | Yes | 106 | 0 |
-| [Sid Meier's Civilization for Windows](https://www.mobygames.com/game/585/sid-meiers-civilization/) | 1993 | 0.7.0 | Playable, minor bugs | Quick | 2026-12-30 | GDI, Windows 3.x program of 16 bits | Sounds of `mmsystem` | Keyboard and mouse | Yes | 153 | 0 |
+| [Sid Meier's Civilization for Windows](https://www.mobygames.com/game/585/sid-meiers-civilization/) | 1993 | 0.7.0 | Playable, minor graphical bugs | Quick | 2026-12-30 | GDI, Windows 3.x program of 16 bits | Sounds of `mmsystem` | Keyboard and mouse | Yes | 153 | 0 |
 | [Sid Meier's Colonization](https://www.mobygames.com/game/366/sid-meiers-colonization/) | 1994 | 0.7.0 | Playable, no bugs found | Quick | 2026-12-30 | GDI, Windows 3.x program of 16 bits | Sounds of `mmsystem`, CD music | Keyboard and mouse | Not tested | 175 | 0 |
 | [SimAnt: The Electronic Ant Colony](https://www.mobygames.com/game/1809/simant/) | 1991 | 0.7.0 | Playable, no bugs found | Quick | 2026-12-30 | GDI, Windows 3.x program of 16 bits | Sounds of `mmsystem`, MIDI music | Mouse | Not tested | 193 | 0 |
 | [SimCity for Windows](https://www.mobygames.com/game/202400/simcity-classic/) | 1992 | 0.7.0 | Playable, no bugs found | Quick | 2026-12-30 | GDI, Windows 3.x program of 16 bits | Sounds of `mmsystem`, MIDI music | Mouse | Not tested | 243 | 0 |
 | [SimFarm](https://www.mobygames.com/game/1845/sim-farm/) | 1993 | 0.7.0 | Playable, no bugs found | Quick | 2026-12-30 | GDI, Windows 3.x program of 16 bits | Sounds of `mmsystem`, MIDI music | Mouse | Not tested | 268 | 0 |
 | [SimTower: The Vertical Empire](https://www.mobygames.com/game/312/simtower-the-vertical-empire/) | 1994 | 0.7.0 | Playable, no bugs found | Quick | 2026-12-30 | WinG, 256 colors, Windows 3.x program of 16 bits | WavMix | Mouse | Not tested | 195 | 0 |
+| [SkiFree](https://www.mobygames.com/game/41662/skifree/) | 1991 | 0.7.1 | Playable, no bugs found | Quick | 2026-12-31 | GDI, Windows 3.x program of 16 bits | None | Keyboard and mouse | None | 65 | 0 |
 | [Space Funeral](https://thecatamites.itch.io/space-funeral) (RPG Maker 2003) | 2010 | 0.4.3 | Playable, no bugs found | Quick | 2026-12-27 | Windows (GDI), 640x480 in a window | DirectSound, music in MP3 (DirectShow) and MIDI | Keyboard, controller | Yes | 417 | 61 |
 | [Star Trek: Armada](https://www.mobygames.com/game/1340/star-trek-armada/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Star Trek: Klingon Academy](https://www.mobygames.com/game/2802/star-trek-klingon-academy/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Star Trek: The Next Generation - Klingon Honor Guard](https://www.mobygames.com/game/1259/star-trek-the-next-generation-klingon-honor-guard/) | 1998 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Star Wars: Force Commander](https://www.mobygames.com/game/1300/star-wars-force-commander/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
-| [StarCraft](https://www.mobygames.com/game/378/starcraft/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes | 286 | 9 |
+| [StarCraft](https://www.mobygames.com/game/378/starcraft/) | 1998 | 0.1.0 | Playable, no bugs found | Quick | 2026-12-21 | DirectDraw, 640x480, 8 bits | DirectSound | Keyboard and mouse | Yes | 286 | 8 |
 | [StarLancer](https://www.mobygames.com/game/1842/starlancer/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Starship Troopers](https://www.mobygames.com/game/21393/starship-troopers/) | 2005 | - | Not supported yet | - | - | - | - | - | - | - | - |
 | [Starship Troopers: Terran Ascendancy](https://www.mobygames.com/game/2319/starship-troopers/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
@@ -133,14 +135,14 @@ different.
 | [Wizards & Warriors](https://www.mobygames.com/game/2828/wizards-warriors/) | 2000 | - | Not supported yet | - | - | - | - | - | - | - | - |
 
 **Version**: the one of WinTux Layer in which the game was tested. **Status**: *minor bugs*, something is wrong while it
-is played; what is only missing, such as a film, does not count, and is in the notes and in [Concessions](#concessions);
-*Works*, the program is not a game; *Not supported yet*, the game was neither worked on nor tested, so its other columns
-are empty. There is no network yet: the games are played alone. **Saves**: *Yes*, saving and loading were tested;
-*None*, the game does not save. **Test**: *Quick*, a short session, so later parts of the game may still have defects;
-*Complete*, played to its end.
+is played, and *minor graphical bugs*, only in what it draws; what is only missing, such as a film, does not count, and
+is in the notes and in [Concessions](#concessions); *Works*, the program is not a game; *Not supported yet*, the game
+was neither worked on nor tested, so its other columns are empty. There is no network yet: the games are played alone.
+**Saves**: *Yes*, saving and loading were tested; *None*, the game does not save. **Test**: *Quick*, a short session, so
+later parts of the game may still have defects; *Complete*, played to its end.
 
 **Functions**: how many functions of Windows the program and the DLLs in its folder name, as `wintux --check` counts
-them, in the version 0.7.0. **Missing**: how many of them WinTux Layer does not have yet. None was called while the game
+them, in the version 0.7.1. **Missing**: how many of them WinTux Layer does not have yet. None was called while the game
 was tested: if one is, the game stops, and its report tells the name. Most of the ones of Revenant are named only by
 `_inmm.dll`, a DLL that comes with its music, and all the ones of Anachronox by `metagl.dll`, which it does not use. The
 number does not have what a program asks for only while it runs, nor what is inside of DirectX. *Packed*: the program
@@ -148,6 +150,8 @@ hides what it needs, and it cannot be counted.
 
 ## Notes on the games
 
+- **3D Pinball: Space Cadet**: tested with the `pinball.exe` of Windows XP, with its files beside it. The high scores
+  are kept. F8 changes the keys, and F4 is the full screen.
 - **Age of Empires**: needs its disc, tested as a `.cue` with its `.bin`, the fix [Disc path in the
   registry](#disc-path-in-the-registry), and to be [installed](#installed-games). Tested in Brazilian Portuguese: a
   match against the computer on a random map.
@@ -254,8 +258,8 @@ hides what it needs, and it cannot be counted.
   `RISING`. Esc skips its films.
 - **Sid Meier's Civilization for Windows**: a program of 16 bits, for Windows 3.x, which is experimental: see [Games of
   Windows 3.x](../README.md#games-of-windows-3x). Tested with its windows on the desktop and inside the window of
-  WinTux Layer. With a large main window, a new game may start with most of the map missing: press C once to draw it
-  again. The mark that blinks on the World Map is always black.
+  WinTux Layer. It has small graphical bugs. With a large main window, a new game may start with most of the map
+  missing: press C once to draw it again. The mark that blinks on the World Map is always black.
 - **Sid Meier's Colonization**: a program of 16 bits, for Windows 3.x, which is experimental: see [Games of
   Windows 3.x](../README.md#games-of-windows-3x). Tested in a short session with its windows on the desktop, without
   saving. The music is on the disc, so it needs `--cd`; it was recorded at a low volume.
@@ -271,6 +275,9 @@ hides what it needs, and it cannot be counted.
 - **SimTower: The Vertical Empire**: a program of 16 bits, for Windows 3.x, which is experimental: see [Games of Windows
   3.x](../README.md#games-of-windows-3x). Tested in a short session with its windows on the desktop, without saving. Its
   main window never gets larger than 839x637, a limit of the game itself.
+- **SkiFree**: a program of 16 bits, for Windows 3.x, which is experimental: see [Games of Windows
+  3.x](../README.md#games-of-windows-3x). Version 1.0, `SKI.EXE`, of Microsoft Entertainment Pack 3. It has no sound and
+  does not save, but keeps its best scores. F changes to the fast mode and back.
 - **Space Funeral**: only its start was tested: its first room, saving and loading. Its `RPG_RT.exe` is a later one than
   the one of Alter A.I.L.A., modified to use `ultimate_rt_eb.dll`. With this DLL and `Harmony.dll`, which it opens only
   while it runs, it names 539 functions, of which 84 are missing. It starts in a window, and F4 changes to the full
@@ -291,8 +298,8 @@ hides what it needs, and it cannot be counted.
   and of one of *The Core Contingency* was tested, in the version 3.0a. The missions of *Battle Tactics* are in the
   list, but none was opened. The campaign needs its disc 2, and the skirmish its disc 1: both have the music, as a
   `.cue` with its `.bin`. The sounds do not tell from which side they come. Esc skips its films.
-- **Valhalla Chronicles**: its opening film is skipped, because another program plays it (`binkplay.exe`). Combat was
-  not tested.
+- **Valhalla Chronicles**: its opening film, of 1 minute and 40 seconds, is played by another program, `binkplay.exe`.
+  Esc skips it. Combat was not tested.
 - **Warrior Dragon**: only its start was tested. It needs no disc. The arrows, Ctrl and Shift play it, and Ctrl passes
   its first screens.
 
@@ -334,6 +341,7 @@ serves any game.
 | NightStone | A mouse whose pointer nobody sees: its cursor goes 1.5 to 3 times farther than the mouse | It hears that the mouse went less, by its own rule, so that its cursor stays where the pointer is | The acceleration of its mouse |
 | Age of Empires | A disc named `AOE`, to play alone | A folder used as its disc gets this name; an image has its own | Nothing |
 | Revenant (GOG) | Its videos, which its settings look for where the disc installed them | They are read from `Disk2`, where this version has them, only when the other folder is missing | Nothing |
+| Revenant | Memory that it already gave back, where it reads who a character was fighting, or who killed it, when a saved game is loaded. It hides the error and stops at its box "please wait" | That character forgets the other one, as the game does when it is still there | Nothing |
 | Legend of the Ancient Dragon | The drive of its films, which its installer writes in the registry | It is given `C:\`, the drive where the game always is. What a `wintux.reg` beside it says comes first | Nothing |
 | Outlive | Its folders and its key, which its installer writes in the registry | It is given the folders. The key is asked for the first time, and kept: see [Installed games](#installed-games) | Nothing |
 | BHunter, Age of Empires, The Rise of Rome | The path of the disc, which their installers write in the registry | The fix [Disc path in the registry](#disc-path-in-the-registry) gives it. It may be turned off | Nothing |
@@ -345,7 +353,6 @@ These are not for one game only, but some games go on just because of them, with
 
 | Game | What is missing | What the game gets | What is lost |
 |---|---|---|---|
-| Valhalla Chronicles | `waveOutPause`, for `binkplay.exe` | That program ends at once, and the game goes on | Its opening film, played by `binkplay.exe` |
 | Akuma: Demon Spawn | The windows of films of `msvfw32.dll` (`MCIWndCreate`), for `MCIPlay.exe` | That program ends at once, and the game goes on | Its films, `img/*.avi`, played by `MCIPlay.exe` |
 | The Broken Land, Total Annihilation | Sounds with a place in space (DirectSound 3D) | Objects that keep the place, and do not change the sound | From which side the sounds come |
 | The Broken Land | Cursors from files that are icons (`LoadCursorFromFile`) | The arrow of Windows | Its own cursor |

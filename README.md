@@ -9,7 +9,7 @@ WinTux Layer implements only its calls to Windows. It is not an emulator, and no
 
 ## Compatibility
 
-**53 games are playable, 9 of them of Windows 3.x: see the
+**55 games are playable, 10 of them of Windows 3.x: see the
 [compatibility list](https://github.com/PericlesSavio/wintux_layer/blob/main/docs/COMPATIBILITY.md)**, with what each one
 needs and what is missing. Other games are likely to stop at something that is not implemented yet.
 
@@ -41,18 +41,22 @@ for the game, and so is everything after `--`.
 ### In the window
 
 - The menu, in English, Portuguese or Spanish, opens a game, chooses its disc, and changes the sound and the screen.
+  When the game has a menu of its own, it is in a second bar, below that one, as in Windows 98: `Alt` opens it too.
   **Settings...** has all that can be changed, for this game or for all of them. **Close the game** returns to the
   games. What needs a game that runs is gray without one.
 - Without a game, the window shows the ones that were already played, with their icons, the last ones first. A click or
   the arrows choose one, two clicks or Enter open it, and the right button has its menu, which also renames it, as F2
-  does, and tells its properties. A name is only for WinTux Layer: the folder of the game stays as it is. **Take out of
-  the grid** also deletes the profile of the game, and never its files.
+  does, and tells its properties, with for how long it was played. A name is only for WinTux Layer: the folder of the
+  game stays as it is. **Take out of the grid** also deletes the profile of the game, and never its files.
 - An installer of GOG made with Inno Setup 5 can be opened as a game: the window asks first, installs the game beside it
   or in another folder, and puts it in the grid. See [Installed games](docs/COMPATIBILITY.md#installed-games).
 - Shortcuts, which the game does not see: `Alt+Enter` full screen, `PageUp` and `PageDown` volume, `Delete` mute, `F12`
   a picture of the screen, in the folder `wintux` of your pictures. Other keys can be chosen in the settings.
 - Closing the window asks the game to close, so that it can save; closing it again ends it at once.
-- When a game stops because of an error, a box says where its report was saved, in `~/.local/state/wintux`.
+- When a game stops because of an error, a box says where its report was saved, in `~/.local/state/wintux`. If the game
+  hides an error and goes on, the report is saved when it is closed, and only the terminal tells it. The report has the
+  last things that the game did, the names of the files that it opened and small parts of its memory, and it stays in
+  your computer: read it before you send it to someone.
 
 ### Controllers
 
@@ -188,7 +192,7 @@ license](assets/fonts/spleen-LICENSE.txt). The TrueType fonts that games ask for
 License](assets/fonts/liberation-LICENSE.txt). The tables of Windows Media Video 9, VP3, Indeo 3,
 Indeo 4 and TrueMotion 1 are from [FFmpeg](https://ffmpeg.org), under the LGPL, version 2.1 or later.
 
-The letters of the 16-bit programs are from the X.Org Helvetica, with
+The letters of the 16-bit programs, and of the menus and boxes of the others, are from the X.Org Helvetica, with
 [its own license](assets/fonts/helvetica-LICENSE.txt). The reader of help files is adapted from
 [Mullion](https://github.com/MullionOS/mullion), under the [MIT license](crates/win16/src/help-LICENSE.txt).
 

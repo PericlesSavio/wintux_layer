@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::Path;
 
 use wintux_core::path::WindowsPath;
@@ -15,6 +16,7 @@ use wintux_core::text::same_name;
 
 use crate::api::{self, Error};
 use crate::call::call_game;
+use crate::calls;
 use crate::folder::Place;
 use crate::guest::Address;
 use crate::linux::Access;
@@ -50,6 +52,7 @@ struct Module {
     wants_threads: bool,
     is_started: bool,
     built_for: u32,
+    size: u32,
     /// Where its resources are, relative to the base. Zero when there are none.
     resources: u32,
     /// Where the variables of each thread are described, relative to the base. Zero when there are none.
@@ -324,7 +327,7 @@ impl Modules {
             return Ok(export.address);
         }
         let name = format!("{dll}: {}", export.name);
-        if !state::get().report.is_wanted {
+        if calls::is_noisy(dll, export.name) && !state::get().report.is_wanted {
             return Ok(self.stubs.direct(name, export.address)?);
         }
         Ok(self.stubs.recorded(name, export.address, export.argument_count())?)
@@ -400,6 +403,7 @@ impl Modules {
             wants_threads: false,
             is_started: true,
             built_for: base,
+            size: PAGE,
             resources: 0,
             thread_data: 0,
         });
@@ -422,6 +426,7 @@ impl Modules {
             wants_threads: true,
             is_started: false,
             built_for: program.base,
+            size: program.size,
             resources: program.resources,
             thread_data: program.thread_data,
         });
@@ -519,6 +524,13 @@ impl Modules {
         }
     }
 
+    /// Where each file is, for the report.
+    pub fn places(&self) -> Places {
+        let files = self.list.iter().filter(|module| matches!(module.contents, Contents::File(_)));
+        let name = |module: &Module| module.path.parts.last().cloned().unwrap_or_default();
+        Places(files.map(|module| (module.base..module.base.saturating_add(module.size), name(module))).collect())
+    }
+
     /// One line for each file, for the report.
     pub fn describe(&self) -> Vec<String> {
         let files = self.list.iter().filter(|module| matches!(module.contents, Contents::File(_)));
@@ -530,6 +542,18 @@ impl Modules {
             format!("{:#010x} {}{moved}", module.base, module.path)
         };
         files.map(line).collect()
+    }
+}
+
+/// Where the files of the program are in memory.
+#[derive(Default)]
+pub struct Places(Vec<(Range<u32>, String)>);
+
+impl Places {
+    /// An address with the file that it is in, as ` (GAME.EXE+0x1234)`, or nothing.
+    pub fn tell(&self, address: u32) -> String {
+        let place = self.0.iter().find(|(range, _)| range.contains(&address));
+        place.map(|(range, name)| format!(" ({name}+{:#x})", address - range.start)).unwrap_or_default()
     }
 }
 

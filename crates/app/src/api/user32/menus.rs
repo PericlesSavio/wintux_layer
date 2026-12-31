@@ -1,21 +1,29 @@
-//! The menus of the program, from its resources or made by it. They are not shown at the top of the window, which has the
-//! menu of WinTux. The program still keeps which of their entries are checked and which can be chosen, and those that
-//! open over the game are a list of the desktop.
+//! The menus of the program, from its resources or made by it. The one of its main window is shown below the menu of
+//! WinTux, and the program waits while it is open, as in Windows. Those that open over the game are a list of the desktop.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wintux_core::dialog::label;
-use wintux_core::resources::{self, Action, MenuItem};
+use wintux_core::input::Key;
+use wintux_core::program_menu;
+use wintux_core::resources::{self, Action, MenuItem, Name};
 use wintux_core::text::{decode, encode_known};
 
-use super::exists;
-use super::queue::{post_message, send};
-use super::resources::find_named;
+use super::painting::uses_direct_draw;
+use super::queue::{answer_sent, post_message, send};
+use super::resources::{find_known, find_named};
+use super::windows::is_window_visible;
+use super::{exists, thread};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
+use crate::api::kernel32::read_name;
 use crate::api::{Export, export};
+use crate::call::call_game;
 use crate::guest::Address;
-use crate::messages::WM_COMMAND;
+use crate::messages::{
+    Filter, WM_CHAR, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_QUIT, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WS_DISABLED,
+};
 use crate::state;
 use crate::window;
 
@@ -89,11 +97,21 @@ struct Menus {
     all: BTreeMap<u32, Vec<Entry>>,
     /// The ones of the frames of the windows, by window.
     of_frames: BTreeMap<u32, u32>,
+    /// The ones that the program gave to its windows, by window.
+    of_windows: BTreeMap<u32, u32>,
+    /// Where the menu of the windows of each class is: the module and its name there.
+    of_classes: BTreeMap<String, (u32, Name)>,
     next: u32,
 }
 
 /// Unlike the other handles.
-static MENUS: Mutex<Menus> = Mutex::new(Menus { all: BTreeMap::new(), of_frames: BTreeMap::new(), next: 0x7E00_0000 });
+static MENUS: Mutex<Menus> = Mutex::new(Menus {
+    all: BTreeMap::new(),
+    of_frames: BTreeMap::new(),
+    of_windows: BTreeMap::new(),
+    of_classes: BTreeMap::new(),
+    next: 0x7E00_0000,
+});
 
 fn menus() -> MutexGuard<'static, Menus> {
     MENUS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -148,6 +166,32 @@ impl Menus {
         self.all.get_mut(&menu)?.get_mut(place)
     }
 
+    /// The entries as they are shown. A menu put inside itself would never end.
+    fn shown(&self, menu: u32, depth: u32) -> Vec<program_menu::Entry> {
+        const DEEPEST: u32 = 8;
+        let entries = self.all.get(&menu).filter(|_| depth < DEEPEST);
+        let entries = entries.into_iter().flatten().map(|entry| {
+            let name = label(&entry.text);
+            let marked = entry.text.split(['\t', '\u{8}']).next().unwrap_or("").replace("&&", "\0");
+            // Some have it at the right after another mark.
+            let (text, shortcut) = name.split_once(['\t', '\u{8}']).unwrap_or((&name, ""));
+            let action = match entry.opens() {
+                _ if entry.state & SEPARATOR != 0 => program_menu::Action::Separator,
+                Some(inside) => program_menu::Action::Opens(inside, self.shown(inside, depth + 1)),
+                None => program_menu::Action::Command(entry.id),
+            };
+            program_menu::Entry {
+                text: text.to_owned(),
+                letter: marked.find('&').map(|place| marked[..place].chars().count()),
+                shortcut: shortcut.to_owned(),
+                is_checked: entry.state & CHECKED != 0,
+                is_enabled: entry.state & (NOT_CHOSEN | SEPARATOR) == 0,
+                action,
+            }
+        });
+        entries.collect()
+    }
+
     /// The commands that can be chosen, with the names of the menus that lead to each one.
     fn choices(&self, menu: u32, path: &str, to: &mut Vec<(u32, String)>) {
         for entry in self.all.get(&menu).into_iter().flatten() {
@@ -172,6 +216,258 @@ extern "stdcall" fn create_popup_menu() -> u32 {
     menus().add(Vec::new())
 }
 
+/// Remembers the menu that the windows of a class start with.
+pub(super) fn learn_class(class: &str, module: u32, name: Address) {
+    let name = Some(name).filter(|&name| name != Address(0)).and_then(|name| read_name(name).ok());
+    let class = class.to_ascii_lowercase();
+    let mut menus = menus();
+    match name {
+        Some(name) => menus.of_classes.insert(class, (module, name)),
+        None => menus.of_classes.remove(&class),
+    };
+}
+
+/// Gives a new window the menu that the program chose for it or, without one, the one of its class. Returns it.
+pub(super) fn start(window: u32, menu: u32, class: &str) -> u32 {
+    let found = if menu == 0 { menus().of_classes.get(&class.to_ascii_lowercase()).cloned() } else { None };
+    let loaded = found.and_then(|(module, name)| {
+        let (place, size) = find_known(module, resources::MENU, &name).ok()?;
+        read_menu(place, size, "CreateWindowExA").ok()
+    });
+    let menu = loaded.unwrap_or(menu);
+    let mut menus = menus();
+    if menus.all.contains_key(&menu) {
+        menus.of_windows.insert(window, menu);
+    }
+    menu
+}
+
+/// The window whose menu is shown, and the menu: the active one, or the first one that has a menu. None while the screen
+/// is of DirectDraw, which draws over everything.
+fn on_screen() -> Option<(u32, u32)> {
+    if uses_direct_draw() {
+        return None;
+    }
+    let mut candidates: Vec<u32> = {
+        let windows = state::get().windows();
+        let active = windows.active.map(|window| windows.outermost(window));
+        active.into_iter().chain(windows.of_screen()).collect()
+    };
+    candidates.retain(|&window| is_window_visible(window) != FALSE);
+    let menus = menus();
+    let has_entries = |menu: &u32| menus.all.get(menu).is_some_and(|entries| !entries.is_empty());
+    candidates
+        .into_iter()
+        .find_map(|window| Some((window, *menus.of_windows.get(&window).filter(|&m| has_entries(m))?)))
+}
+
+/// Whether a window hears of its menu: not while a box in front of it waits for an answer.
+pub fn takes_menu(window: u32) -> bool {
+    state::get().windows().get(window).is_some_and(|window| window.style & WS_DISABLED == 0)
+}
+
+/// The entries of the menu that is shown, with its window. `None` without one.
+pub fn shown_menu() -> Option<(u32, Vec<program_menu::Entry>)> {
+    let (window, menu) = on_screen()?;
+    Some((window, menus().shown(menu, 0)))
+}
+
+/// What the user does in the menu, while it is open.
+struct Tracking {
+    window: u32,
+    /// The menus that are open, each with its number and its place in the one before.
+    opened: Vec<(u32, usize)>,
+    /// The program waits in `wait_for_choice`.
+    is_waited: bool,
+    /// The user closed the menu, maybe with a command.
+    ended: Option<Option<u32>>,
+}
+
+static TRACKING: Mutex<Option<Tracking>> = Mutex::new(None);
+
+fn tracking() -> MutexGuard<'static, Option<Tracking>> {
+    TRACKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `SC_MOUSEMENU`: the user opened the menu with the mouse. The four lowest bits are of Windows.
+const OPEN_MENU: u32 = 0xF090;
+
+/// `SC_KEYMENU`: the user asked for the menu with the keys, maybe for the one of a letter.
+const MENU_BY_KEY: u32 = 0xF100;
+
+/// The window whose menu was asked for with the keys, and the letter.
+static ASKED: Mutex<Option<(u32, Option<char>)>> = Mutex::new(None);
+
+/// Takes what was asked for with the keys: the window, and the letter that was pressed with Alt.
+pub fn menu_asked() -> Option<(u32, Option<char>)> {
+    ASKED.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// What Windows does with a message of the menu, if it is one. The keys come here only when the program does not want
+/// them, as in the games that are played with Alt.
+pub(super) fn answers(window: u32, number: u32, first: u32, second: u32) -> bool {
+    const WM_SYSCHAR: u32 = 0x106;
+    let ask = |letter: u32| {
+        let outer = state::get().windows().outermost(window);
+        let has_menu = on_screen().is_some_and(|(shown, _)| shown == outer);
+        if has_menu {
+            send(outer, WM_SYSCOMMAND, MENU_BY_KEY, letter);
+        }
+        has_menu
+    };
+    match number {
+        WM_SYSCOMMAND if first & 0xFFF0 == OPEN_MENU => wait_for_choice(window),
+        WM_SYSCOMMAND if first & 0xFFF0 == MENU_BY_KEY => {
+            let letter = char::from_u32(second).filter(|letter| *letter != '\0');
+            *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = Some((window, letter));
+        }
+        WM_SYSKEYUP if first == Key::ALT.into() || first == Key::F10.into() => return ask(0),
+        WM_SYSCHAR => return ask(first),
+        _ => return false,
+    }
+    true
+}
+
+fn wake(window: u32) {
+    let mut windows = state::get().windows();
+    if let Some(owner) = windows.get(window).map(|window| window.thread) {
+        windows.changed(owner).set();
+    }
+}
+
+/// The user opened a menu, or another one after that. The first time, the program is asked to wait.
+pub fn menu_opened(window: u32, opened: Vec<(u32, usize)>) {
+    let is_first = {
+        let mut tracking = tracking();
+        match tracking.as_mut().filter(|tracking| tracking.window == window && tracking.ended.is_none()) {
+            Some(tracking) => {
+                tracking.opened = opened;
+                false
+            }
+            None => {
+                *tracking = Some(Tracking { window, opened, is_waited: false, ended: None });
+                true
+            }
+        }
+    };
+    if is_first {
+        post_message(window, WM_SYSCOMMAND, OPEN_MENU, 0);
+    } else {
+        wake(window);
+    }
+}
+
+/// The user closed the menu of a window, maybe with a command.
+pub fn menu_closed(window: u32, command: Option<u32>) {
+    let is_waited = {
+        let mut now = tracking();
+        match now.as_mut().filter(|tracking| tracking.is_waited) {
+            Some(tracking) => {
+                // Only the first answer counts.
+                tracking.ended.get_or_insert(command);
+                true
+            }
+            None => {
+                *now = None;
+                false
+            }
+        }
+    };
+    if is_waited {
+        wake(window);
+    } else if let Some(command) = command {
+        // The command may be in the bar itself, or the program did not let Windows see that its menu opened.
+        post_message(window, WM_COMMAND, command & 0xFFFF, 0);
+    }
+}
+
+/// Tells a window what happens to its menu, and waits until the user closes it. Meanwhile its timers and what it has to
+/// paint go on, as in Windows, but the game does not.
+fn wait_for_choice(window: u32) {
+    const WM_INITMENU: u32 = 0x116;
+    const WM_INITMENUPOPUP: u32 = 0x117;
+    const WM_MENUSELECT: u32 = 0x11F;
+    const WM_ENTERMENULOOP: u32 = 0x211;
+    const WM_EXITMENULOOP: u32 = 0x212;
+    /// `WM_MENUSELECT` for a menu, chosen with the mouse, and for the end of it all.
+    const MENU_IS_CHOSEN: u32 = 0x8090;
+    const NOTHING_IS_CHOSEN: u32 = 0xFFFF;
+    let is_ours = |tracking: &&mut Tracking| tracking.window == window && !tracking.is_waited;
+    match tracking().as_mut().filter(is_ours) {
+        Some(tracking) => tracking.is_waited = true,
+        // It was closed before the program looked.
+        None => return,
+    }
+    let menu = menus().of_windows.get(&window).copied().unwrap_or(0);
+    send(window, WM_ENTERMENULOOP, 0, 0);
+    send(window, WM_INITMENU, menu, 0);
+    let mut told: Vec<(u32, usize)> = Vec::new();
+    let command = loop {
+        let (opened, ended) = match tracking().as_ref() {
+            Some(tracking) => (tracking.opened.clone(), tracking.ended),
+            None => (Vec::new(), Some(None)),
+        };
+        // Those that open together with the choice are not seen.
+        if let Some(command) = ended {
+            break command;
+        }
+        for (level, &(inside, place)) in opened.iter().enumerate() {
+            if told.get(level) == Some(&(inside, place)) {
+                continue;
+            }
+            told.truncate(level);
+            told.push((inside, place));
+            let place = u32::try_from(place).unwrap_or(0);
+            let before = level.checked_sub(1).map_or(menu, |before| opened[before].0);
+            send(window, WM_MENUSELECT, place | MENU_IS_CHOSEN << 16, before);
+            // The program may change the entries before they are chosen.
+            send(window, WM_INITMENUPOPUP, inside, place);
+        }
+        told.truncate(opened.len());
+        if exists(window).is_err() || !answer_one() {
+            break None;
+        }
+    };
+    *tracking() = None;
+    send(window, WM_MENUSELECT, NOTHING_IS_CHOSEN << 16, 0);
+    send(window, WM_EXITMENULOOP, 0, 0);
+    if let Some(command) = command {
+        post_message(window, WM_COMMAND, command & 0xFFFF, 0);
+    }
+}
+
+/// Answers one message of the program, or waits a little for one. The keys and the mouse are for the menu. Returns
+/// whether the program goes on.
+fn answer_one() -> bool {
+    let any = Filter { window: 0, first: 0, last: 0 };
+    answer_sent();
+    let (message, changed, limit) = {
+        let mut windows = state::get().windows();
+        let message = windows.next(thread(), any, true);
+        (message, windows.changed(thread()), windows.until_timer(thread(), any))
+    };
+    let Some(message) = message else {
+        crate::thread::waiting(|| changed.wait(limit));
+        crate::thread::end_if_asked();
+        return true;
+    };
+    match message.number {
+        WM_QUIT => {
+            // Who reads the messages of the program must still see it.
+            state::get().windows().quit(thread(), message.first);
+            return false;
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_LBUTTONDOWN => {}
+        WM_TIMER if message.second != 0 => {
+            call_game(message.second, [message.window, message.number, message.first, message.time]);
+        }
+        _ => {
+            send(message.window, message.number, message.first, message.second);
+        }
+    }
+    true
+}
+
 fn load(items: Option<Vec<MenuItem>>, function: &str) -> Result<u32, Error> {
     let Some(items) = items else {
         state::get().report.add_not_found(format!("user32.dll: {function}, a menu of the extended kind"));
@@ -181,14 +477,13 @@ fn load(items: Option<Vec<MenuItem>>, function: &str) -> Result<u32, Error> {
 }
 
 extern "stdcall" fn load_menu(module: u32, name: Address) -> u32 {
-    value_or(
-        0,
-        find_named(module, resources::MENU, name).and_then(|(place, size)| {
-            let mut data = vec![0; size as usize];
-            place.read(&mut data)?;
-            load(resources::menu_items(&data), "LoadMenuA")
-        }),
-    )
+    value_or(0, find_named(module, resources::MENU, name).and_then(|(place, size)| read_menu(place, size, "LoadMenuA")))
+}
+
+fn read_menu(place: Address, size: u32, function: &str) -> Result<u32, Error> {
+    let mut data = vec![0; size as usize];
+    place.read(&mut data)?;
+    load(resources::menu_items(&data), function)
 }
 
 /// From a description in memory, whose size only its entries tell: it is read up to the end of the memory near it.
@@ -204,9 +499,9 @@ extern "stdcall" fn load_menu_indirect(description: Address) -> u32 {
     value_or(0, load(resources::menu_items(&data), "LoadMenuIndirectA"))
 }
 
-/// The windows have no menu of the program, which then does without it.
-extern "stdcall" fn get_menu(_window: u32) -> u32 {
-    0
+/// The menu of a window, or zero without one.
+extern "stdcall" fn get_menu(window: u32) -> u32 {
+    menus().of_windows.get(&window).copied().unwrap_or(0)
 }
 
 /// The menu of the frame of a window, which is never seen, as the frame is of the desktop: a program takes from it the
@@ -395,11 +690,25 @@ extern "stdcall" fn track_popup_menu(
     1
 }
 
-/// The menu of WinTux stays in its place.
-extern "stdcall" fn set_menu(window: u32, _menu: u32) -> i32 {
-    success(exists(window))
+/// Changes the menu of a window, or takes it out. The one of before still exists.
+extern "stdcall" fn set_menu(window: u32, menu: u32) -> i32 {
+    let set = || {
+        exists(window)?;
+        let mut menus = menus();
+        if menu == 0 {
+            menus.of_windows.remove(&window);
+            return Ok(());
+        }
+        if !menus.all.contains_key(&menu) {
+            return Err(Error::INVALID_HANDLE);
+        }
+        menus.of_windows.insert(window, menu);
+        Ok(())
+    };
+    success(set())
 }
 
+/// The bar always shows how the menu is now.
 extern "stdcall" fn draw_menu_bar(window: u32) -> i32 {
     success(exists(window))
 }

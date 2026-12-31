@@ -176,7 +176,14 @@ fn a_program_starts_another_and_waits_for_it() {
 #[test]
 fn exceptions_reach_the_handlers_of_the_program() {
     let folder = empty_folder("run_exceptions");
-    assert_ends(&wintux([compile_exe("exceptions", &folder)]), 3, "ok");
+    let output = wintux([compile_exe("exceptions", &folder)]);
+    assert_ends(&output, 3, "ok");
+    // The errors that the program hid are told, with where it was: they may be why it stopped working.
+    let error = String::from_utf8_lossy(&output.stderr);
+    let saved = error.lines().find_map(|line| line.strip_prefix("wintux: the report was saved in "));
+    let saved = std::fs::read_to_string(saved.expect("the report is saved")).unwrap();
+    let (_, hidden) = saved.split_once("made it abandon something:\n").expect("the hidden errors are there");
+    assert!(hidden.contains("writing 0x00000028") && hidden.contains("    eip 00401"), "{saved}");
 }
 
 #[test]
@@ -204,8 +211,9 @@ fn failure_that_nobody_handles_is_explained() {
         let saved = error.lines().find_map(|line| line.strip_prefix("wintux: the report was saved in "));
         let saved = std::fs::read_to_string(saved.expect("the report is saved")).unwrap();
         // With who called what, which the stack still tells when it is full or was lost.
-        let has_trace = saved.contains("Where it was") && saved.contains(": 00401");
-        assert_eq!(has_trace, ["s", "e"].contains(&way), "{way}: {saved}");
+        let (has_registers, has_callers) = (saved.contains("  eip 00"), saved.contains(": 00401"));
+        assert_eq!(has_registers, ["r", "c", "s", "e"].contains(&way), "{way}: {saved}");
+        assert!(has_callers || !["s", "e"].contains(&way), "{way}: {saved}");
         assert!(saved.contains(reason) && saved.contains("--- wintux"), "{way}: {saved}");
     }
 }
@@ -278,5 +286,9 @@ fn report_explains_what_happened() {
     // Without the option there is only the reason, and where the report was saved.
     let error = String::from_utf8_lossy(&wintux([&program]).stderr).into_owned();
     assert_eq!(error.lines().count(), 2, "{error}");
-    assert!(error.lines().nth(1).is_some_and(|line| line.starts_with("wintux: the report was saved in /")), "{error}");
+    let saved = error.lines().nth(1).and_then(|line| line.strip_prefix("wintux: the report was saved in "));
+    // It has the last calls too, without the ones that games make all the time.
+    let saved = std::fs::read_to_string(saved.expect("the report is saved")).unwrap();
+    assert!(saved.contains("kernel32.dll: LoadLibraryA(0x40") && saved.contains(" (looks_for.exe+0x1"), "{saved}");
+    assert!(!saved.contains("SetLastError") && saved.contains("\nSession:\n  time: 0:00:0"), "{saved}");
 }

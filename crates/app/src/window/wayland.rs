@@ -1,6 +1,6 @@
 //! The window in a Wayland compositor, by its socket.
 //!
-//! The window is black and has three surfaces over it: the picture of the game, the bar of the menu and the open menu.
+//! The window is black and has surfaces over it: the picture of the game, the bar of the menu and the open menus.
 //! The compositor enlarges the picture, with the video card when there is one.
 
 use std::collections::VecDeque;
@@ -19,7 +19,7 @@ use wintux_core::pixels::Picture;
 use wintux_core::view;
 use wintux_core::wayland::{self, Request};
 
-use super::{Event, FIRST_SIZE, Part, Screen, failure};
+use super::{Event, FIRST_SIZE, POPUPS, Part, Screen, failure};
 use crate::linux;
 
 const NOTHING: u32 = 0;
@@ -187,7 +187,7 @@ pub(super) struct Wayland {
     toplevel: u32,
     game: Layer,
     bar: Layer,
-    popup: Layer,
+    popups: [Layer; POPUPS],
     memory: Option<Memory>,
     keyboard: Keyboard,
     pointer: Pointer,
@@ -221,7 +221,7 @@ impl Wayland {
             toplevel: 0,
             game: Layer::default(),
             bar: Layer::default(),
-            popup: Layer::default(),
+            popups: Default::default(),
             memory: None,
             keyboard: Keyboard::default(),
             pointer: Pointer::default(),
@@ -305,7 +305,9 @@ impl Wayland {
         let no_region = self.make(self.globals.compositor, COMPOSITOR_REGION, &[])?;
         self.game = self.new_layer(no_region)?;
         self.bar = self.new_layer(no_region)?;
-        self.popup = self.new_layer(no_region)?;
+        for number in 0..POPUPS {
+            self.popups[number] = self.new_layer(no_region)?;
+        }
         self.commit(self.surface)
     }
 
@@ -718,7 +720,7 @@ impl Screen for Wayland {
     fn show_part(&mut self, part: Part, shown: Option<(Place, &Picture)>) -> io::Result<()> {
         let layer = match part {
             Part::Bar => &mut self.bar,
-            Part::Popup => &mut self.popup,
+            Part::Popup(number) => &mut self.popups[number],
         };
         let mut layer = std::mem::take(layer);
         let result = match shown {
@@ -734,7 +736,7 @@ impl Screen for Wayland {
         };
         match part {
             Part::Bar => self.bar = layer,
-            Part::Popup => self.popup = layer,
+            Part::Popup(number) => self.popups[number] = layer,
         }
         result
     }

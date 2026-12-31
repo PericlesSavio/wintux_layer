@@ -55,6 +55,7 @@ pub mod pixels;
 pub mod place;
 pub mod png;
 pub mod pointer;
+pub mod program_menu;
 pub mod pulse;
 pub mod question;
 #[cfg(test)]
@@ -74,6 +75,7 @@ pub mod soundfont;
 pub mod synth;
 pub mod text;
 pub mod text_box;
+pub mod time_played;
 pub mod truemotion1;
 pub mod truetype;
 pub mod uuid;

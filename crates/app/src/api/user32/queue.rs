@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::painting::uses_direct_draw;
 use super::pointer::choose_cursor;
 use super::windows::{MAX_TEXT, destroy_window};
-use super::{desktop, dialogs, exists, frames, thread};
+use super::{desktop, dialogs, exists, frames, menus, thread};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export, gdi32};
 use crate::call::call_game;
@@ -212,6 +212,9 @@ pub(super) extern "stdcall" fn dispatch_message(message: Address) -> u32 {
 
 /// What Windows does with the messages that the program does not handle.
 pub(super) fn def_window_proc(window: u32, number: u32, first: u32, second: u32) -> u32 {
+    if menus::answers(window, number, first, second) {
+        return 0;
+    }
     if frames::is_whole()
         && let Some(answer) = frames::answer(window, number, first, second)
     {

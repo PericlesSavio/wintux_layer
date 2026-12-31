@@ -32,7 +32,8 @@ mod windows;
 
 pub use dialogs::{is_waiting, try_again};
 pub use frames::learn_of;
-pub use message_box::tell_user;
+pub use menus::{menu_asked, menu_closed, menu_opened, shown_menu, takes_menu};
+pub use message_box::{tell_about, tell_user};
 pub use painting::paint_all;
 pub use places::{cover_screen, tell_screen};
 pub use system::system_color;

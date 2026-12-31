@@ -136,13 +136,20 @@ pub extern "stdcall" fn create_file(
 
 pub fn open(path: Address, access: u32, disposition: u32) -> Result<u32, Error> {
     let windows_path = read_path(path)?;
+    let result = open_path(&windows_path, access, disposition);
+    let end = result.as_ref().err().map(|error| format!(" (error {})", error.0)).unwrap_or_default();
+    state::get().report.add_file(&format!("{windows_path}{end}"));
+    result
+}
+
+fn open_path(windows_path: &WindowsPath, access: u32, disposition: u32) -> Result<u32, Error> {
     let write = access & (GENERIC_WRITE | GENERIC_ALL) != 0;
     if write || !matches!(disposition, OPEN_EXISTING | OPEN_ALWAYS) {
-        make_windows_folder(&windows_path)?;
+        make_windows_folder(windows_path)?;
     }
-    let place = locate(&windows_path)?;
+    let place = locate(windows_path)?;
     if write || !matches!(disposition, OPEN_EXISTING | OPEN_ALWAYS) {
-        check_writable(&windows_path)?;
+        check_writable(windows_path)?;
     }
     let (item, exists) = match place {
         Place::Exists(item) if item.is_folder() => return Err(Error::ACCESS_DENIED),
@@ -155,7 +162,7 @@ pub fn open(path: Address, access: u32, disposition: u32) -> Result<u32, Error> 
         (CREATE_NEW, true) => return Err(Error::FILE_EXISTS),
         (OPEN_EXISTING | TRUNCATE_EXISTING, false) => {
             if let Item::Linux(place) = &item {
-                tell_if_copied_from_disc(&windows_path, place);
+                tell_if_copied_from_disc(windows_path, place);
             }
             return Err(Error::FILE_NOT_FOUND);
         }
@@ -165,7 +172,7 @@ pub fn open(path: Address, access: u32, disposition: u32) -> Result<u32, Error> 
     }
     // The access is not part of creating: a game may create a file that it opens only to read.
     if !exists {
-        check_writable(&windows_path)?;
+        check_writable(windows_path)?;
     }
     if let Item::Linux(path) = &item {
         if !exists {

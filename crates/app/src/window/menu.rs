@@ -13,7 +13,7 @@ use wintux_core::settings_box::SettingsBox;
 use wintux_core::{folders, png};
 
 use super::open::Wanted;
-use super::{HAS_NO_PROFILE, Part, RETURNS, Window};
+use super::{HAS_NO_PROFILE, POPUPS, Part, RETURNS, Window};
 use crate::cli::Options;
 use crate::settings::Section;
 use crate::{report, run, state, win16};
@@ -29,7 +29,9 @@ impl Window {
     /// Shows the bar, or hides it in the full screen, and gives the rest of the window to the game.
     pub(super) fn show_bar(&mut self) -> io::Result<()> {
         self.menu.close();
-        self.top = if self.is_full { 0 } else { self.menu.height() };
+        self.close_program_menu();
+        let of_program = self.program_menu.as_ref().map_or(0, |(_, menu)| menu.height());
+        self.top = if self.is_full { 0 } else { self.menu.height() + of_program };
         self.is_in_menu = false;
         self.must_repeat = true;
         self.draw_menu()
@@ -38,17 +40,29 @@ impl Window {
     /// Shows the menu as it is now.
     pub(super) fn draw_menu(&mut self) -> io::Result<()> {
         let volume = self.volume().percent();
-        let bar = (!self.is_full).then(|| self.menu.draw_bar(self.width));
-        let place = Place { x: 0, y: 0, width: self.width, height: self.menu.height() };
+        let mut bar = (!self.is_full).then(|| self.menu.draw_bar(self.width));
+        if let (Some(bar), Some((_, program))) = (&mut bar, &self.program_menu) {
+            let below = program.draw_bar();
+            // Both are as wide as the window.
+            bar.colors.extend(below.colors);
+            bar.height += below.height;
+        }
+        let height = bar.as_ref().map_or(0, |bar| bar.height);
+        let place = Place { x: 0, y: 0, width: self.width, height };
         self.screen.show_part(Part::Bar, bar.as_ref().map(|picture| (place, picture)))?;
         let settings = self.settings_place().zip(self.settings.as_ref().map(SettingsBox::draw));
         let popup = settings.or_else(|| self.menu.draw_popup(volume));
-        self.screen.show_part(Part::Popup, popup.as_ref().map(|(place, picture)| (*place, picture)))
+        let popups = popup.map_or_else(|| self.draw_program_menus(), |popup| vec![popup]);
+        for number in 0..POPUPS {
+            let popup = popups.get(number).map(|(place, picture)| (*place, picture));
+            self.screen.show_part(Part::Popup(number), popup)?;
+        }
+        Ok(())
     }
 
     /// Closes the menu. Returns whether it was open.
     pub(super) fn close_menu(&mut self) -> io::Result<bool> {
-        let was_open = self.menu.close();
+        let was_open = self.menu.close() | self.close_program_menu();
         if was_open {
             self.draw_menu()?;
         }
@@ -62,10 +76,10 @@ impl Window {
             return Ok(false);
         }
         let has_changed = match (u32::try_from(x), u32::try_from(y)) {
-            (Ok(x), Ok(y)) => self.menu.hover(x, y),
+            (Ok(x), Ok(y)) => self.menu.hover(x, y) | self.hover_program_menu(x, y),
             _ => false,
         };
-        let is_inside = self.menu.is_open() || y < self.top.cast_signed();
+        let is_inside = self.is_menu_open() || y < self.top.cast_signed();
         if has_changed {
             self.draw_menu()?;
         }
@@ -90,6 +104,7 @@ impl Window {
         }
         let is_free = !self.is_full && self.game_buttons.is_empty();
         let click = match (u32::try_from(x), u32::try_from(y)) {
+            (Ok(x), Ok(y)) if is_free && self.press_program_menu(x, y) => Click::Inside,
             (Ok(x), Ok(y)) if is_free => self.menu.press(x, y),
             _ => Click::Outside,
         };

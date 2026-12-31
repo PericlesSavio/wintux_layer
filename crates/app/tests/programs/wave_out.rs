@@ -19,6 +19,9 @@ unsafe extern "stdcall" {
     fn mixerGetLineInfoA(mixer: u32, line: *mut u8, flags: u32) -> u32;
     fn mixerGetDevCapsA(mixer: u32, to: *mut [u32; 12], size: u32) -> u32;
     fn mixerOpen(to: *mut u32, device: u32, callback: u32, user: u32, flags: u32) -> u32;
+    fn waveOutGetNumDevs() -> u32;
+    fn waveOutPause(device: u32) -> u32;
+    fn waveOutRestart(device: u32) -> u32;
     fn waveOutOpen(to: *mut u32, device: u32, format: *const [u32; 5], callback: u32, user: u32, flags: u32) -> u32;
     fn waveOutPrepareHeader(device: u32, header: *mut Header, size: u32) -> u32;
     fn waveOutReset(device: u32) -> u32;
@@ -31,6 +34,7 @@ type Header = [u32; 8];
 const SIZE: u32 = 32;
 
 const WAVE_MAPPER: u32 = u32::MAX;
+const ONLY_ASKS: u32 = 0x01;
 const CALLBACK_EVENT: u32 = 0x5_0000;
 const CALLBACK_FUNCTION: u32 = 0x3_0000;
 const DONE: u32 = 0x01;
@@ -82,6 +86,8 @@ extern "C" fn start() -> ! {
             "no such format",
             waveOutOpen(&mut device, WAVE_MAPPER, &format(3, 22_050, 16), event, 0, CALLBACK_EVENT) == 32,
         );
+        check("one device", waveOutGetNumDevs() == 1);
+        check("a format that plays", waveOutOpen(core::ptr::null_mut(), WAVE_MAPPER, &mono, 0, 0, ONLY_ASKS) == 0);
         check("no functions", waveOutOpen(&mut device, WAVE_MAPPER, &mono, 1, 0, CALLBACK_FUNCTION) == 10);
         check("open", waveOutOpen(&mut device, WAVE_MAPPER, &mono, event, 0, CALLBACK_EVENT) == 0 && device != 0);
         check("told it opened", WaitForSingleObject(event, 0) == 0);
@@ -105,10 +111,14 @@ extern "C" fn start() -> ! {
         check("unprepared", waveOutWrite(device, &mut first, SIZE) == 34);
         check("prepare", waveOutPrepareHeader(device, &mut first, SIZE) == 0 && flags(&first) == PREPARED);
         check("prepare", waveOutPrepareHeader(device, &mut second, SIZE) == 0);
+        check("pause", waveOutPause(device) == 0 && waveOutPause(0x1234) == 5);
         check("write", waveOutWrite(device, &mut first, SIZE) == 0 && waveOutWrite(device, &mut second, SIZE) == 0);
+        // Far more than the first one takes.
+        Sleep(300);
         check("in the queue", flags(&first) == PREPARED | IN_QUEUE);
         check("still playing", waveOutUnprepareHeader(device, &mut first, SIZE) == 33 && waveOutClose(device) == 33);
 
+        check("go on", waveOutRestart(device) == 0);
         // Each block that ends sets the event.
         let mut waits = 0;
         while flags(&second) & DONE == 0 {

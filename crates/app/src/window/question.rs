@@ -78,7 +78,7 @@ impl Window {
     /// While there is a box, its keys and the clicks below the menu are for it. Returns whether this was one.
     pub(super) fn answer_question(&mut self, event: Event) -> bool {
         let (area, top) = (self.area(), self.top.cast_signed());
-        if self.menu.is_open() {
+        if self.is_menu_open() {
             return false;
         }
         let mut asked = asked();

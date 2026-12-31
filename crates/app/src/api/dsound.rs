@@ -10,7 +10,7 @@ use crate::api::wide::widen;
 use crate::api::{Export, Interface, export};
 use crate::call::call_game;
 use crate::guest::Address;
-use crate::sound::{self, Buffer, Notice, Primary, Sound};
+use crate::sound::{self, Buffer, Mark, Primary, Sound};
 use crate::state::{self, Object};
 
 const fn of_direct_sound(code: u32) -> Failure {
@@ -362,7 +362,7 @@ extern "stdcall" fn set_notices(notifier: u32, count: u32, from: Address) -> u32
         let [place, event] = from.after(index * SIZE)?.read_numbers()?;
         let object = state::get().objects().get(event);
         let Some(Object::Event(event)) = object else { return Err(Failure::INVALID_PARAMETERS) };
-        Ok(Notice { place: (place != STOP).then_some(place), event })
+        Ok(Mark { place: (place != STOP).then_some(place), event })
     };
     code((0..count).map(read).collect::<Result<Vec<_>, _>>().and_then(|notices| {
         let mut sound = state::get().sound();

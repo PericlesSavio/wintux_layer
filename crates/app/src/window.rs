@@ -6,6 +6,7 @@ mod configure;
 pub mod install;
 mod menu;
 mod open;
+mod program_menu;
 mod question;
 mod shelf;
 mod wayland;
@@ -17,6 +18,7 @@ pub use open::{
     restart_game, return_to_grid, show_failure, stop_asking, tell_copied_from_disc, tell_file_is_outside,
 };
 pub use question::{ask_question, close_question};
+pub use shelf::icon_of;
 
 /// What the user chose in the window, which is saved when `wintux` ends.
 static IS_FULL: AtomicBool = AtomicBool::new(false);
@@ -95,6 +97,7 @@ use wintux_core::meter::{Meter, Usage};
 use wintux_core::pad;
 use wintux_core::pixels::Picture;
 use wintux_core::pointer::Holder;
+use wintux_core::program_menu::ProgramMenu;
 use wintux_core::settings_box::SettingsBox;
 use wintux_core::sound::Volume;
 use wintux_core::view;
@@ -154,6 +157,8 @@ pub fn run(installer: Option<&Path>) -> io::Result<std::convert::Infallible> {
             continue;
         }
         window.play_with_pad()?;
+        window.update_program_menu()?;
+        window.start_program_menu()?;
         if win16::is_inside() {
             window.show_win16(&mut shown, &mut version)?;
             continue;
@@ -231,8 +236,12 @@ trait Screen {
 #[derive(Clone, Copy)]
 enum Part {
     Bar,
-    Popup,
+    /// The menu that is open, or one of those that opened from it.
+    Popup(usize),
 }
+
+/// How many menus are seen at the same time.
+const POPUPS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 enum Event {
@@ -304,6 +313,10 @@ struct Window {
     /// The disc for the game that will be chosen.
     disc: Option<PathBuf>,
     menu: Menu,
+    /// The menu of the game, when it has one, below the other. The number is of its window.
+    program_menu: Option<(u32, ProgramMenu)>,
+    /// The last key that the game received, until the mouse is used or the user goes to another program.
+    last_key: Option<u8>,
     /// Where the game starts, below the menu.
     top: u32,
     is_full: bool,
@@ -386,6 +399,8 @@ impl Window {
             shelf,
             disc: None,
             menu,
+            program_menu: None,
+            last_key: None,
             top: 0,
             is_full,
             game_buttons: Vec::new(),
@@ -417,8 +432,14 @@ impl Window {
 
     /// Does what a shortcut asks. Returns whether the key was part of one, which the game must not see.
     fn use_shortcut(&mut self, key: &input::Key, is_down: bool, modifiers: Modifiers) -> io::Result<bool> {
+        if is_down {
+            self.last_key = None;
+        }
         let Owner::Ours(action) = self.shortcuts.take(key, is_down, modifiers) else {
-            let closes = is_down && key.code == keys::ESCAPE && self.close_menu()?;
+            let closes = is_down && (self.use_menu_key(key)? || key.code == keys::ESCAPE && self.close_menu()?);
+            if is_down && !closes {
+                self.last_key = Some(key.code);
+            }
             if closes {
                 self.shortcuts.hold(key);
             }
@@ -439,7 +460,7 @@ impl Window {
 
     /// Presses the keys and moves the mouse as the controller asks, when it is a keyboard in this game.
     fn play_with_pad(&mut self) -> io::Result<()> {
-        let is_ours = self.is_away || self.menu.is_open() || self.settings.is_some();
+        let is_ours = self.is_away || self.is_menu_open() || self.settings.is_some();
         let (keys, speed) = if is_ours { (Vec::new(), [0.0; 2]) } else { pads::pressed_keys() };
         let now = clock::milliseconds();
         let changes = self.pad_keys.change(keys, now);
@@ -497,6 +518,7 @@ impl Window {
                 }
             }
             Event::Button { button, is_down, x, y } => {
+                self.last_key = None;
                 (!self.click_menu(button, is_down, x, y)?).then_some(Input::Button { button, is_down })
             }
             Event::Pointer { x, y } => {
@@ -507,7 +529,7 @@ impl Window {
             }
             Event::PointerLeft { x, y } => {
                 self.is_outside = true;
-                if self.menu.is_open() { None } else { self.pointer(x, y) }
+                if self.is_menu_open() { None } else { self.pointer(x, y) }
             }
             _ => None,
         })
@@ -578,6 +600,7 @@ impl Window {
     /// The user is in another program.
     fn leave(&mut self) -> io::Result<()> {
         self.shortcuts.release_all();
+        self.last_key = None;
         self.game_buttons.clear();
         self.close_menu()?;
         if win16::is_inside() {

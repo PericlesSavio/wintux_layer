@@ -29,6 +29,9 @@ pub(super) extern "stdcall" fn show_window(window: u32, command: u32) -> i32 {
         return frames::show(window, command).into();
     }
     const SW_HIDE: u32 = 0;
+    if let Some(was_visible) = super::dialogs::show_item(window, command != SW_HIDE) {
+        return was_visible.into();
+    }
     // The other commands choose sizes that only make sense on a desktop.
     match exists(window) {
         Ok(()) => show(window, command != SW_HIDE).into(),

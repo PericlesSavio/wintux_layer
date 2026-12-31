@@ -20,7 +20,7 @@ use crate::call::call_game;
 use crate::guest::Address;
 use crate::messages::{
     WM_COMMAND, WM_DESTROY, WM_GETFONT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_INITDIALOG, WM_NCDESTROY, WM_SETFONT,
-    WM_SETTEXT,
+    WM_SETTEXT, WS_VISIBLE,
 };
 use crate::state;
 use crate::window;
@@ -222,7 +222,24 @@ extern "stdcall" fn dialog_box(module: u32, name: Address, owner: u32, procedure
     if frames::is_whole() {
         return boxes::run_box(module, name, owner, procedure, parameter);
     }
-    run(read_template(module, name), procedure, parameter)
+    let template = read_template(module, name);
+    if let Some(_over) = over_game(&template) {
+        return boxes::run_box(module, name, owner, procedure, parameter);
+    }
+    run(template, procedure, parameter)
+}
+
+/// Shows a box as Windows does, over the picture of the game, if it can be. One that asks for a disc is still of the
+/// desktop, with one more button that changes it.
+fn over_game(template: &Result<(u32, Template), Error>) -> Option<frames::OverGame> {
+    let (_, Template { title, items, .. }) = template.as_ref().ok()?;
+    let text = dialog::whole_text(items);
+    if speaks_of_disc(title, &text) || !open().is_empty() {
+        return None;
+    }
+    let over = frames::over_game()?;
+    state::get().report.add_message(&format!("{title}: {text}"));
+    Some(over)
 }
 
 /// The same, for a box that the program has in its memory.
@@ -236,7 +253,11 @@ extern "stdcall" fn dialog_box_in_memory(
     if frames::is_whole() {
         return boxes::run_box_at(module, place, owner, procedure, parameter);
     }
-    run(template_at(place), procedure, parameter)
+    let template = template_at(place);
+    if let Some(_over) = over_game(&template) {
+        return boxes::run_box_at(module, place, owner, procedure, parameter);
+    }
+    run(template, procedure, parameter)
 }
 
 /// Its size is not told: it is read until its end, or until the end of the memory.
@@ -348,8 +369,7 @@ fn choose(handle: u32, place: u32) -> u16 {
         let open = open();
         let Some(box_) = open.iter().find(|box_| box_.handle == handle) else { return dialog::CANCEL };
         let items = &box_.template.items;
-        let texts: Vec<&str> =
-            items.iter().filter(|item| item.kind == Kind::Text).map(|item| item.text.trim()).collect();
+        let text = dialog::whole_text(items);
         let mut buttons: Vec<(u16, String, bool)> = (items.iter())
             .filter_map(|item| match item.kind {
                 Kind::Button { is_default } => Some((item.id, dialog::label(&item.text), is_default)),
@@ -358,8 +378,12 @@ fn choose(handle: u32, place: u32) -> u16 {
             .collect();
         // The first one is the default in the boxes of the desktop.
         buttons.sort_by_key(|(_, _, is_default)| !is_default);
-        let field = items.iter().find(|item| item.kind == Kind::Field).map(|item| (item.id, item.text.clone()));
-        (box_.template.title.clone(), texts.join("\n\n"), buttons, field)
+        // The program may show only one of several.
+        let field = items
+            .iter()
+            .find(|item| item.kind == Kind::Field && item.is_visible())
+            .map(|item| (item.id, item.text.clone()));
+        (box_.template.title.clone(), text, buttons, field)
     };
     state::get().report.add_message(&format!("{title}: {text}"));
     let Some(&(first, ..)) = buttons.first() else { return dialog::OK };
@@ -450,6 +474,9 @@ pub fn ask_user(title: &str, text: &str, buttons: &[(u16, String, bool)]) -> u16
     let cancel = buttons.iter().any(|&(id, ..)| id == dialog::CANCEL).then_some(dialog::CANCEL);
     // Its menu changes the disc while the user reads, even if the game showed nothing yet.
     window::open();
+    // `Esc` gives the last one.
+    let mut buttons = buttons.to_vec();
+    buttons.sort_by_key(|&(id, ..)| Some(id) == cancel && id != first);
     let mut labels: Vec<String> = buttons.iter().map(|(_, label, _)| label.clone()).collect();
     // One more button changes the disc. It goes second, so that `Esc` still gives the last one, which cancels.
     let can_change_disc = state::get().program.is_game() && buttons.len() < 3 && speaks_of_disc(title, text);
@@ -520,6 +547,17 @@ pub fn item_style(handle: u32) -> Option<u32> {
     let open = open();
     let items = &open.iter().find(|open| open.handle == box_)?.template.items;
     items.iter().find(|item| u32::from(item.id) == id).map(|item| item.style)
+}
+
+/// Shows or hides an item of a box, and returns whether it was visible. `None` when the handle is of something else.
+pub fn show_item(handle: u32, is_visible: bool) -> Option<bool> {
+    let (box_, id) = item(handle)?;
+    let mut open = open();
+    let items = &mut open.iter_mut().find(|open| open.handle == box_)?.template.items;
+    let item = items.iter_mut().find(|item| u32::from(item.id) == id)?;
+    let was_visible = item.is_visible();
+    item.style = item.style & !WS_VISIBLE | if is_visible { WS_VISIBLE } else { 0 };
+    Some(was_visible)
 }
 
 /// The box and the number of an item, by its handle.

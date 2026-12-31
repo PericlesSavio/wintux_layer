@@ -372,6 +372,13 @@ fn the_c_library_of_visual_cpp_2013_has_what_ogg_vorbis_needs() {
     run(&[], &compile_exe("c_library", &empty_folder("devices_c_library")));
 }
 
+#[test]
+fn the_c_library_of_windows_starts_programs_and_has_its_try() {
+    let program = compile_exe("windows_library", &empty_folder("devices_windows_library"));
+    let output = wintux([program.as_path(), Path::new("a b"), Path::new("c")]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ok", "{}", String::from_utf8_lossy(&output.stderr));
+}
+
 /// Its answers were compared with the ones of Wine 11.23, where the same program passes.
 #[test]
 fn small_functions_give_the_answers_of_windows() {

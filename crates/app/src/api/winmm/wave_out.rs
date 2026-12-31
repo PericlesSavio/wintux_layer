@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 use wintux_core::sound::{Voice, WaveFormat, WaveVolume};
 
 use crate::guest::{Address, BadAddress};
-use crate::sound::{BLOCK_DONE, BLOCK_FLAGS_AT, BLOCK_IN_QUEUE, Block, Sound, WaveOut};
+use crate::music::Notice;
+use crate::sound::{BLOCK_DONE, BLOCK_FLAGS_AT, BLOCK_IN_QUEUE, Block, Listener, Moment, Sound, WaveOut};
 use crate::state::{self, Object};
 
 const INVALID_HANDLE: u32 = 5;
@@ -18,6 +19,9 @@ const UNPREPARED: u32 = 34;
 
 const WAVE_MAPPER: u32 = u32::MAX;
 const CALLBACK_KIND: u32 = 0x7_0000;
+/// `WAVE_FORMAT_QUERY`: whether a format can be played, without opening the device.
+const ONLY_ASKS: u32 = 0x01;
+const CALLBACK_WINDOW: u32 = 0x1_0000;
 const CALLBACK_EVENT: u32 = 0x5_0000;
 /// `WHDR_PREPARED`, in the flags of a `WAVEHDR`.
 const PREPARED: u32 = 0x02;
@@ -37,7 +41,7 @@ fn not_found(what: &str) {
     state::get().report.add_not_found(format!("winmm.dll: {what}"));
 }
 
-/// Without a callback, or with an event that is set when it opens, when it closes and when a block ends.
+/// Nobody is told when it opens, when it closes and when a block ends, or an event is, or a window.
 pub extern "stdcall" fn wave_out_open(
     to: Address,
     device: u32,
@@ -63,12 +67,16 @@ fn open(to: Address, device: u32, format: Address, callback: u32, flags: u32) ->
         not_found(&format!("waveOutOpen, the format {bytes:02x?}"));
         return Err(BAD_FORMAT);
     };
-    let event = match flags {
-        0 => None,
+    if flags & ONLY_ASKS != 0 {
+        return Ok(());
+    }
+    let listener = match flags {
+        0 => Listener::Nobody,
+        CALLBACK_WINDOW => Listener::Window(callback),
         CALLBACK_EVENT => {
             let object = state::get().objects().get(callback);
             match object {
-                Some(Object::Event(event)) => Some(event),
+                Some(Object::Event(event)) => Listener::Event(event),
                 _ => return Err(INVALID_PARAMETER),
             }
         }
@@ -80,11 +88,11 @@ fn open(to: Address, device: u32, format: Address, callback: u32, flags: u32) ->
     let mut sound = state::get().sound();
     let handle = sound.wave_outs.last_key_value().map_or(FIRST_DEVICE, |(&last, _)| last + 1);
     to.write_u32(handle)?;
-    if let Some(event) = &event {
-        event.set();
-    }
-    sound.wave_outs.insert(handle, WaveOut { format, event, blocks: VecDeque::new(), volume: WaveVolume::default() });
+    let told = listener.tell(Moment::Opens, handle, Address(0));
+    let (blocks, volume) = (VecDeque::new(), WaveVolume::default());
+    sound.wave_outs.insert(handle, WaveOut { format, listener, blocks, volume, is_paused: false });
     drop(sound);
+    told.into_iter().for_each(Notice::post);
     crate::sound::start();
     Ok(())
 }
@@ -96,9 +104,12 @@ pub extern "stdcall" fn wave_out_close(handle: u32) -> u32 {
     if !device.blocks.is_empty() {
         return STILL_PLAYING;
     }
-    if let Some(event) = sound.wave_outs.remove(&handle).and_then(|device| device.event) {
-        event.set();
-    }
+    let closed = sound.wave_outs.remove(&handle);
+    drop(sound);
+    closed
+        .and_then(|device| device.listener.tell(Moment::Closes, handle, Address(0)))
+        .into_iter()
+        .for_each(Notice::post);
     0
 }
 
@@ -206,12 +217,31 @@ fn write(handle: u32, header: Address) -> Result<(), u32> {
     Ok(())
 }
 
-/// Stops, and gives back every block.
+/// Stops, and gives back every block. The ones that come next are heard, even if it was paused.
 pub extern "stdcall" fn wave_out_reset(handle: u32) -> u32 {
     let mut sound = state::get().sound();
     let Some(device) = sound.wave_outs.get_mut(&handle) else { return INVALID_HANDLE };
+    device.is_paused = false;
+    let mut told = Vec::new();
     while !device.blocks.is_empty() {
-        device.give_back();
+        told.extend(device.give_back(handle));
     }
+    drop(sound);
+    told.into_iter().for_each(Notice::post);
     0
+}
+
+pub extern "stdcall" fn wave_out_pause(handle: u32) -> u32 {
+    set_paused(handle, true)
+}
+
+/// Goes on from where it was paused.
+pub extern "stdcall" fn wave_out_restart(handle: u32) -> u32 {
+    set_paused(handle, false)
+}
+
+fn set_paused(handle: u32, is_paused: bool) -> u32 {
+    let mut sound = state::get().sound();
+    let device = sound.wave_outs.get_mut(&handle).ok_or(INVALID_HANDLE);
+    result(device.map(|device| device.is_paused = is_paused))
 }

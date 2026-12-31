@@ -67,12 +67,24 @@ pub fn forget(handle: u32) {
     controls::forget(handle);
 }
 
+/// The classes that `register_classes` added.
+static ADDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Takes out the classes that `register_classes` added.
+pub fn forget_classes() {
+    let names = std::mem::take(&mut *ADDED.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut windows = state::get().windows();
+    for name in names {
+        windows.unregister(&ClassName::Text(name));
+    }
+}
+
 /// The classes that Windows has for every program.
 pub fn register_classes() {
     let mut classes = controls::classes();
     classes.push((CLASS, default_box_procedure as *const () as u32, 30));
     for (name, procedure, window_bytes) in classes {
-        state::get().windows().register(Class {
+        let atom = state::get().windows().register(Class {
             name: name.to_owned(),
             procedure,
             cursor: 32_512,
@@ -80,6 +92,9 @@ pub fn register_classes() {
             window_bytes,
             has_double_clicks: true,
         });
+        if atom.is_some() {
+            ADDED.lock().unwrap_or_else(PoisonError::into_inner).push(name.to_owned());
+        }
     }
 }
 
@@ -153,6 +168,7 @@ fn make(module: u32, whole: &Whole, owner: u32, procedure: u32, parameter: u32) 
     if !is_inside {
         x = x.clamp(0, (screen_width - width).max(0));
         y = y.clamp(0, (screen_height - height).max(0));
+        (x, y) = frames::inside_game([x, y, width, height]);
     }
     let class = match &whole.class {
         Wanted::Text(name) if !name.is_empty() => ClassName::Text(name.clone()),
@@ -184,8 +200,7 @@ fn make(module: u32, whole: &Whole, owner: u32, procedure: u32, parameter: u32) 
             Wanted::Number(number) => format!("#{number}").into_bytes(),
         };
         let place = to_dots(control.place);
-        let details =
-            numbers(place, control.style | WS_CHILD | 0x0400_0000, control.extended_style, control.id, handle);
+        let details = numbers(place, control.style | WS_CHILD, control.extended_style, control.id, handle);
         let is_button = matches!(&class, ClassName::Text(name) if name.eq_ignore_ascii_case("button"));
         let made = create_named(class, text, details);
         if made == 0 {
@@ -202,12 +217,17 @@ fn make(module: u32, whole: &Whole, owner: u32, procedure: u32, parameter: u32) 
     }
     send(handle, WM_SETFONT, font, 0);
     let first = next_control(handle, 0, false);
-    if send(handle, WM_INITDIALOG, first, parameter) != 0
-        && whole.style & DS_CONTROL == 0
-        && let Some(found) = boxes().get_mut(&handle)
-    {
+    let must_choose = send(handle, WM_INITDIALOG, first, parameter) != 0;
+    let chosen = if must_choose {
         // Again: the procedure may have disabled it.
-        found.last_focus = next_control(handle, 0, false);
+        (whole.style & DS_CONTROL == 0).then(|| next_control(handle, 0, false))
+    } else {
+        // The one that the procedure chose, if it did.
+        let windows = state::get().windows();
+        windows.focus.filter(|focus| windows.inside(handle).contains(focus))
+    };
+    if let (Some(chosen), Some(found)) = (chosen, boxes().get_mut(&handle)) {
+        found.last_focus = chosen;
     }
     if whole.style & WS_VISIBLE != 0 && result(handle).is_none() && super::exists(handle).is_ok() {
         frames::show(handle, 1);
@@ -280,6 +300,28 @@ pub fn run_box_at(module: u32, place: Address, owner: u32, procedure: u32, param
     told(template_at(place)).map_or(-1, |whole| run(module, &whole, owner, procedure, parameter))
 }
 
+/// A box of ours, which only says something. Its size and the ones of its controls are in the units of the boxes.
+pub fn tell(owner: u32, whole: &Whole, picture: u32) {
+    run(0, whole, owner, only_ends as *const () as u32, picture);
+}
+
+/// The procedure of a box with nothing to choose. It starts with the picture that its first control shows, which is the one in front.
+extern "stdcall" fn only_ends(handle: u32, number: u32, _first: u32, second: u32) -> u32 {
+    const STM_SETIMAGE: u32 = 0x172;
+    match number {
+        WM_INITDIALOG => {
+            let shown = state::get().windows().children(handle).last().copied().filter(|_| second != 0);
+            shown.map(|control| send(control, STM_SETIMAGE, 0, second));
+            1
+        }
+        WM_COMMAND => {
+            end(handle, 0);
+            1
+        }
+        _ => 0,
+    }
+}
+
 /// The program waits here until the box ends, and its owner cannot be used.
 fn run(module: u32, whole: &Whole, owner: u32, procedure: u32, parameter: u32) -> i32 {
     let owner = if owner == 0 { 0 } else { state::get().windows().outermost(owner) };
@@ -296,7 +338,8 @@ fn run(module: u32, whole: &Whole, owner: u32, procedure: u32, parameter: u32) -
     }
     let Some(handle) = made else { return -1 };
     let answer = result(handle).unwrap_or(0);
-    let is_active = state::get().windows().active == Some(handle);
+    // Without another one to activate, nobody has the keyboard when it is hidden: its owner could not be used yet.
+    let is_active = state::get().windows().active.is_none_or(|active| active == handle);
     if super::exists(handle).is_ok() {
         frames::destroy(handle);
     }

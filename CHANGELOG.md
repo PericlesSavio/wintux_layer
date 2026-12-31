@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.7.1 - 2026-12-31
+
+- The report of any error tells more, with no need of `--report`: the registers and the functions that the game was in,
+  the memory around them, the last 200 calls to Windows, the last files that it opened, the errors that it handled by
+  itself before, for how long it ran, the memory that it used and its options. Addresses come with the file of the game
+  that they are in. Before, most of this was only there if the stack was damaged or with `--report`.
+- A game may hide its own error and stop halfway, with no message. Its report is now saved when it is closed, and tells
+  where that was.
+- Revenant: loading a game during a fight, or right after dying, no longer stops for ever at the box "please wait".
+- Games of Windows 3.x that only take their first step after a message of Windows, such as SkiFree, no longer stay empty
+  until a key or the mouse.
+- SkiFree and 3D Pinball: Space Cadet are playable.
+- The menu of a game, such as **Game** and **Options** of 3D Pinball, is shown in a bar below the one of WinTux Layer.
+  It looks as in Windows 98, and also opens with `Alt` or `F10`, and with `Alt` and the letter that has a line below.
+  The game waits while it is open, as in Windows. There is no bar in the full screen, nor over what DirectDraw shows.
+- The boxes of a game that draws with GDI, such as the controls and the high scores of 3D Pinball, are shown over its
+  picture as in Windows 98, with their own lists, fields and buttons, and can be moved by the title. The boxes that ask
+  for a disc are still of the desktop, with the button that changes it.
+- "MS Sans Serif", the font of the boxes of Windows, is drawn with Helvetica made of dots, as it was, and no longer with
+  Liberation Sans. `DrawText` draws the line under the letter that a `&` marks.
+- **Properties**, in the grid, tells for how long the game was played, from this version on. It is kept in
+  `~/.local/state/wintux/time-played`, by the path of the game.
+- `Esc` in a box with three buttons chooses the one that cancels, wherever it is.
+- Programs that came with Windows itself, such as 3D Pinball, find what they ask of its C library (`msvcrt.dll`): how a
+  program starts, and the `__try` of C.
+- Pictures whose colors are numbers of the palette of the program are no longer black on a screen without a palette.
+- A screen of 256 colors that is not of DirectDraw gets the colors of the palette of the program.
+- A program is told that there is a device for `waveOut`, may have a window told when a block ends, and may pause it.
+- Valhalla Chronicles shows its opening film, which was skipped. Esc skips it.
+- The commands of MCI open a song or a sound given in the place of the kind of device.
+- In the boxes with lists, each title is with its own list when it is at its left, and texts side by side are shown as a
+  table. A box with several fields asks for the one that the program shows.
+
 ## 0.7.0 - 2026-12-30
 
 - Games whose windows are the ones of Windows, with boxes that they draw by themselves, are shown: windows with frames,

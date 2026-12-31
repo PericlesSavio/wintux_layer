@@ -87,6 +87,8 @@ fn text_and_lines_of_gdi_are_drawn_on_the_screen() {
     {
         Font::default().dots(letter).filter(|&(x, _)| left + x < right).for_each(|(x, y)| set(left + x, top + y, 1));
     }
+    // The line under the "H", which a `&` marks.
+    (512..520).for_each(|x| set(x, 32, 1));
     (100..117).for_each(|x| (200..232).for_each(|y| set(x, y, 4)));
     Font::asked(32, 0, 700).dots(b'W').for_each(|(x, y)| set(100 + x, 200 + y, 1));
     (50..110).for_each(|x| set(x, 300, 2));

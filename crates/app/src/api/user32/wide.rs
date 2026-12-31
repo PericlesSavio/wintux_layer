@@ -107,15 +107,12 @@ extern "stdcall" fn create_window(
 }
 
 extern "stdcall" fn register_class(class: Address) -> u16 {
-    const NAME: u32 = 36;
-    value_or(
-        0,
-        class
-            .after(NAME)
-            .and_then(Address::read_u32)
-            .map_err(Error::from)
-            .and_then(|name| register_named(class, read_class_name(narrow(Address(name)).at()))),
-    )
+    const MENU_AND_NAME: u32 = 32;
+    let register = || {
+        let [menu, name] = class.after(MENU_AND_NAME)?.read_numbers()?.map(|place| narrow(Address(place)));
+        register_named(class, read_class_name(name.at()), menu.at())
+    };
+    value_or(0, register())
 }
 
 /// As `RegisterClassExA`.

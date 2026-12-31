@@ -31,42 +31,43 @@ pub fn join<'a>(program: &str, arguments: impl IntoIterator<Item = &'a str>) -> 
     line
 }
 
+/// Splits a line in the program and its arguments, as the C library does, by the same rules.
+pub fn split(line: &str) -> Vec<String> {
+    let is_space = |character| matches!(character, ' ' | '\t');
+    let mut arguments = Vec::new();
+    let mut characters = line.chars().peekable();
+    loop {
+        while characters.next_if(|&character| is_space(character)).is_some() {}
+        if characters.peek().is_none() {
+            return arguments;
+        }
+        let (mut argument, mut quoted) = (String::new(), false);
+        while let Some(&character) = characters.peek() {
+            if is_space(character) && !quoted {
+                break;
+            }
+            let mut backslashes = 0;
+            while characters.next_if_eq(&'\\').is_some() {
+                backslashes += 1;
+            }
+            let quote = characters.next_if_eq(&'"').is_some();
+            let kept = if quote { backslashes / 2 } else { backslashes };
+            argument.extend(std::iter::repeat_n('\\', kept));
+            match (quote, backslashes) {
+                (true, count) if count % 2 == 1 => argument.push('"'),
+                (true, _) => quoted = !quoted,
+                (false, 0) => argument.extend(characters.next()),
+                (false, _) => {}
+            }
+        }
+        arguments.push(argument);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::random::for_each_seed;
-
-    /// Splits the arguments as the C library does, by the same rules.
-    fn split(line: &str) -> Vec<String> {
-        let mut arguments = Vec::new();
-        let mut characters = line.chars().peekable();
-        loop {
-            while characters.next_if(|&character| character == ' ').is_some() {}
-            if characters.peek().is_none() {
-                return arguments;
-            }
-            let (mut argument, mut quoted) = (String::new(), false);
-            while let Some(&character) = characters.peek() {
-                if character == ' ' && !quoted {
-                    break;
-                }
-                let mut backslashes = 0;
-                while characters.next_if_eq(&'\\').is_some() {
-                    backslashes += 1;
-                }
-                let quote = characters.next_if_eq(&'"').is_some();
-                let kept = if quote { backslashes / 2 } else { backslashes };
-                argument.extend(std::iter::repeat_n('\\', kept));
-                match (quote, backslashes) {
-                    (true, count) if count % 2 == 1 => argument.push('"'),
-                    (true, _) => quoted = !quoted,
-                    (false, 0) => argument.extend(characters.next()),
-                    (false, _) => {}
-                }
-            }
-            arguments.push(argument);
-        }
-    }
 
     #[test]
     fn arguments_are_quoted_only_when_needed() {

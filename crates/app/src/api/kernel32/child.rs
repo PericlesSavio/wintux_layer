@@ -21,6 +21,8 @@ use crate::state;
 /// How the new `wintux` knows what this one decided: the folder that is `C:`, the line that the program reads, and the
 /// folder where it starts.
 const FOLDER: &str = "WINTUX_CHILD_FOLDER";
+/// The program that the user opened, whose time grows.
+const GAME: &str = "WINTUX_CHILD_GAME";
 const LINE: &str = "WINTUX_CHILD_LINE";
 const CURRENT: &str = "WINTUX_CHILD_CURRENT";
 
@@ -46,6 +48,7 @@ impl Child {
             .args(arguments())
             .arg(file)
             .env(FOLDER, state.folder.root())
+            .env(GAME, first_program())
             .env(LINE, line)
             .env(CURRENT, current.to_string());
         let mut process = command.spawn()?;
@@ -91,6 +94,11 @@ pub struct Parent {
     pub current: String,
 }
 
+/// The program that the user opened: this one, or the one that started it.
+pub fn first_program() -> PathBuf {
+    std::env::var_os(GAME).map_or_else(|| state::get().program.file.clone(), PathBuf::from)
+}
+
 /// Whether another program started this one. It is then a part of a game, and not one more of the games of the user.
 pub fn is_child() -> bool {
     std::env::var_os(FOLDER).is_some()
@@ -98,7 +106,7 @@ pub fn is_child() -> bool {
 
 /// For a new `wintux` that has nothing to do with the program that started this one.
 pub fn forget_parent(command: &mut Command) -> &mut Command {
-    command.env_remove(FOLDER).env_remove(LINE).env_remove(CURRENT)
+    command.env_remove(FOLDER).env_remove(GAME).env_remove(LINE).env_remove(CURRENT)
 }
 
 impl Parent {

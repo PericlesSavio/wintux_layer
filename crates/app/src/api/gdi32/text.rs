@@ -429,6 +429,16 @@ pub fn draw_text(context: u32, text: &[u8], rect: [i32; 4], flags: u32) -> Resul
         old
     };
     let drawn = placed.lines.iter().try_for_each(|(x, y, line)| draw_line(context, *x, *y, line));
+    let drawn = drawn.and_then(|()| {
+        placed.marks.iter().try_for_each(|&(row, column)| {
+            let (x, y, line) = &placed.lines[row];
+            let left = x.saturating_add(width_of(&font, extra, &line[..column]));
+            let right = left.saturating_add(width_of(&font, extra, &line[column..=column]));
+            let under = y.saturating_add_unsigned(font.ascent_and_descent().0 + 1);
+            let chosen = state::get().gdi().context(context)?.clone();
+            draw(&chosen, |canvas| canvas.fill([left, under, right, under + 1], chosen.text_color))
+        })
+    });
     state::get().gdi().context(context)?.clip = clip;
     drawn.map(|()| (placed.taken, placed.used))
 }

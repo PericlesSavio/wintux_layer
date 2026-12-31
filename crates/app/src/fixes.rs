@@ -14,18 +14,42 @@ const SYNDICATE_CODE: [u8; 14] = [0x8B, 0x9C, 0x83, 0x40, 0xFF, 0xFF, 0xFF, 0x23
 /// Where it answers zero, which says that the film is over.
 const SYNDICATE_ANSWERS_ZERO: u32 = SYNDICATE_READS + 11;
 
+/// In Revenant, a character keeps who it fights, and someone who dies keeps who killed them, even after that one is
+/// gone. When the map is taken apart, for a saved game to be loaded, each character forgets the ones that go with a part
+/// of the map, and so the game reads memory that it already gave back. It hides the error and stops halfway, with its
+/// box "please wait" on the screen for ever.
+///
+/// Each one is where it reads, its code from there on, and where it continues: in the first, as if the other one stayed,
+/// because the others come next; in the others, where it forgets.
+const REVENANT_READS: [(u32, &[u8], u32); 4] = [
+    (0x004C_3798, &[0x8B, 0x50, 0x44, 0x3B, 0xD1, 0x75, 0x4F, 0x6A, 0x03], 0x004C_37EE),
+    (0x004D_BCB0, &[0x39, 0x59, 0x44, 0x75, 0x09, 0xF6, 0x41, 0x0A, 0x08, 0x75, 0x03, 0x89, 0x50, 0x44], 0x004D_BCBB),
+    (0x004D_BCDF, &[0x39, 0x58, 0x44, 0x75, 0x09, 0xF6, 0x40, 0x0A, 0x08, 0x75, 0x03, 0x89, 0x51, 0x44], 0x004D_BCEA),
+    (
+        0x004D_BD12,
+        &[0x39, 0x58, 0x44, 0x75, 0x0C, 0xF7, 0x40, 0x08, 0x00, 0x00, 0x08, 0x00, 0x75, 0x03, 0x89, 0x56, 0x44],
+        0x004D_BD20,
+    ),
+];
+
 /// For a fault of the game that we know, the instruction where it continues. `table` is its register `ebx`. It is
 /// called inside a signal.
 pub fn continue_at(instruction: u32, table: u32) -> Option<u32> {
-    if (instruction, table) != (SYNDICATE_READS, 0) {
-        return None;
+    if (instruction, table) == (SYNDICATE_READS, 0) {
+        return is_syndicate().then_some(SYNDICATE_ANSWERS_ZERO);
     }
-    is_syndicate().then_some(SYNDICATE_ANSWERS_ZERO)
+    let (at, code, next) = REVENANT_READS.into_iter().find(|(at, ..)| *at == instruction)?;
+    has_code(at, code).then_some(next)
+}
+
+/// Whether the program has this code there, of up to 32 bytes. It is called inside a signal, so it takes no memory.
+fn has_code(at: u32, code: &[u8]) -> bool {
+    let mut found = [0; 32];
+    found.get_mut(..code.len()).is_some_and(|found| Address(at).read(found).is_ok() && found == code)
 }
 
 fn is_syndicate() -> bool {
-    let mut code = [0; SYNDICATE_CODE.len()];
-    Address(SYNDICATE_READS).read(&mut code).is_ok() && code == SYNDICATE_CODE
+    has_code(SYNDICATE_READS, &SYNDICATE_CODE)
 }
 
 /// The Reap moves everything a step for each hundredth of a second that has passed, but never less than one step for
@@ -40,10 +64,7 @@ const REAP_CODE: [u8; 21] = [
 /// screen. The computers of its time were slow enough.
 pub fn draws_too_fast() -> bool {
     static IS_REAP: OnceLock<bool> = OnceLock::new();
-    *IS_REAP.get_or_init(|| {
-        let mut code = [0; REAP_CODE.len()];
-        Address(REAP_STEP).read(&mut code).is_ok() && code == REAP_CODE
-    })
+    *IS_REAP.get_or_init(|| has_code(REAP_STEP, &REAP_CODE))
 }
 
 /// Whether a message of the game only tells of what is fixed here, so that there is no reason to show it: Syndicate

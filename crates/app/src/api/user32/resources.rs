@@ -57,8 +57,11 @@ extern "stdcall" fn load_accelerators(module: u32, name: Address) -> u32 {
 
 /// A resource known by a number or by a text.
 pub(super) fn find_named(module: u32, kind: u32, name: Address) -> Result<(Address, u32), Error> {
-    let name = read_name(name)?;
-    find_resource(module, &Name::Number(kind), &name).and_then(|found| resource_data(module, found))
+    find_known(module, kind, &read_name(name)?)
+}
+
+pub(super) fn find_known(module: u32, kind: u32, name: &Name) -> Result<(Address, u32), Error> {
+    find_resource(module, &Name::Number(kind), name).and_then(|found| resource_data(module, found))
 }
 
 /// A table as the ones of the resources, from a list of `ACCEL`, of 6 bytes. It stays until the program ends.

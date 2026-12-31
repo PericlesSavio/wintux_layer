@@ -1,6 +1,9 @@
 //! Windows as Windows has them: with frames, one over the other, each part painted when it is seen again, and the mouse
-//! for the one under it. Only for programs with dialog boxes that they draw by themselves (`learn_of`): the other games
-//! fill the screen with one window, and count on that simpler way.
+//! for the one under it. Only for programs with dialog boxes that they draw by themselves (`learn_of`), and while a game
+//! that draws with GDI shows a box (`over_game`): otherwise a game fills the screen with one window, and counts on that
+//! simpler way.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use wintux_core::dialog;
 use wintux_core::text::decode;
@@ -14,9 +17,10 @@ use crate::guest::Address;
 use crate::messages::{
     Filter, Message, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CLOSE, WM_DESTROY, WM_ENABLE, WM_ERASEBKGND, WM_KILLFOCUS,
     WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETFOCUS, WM_SHOWWINDOW,
-    WM_SIZE, WM_SYSKEYDOWN, WS_CHILD, WS_DISABLED, WS_VISIBLE, pair,
+    WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_CHILD, WS_DISABLED, WS_VISIBLE, pair,
 };
 use crate::state;
+use crate::window;
 
 const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
@@ -29,12 +33,12 @@ const WM_NCCALCSIZE: u32 = 0x83;
 const WM_NCPAINT: u32 = 0x85;
 const WM_NCACTIVATE: u32 = 0x86;
 const WM_MOUSEACTIVATE: u32 = 0x21;
-const WM_WINDOWPOSCHANGING: u32 = 0x46;
+pub const WM_WINDOWPOSCHANGING: u32 = 0x46;
 const WM_WINDOWPOSCHANGED: u32 = 0x47;
-const WM_SYSCOMMAND: u32 = 0x112;
 /// From a message of the mouse inside a window to the one of the same in its frame.
 const TO_FRAME: u32 = 0x160;
 const IN_TITLE: u32 = 2;
+const IN_CLOSE: u32 = 20;
 const INSIDE: u32 = 1;
 const NOWHERE_HERE: u32 = u32::MAX;
 const TITLE_HEIGHT: i32 = 19;
@@ -56,6 +60,54 @@ pub fn learn_of(module: u32) {
         super::boxes::register_classes();
         state::get().windows().is_whole = true;
     }
+}
+
+/// While it exists, the windows are whole, and the boxes stay inside the window of the game.
+pub struct OverGame(());
+
+static IS_OVER_GAME: AtomicBool = AtomicBool::new(false);
+
+/// Makes the windows whole for a box over the picture of the game. `None` when they already are, or when nothing would
+/// be seen: without a window of the game, without a screen, or when DirectDraw has it.
+pub fn over_game() -> Option<OverGame> {
+    if !window::is_shown() || super::painting::uses_direct_draw() {
+        return None;
+    }
+    {
+        let mut windows = state::get().windows();
+        if windows.is_whole || windows.only_place().is_none() {
+            return None;
+        }
+        // The orders of another time: now they are as the windows were made.
+        for handle in windows.all() {
+            if let Some(window) = windows.get(handle) {
+                window.whole = crate::messages::Whole::default();
+            }
+        }
+        windows.is_whole = true;
+    }
+    IS_OVER_GAME.store(true, Ordering::Relaxed);
+    super::boxes::register_classes();
+    follow();
+    Some(OverGame(()))
+}
+
+impl Drop for OverGame {
+    fn drop(&mut self) {
+        super::boxes::forget_classes();
+        IS_OVER_GAME.store(false, Ordering::Relaxed);
+        state::get().windows().is_whole = false;
+        // What the game keeps draws on all of its windows again.
+        gdi32::change_sights(|window, _| Some((super::painting::drawn_place(window)?, Sight::default())));
+        super::painting::paint_all();
+    }
+}
+
+/// The nearest place where a box is inside the window of the game: the rest of the screen is not shown.
+pub fn inside_game([x, y, width, height]: [i32; 4]) -> (i32, i32) {
+    let place = if IS_OVER_GAME.load(Ordering::Relaxed) { state::get().windows().widest_place() } else { None };
+    let Some([left, top, right, bottom]) = place else { return (x, y) };
+    (x.clamp(left, (right - width).max(left)), y.clamp(top, (bottom - height).max(top)))
 }
 
 /// How wide the usual frame of a window is on each side.
@@ -366,6 +418,13 @@ pub fn set_place(handle: u32, after: u32, [x, y, width, height]: [i32; 4], flags
     TRUE
 }
 
+/// Gives a window its own size again, which it may change.
+pub fn measure_again(handle: u32) {
+    if let Some([left, top, right, bottom]) = outer_place(handle) {
+        set_place(handle, 0, [left, top, right - left, bottom - top], SAME_PLACE | SAME_ORDER | NOT_ACTIVE);
+    }
+}
+
 /// Puts a window right behind another one, or in the place that a small number means.
 fn place_after(windows: &mut crate::messages::Windows, handle: u32, after: u32) {
     const BEHIND_ALL: u32 = 1;
@@ -617,18 +676,15 @@ pub fn route(mut message: Message, is_removed: bool) -> (Message, u32) {
     let place = pair(message.pointer.0, message.pointer.1);
     let mut part = send(message.window, WM_NCHITTEST, 0, place);
     while part == NOWHERE_HERE {
-        let parent = {
-            let mut windows = state::get().windows();
-            windows.get(message.window).filter(|window| window.style & WS_CHILD != 0).map(|window| window.parent)
-        };
-        let Some(parent) = parent.filter(|&parent| parent != 0) else {
+        // The one behind it there, or the one that they are in.
+        let Some(next) = state::get().windows().below_at(message.window, message.pointer) else {
             part = INSIDE;
             break;
         };
-        message.window = parent;
-        let corner = state::get().windows().inner_place(parent).unwrap_or_default();
+        message.window = next;
+        let corner = state::get().windows().inner_place(next).unwrap_or_default();
         message.second = pair(message.pointer.0 - corner[0], message.pointer.1 - corner[1]);
-        part = send(parent, WM_NCHITTEST, 0, place);
+        part = send(next, WM_NCHITTEST, 0, place);
     }
     let is_press = matches!((message.number - WM_MOUSEMOVE) % 3, 1) && message.number > WM_MOUSEMOVE;
     if is_press && is_removed {
@@ -652,7 +708,7 @@ pub fn route(mut message: Message, is_removed: bool) -> (Message, u32) {
 pub fn answer(handle: u32, number: u32, first: u32, second: u32) -> Option<u32> {
     const WM_NCLBUTTONDOWN: u32 = 0xA1;
     const WM_NCLBUTTONDBLCLK: u32 = 0xA3;
-    const TITLE_BUTTONS: [(u32, u32); 3] = [(20, SC_CLOSE), (8, SC_MINIMIZE), (9, SC_MAXIMIZE)];
+    const TITLE_BUTTONS: [(u32, u32); 3] = [(IN_CLOSE, SC_CLOSE), (8, SC_MINIMIZE), (9, SC_MAXIMIZE)];
     Some(match number {
         WM_NCCALCSIZE => {
             let (style, extended_style) = {
@@ -672,7 +728,9 @@ pub fn answer(handle: u32, number: u32, first: u32, second: u32) -> Option<u32> 
             if (left..right).contains(&x) && (top..bottom).contains(&y) {
                 INSIDE
             } else if (outer[1]..top).contains(&y) && top - outer[1] >= TITLE_HEIGHT {
-                IN_TITLE
+                let [button, _, end, _] = close_button([left, top, right, bottom]);
+                let style = windows.style(handle)?;
+                if has_close_button(style) && (button..end).contains(&x) { IN_CLOSE } else { IN_TITLE }
             } else {
                 const IN_BORDER: u32 = 18;
                 IN_BORDER
@@ -780,13 +838,13 @@ pub fn point(value: u32) -> (i32, i32) {
 
 /// The user moves the window by its title, until the button is released.
 fn drag(handle: u32) {
-    let (start, corner) = {
+    let (start, [left, top, width, height]) = {
         let mut windows = state::get().windows();
         let start = windows.pointer;
         let Some(window) = windows.get(handle).filter(|window| window.whole.shown_as != MAXIMIZED) else { return };
-        let corner = (window.x, window.y);
+        let place = [window.x, window.y, window.width, window.height];
         windows.capture = Some(handle);
-        (start, corner)
+        (start, place)
     };
     const LEFT: u8 = 1;
     let any = Filter { window: 0, first: 0, last: 0 };
@@ -803,7 +861,8 @@ fn drag(handle: u32) {
             }
             Some(message) if (WM_MOUSEMOVE..=WM_MBUTTONUP).contains(&message.number) => {
                 let (x, y) = (message.pointer.0 - start.0, message.pointer.1 - start.1);
-                set_place(handle, 0, [corner.0 + x, corner.1 + y, 0, 0], SAME_SIZE | SAME_ORDER | NOT_ACTIVE);
+                let (x, y) = inside_game([left + x, top + y, width, height]);
+                set_place(handle, 0, [x, y, 0, 0], SAME_SIZE | SAME_ORDER | NOT_ACTIVE);
             }
             Some(message) => {
                 send(message.window, message.number, message.first, message.second);
@@ -818,6 +877,29 @@ fn drag(handle: u32) {
         }
     }
     state::get().windows().capture = None;
+}
+
+fn has_close_button(style: u32) -> bool {
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    style & WS_CAPTION == WS_CAPTION && style & WS_SYSMENU != 0
+}
+
+/// Where the button that closes is, in the title above the inside of a window.
+fn close_button([_, top, right, _]: [i32; 4]) -> [i32; 4] {
+    [right - 18, top - TITLE_HEIGHT + 2, right - 2, top - 3]
+}
+
+fn paint_close_button(context: u32, place: [i32; 4]) {
+    const GRAY: u32 = 16;
+    const BLACK_BRUSH: u32 = 0x0100_0004;
+    let _ = gdi32::fill_rect(context, place, GRAY);
+    super::controls::paint_edge(context, place, true);
+    for step in 0..7 {
+        let y = place[1] + 3 + step;
+        for x in [place[0] + 4 + step, place[0] + 10 - step] {
+            let _ = gdi32::fill_rect(context, [x, y, x + 2, y + 1], BLACK_BRUSH);
+        }
+    }
 }
 
 /// The frame of Windows 98: a raised edge, and the title in white on blue, or on gray when it is not the active one.
@@ -857,6 +939,9 @@ fn paint_frame(handle: u32) {
         const ONE_LINE_IN_MIDDLE: u32 = 0x24;
         let text = wintux_core::text::encode_known(&title).0;
         let _ = gdi32::draw_text(context, &text, [area[0] + 3, area[1], area[2], area[3]], ONE_LINE_IN_MIDDLE);
+        if has_close_button(style) {
+            paint_close_button(context, close_button([frame[0], frame[1], width - frame[2], height]));
+        }
     }
     gdi32::release_context(context);
 }

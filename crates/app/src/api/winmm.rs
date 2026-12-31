@@ -103,11 +103,13 @@ pub fn exports() -> Vec<Export> {
         export("waveOutGetID", 8, wave_out::wave_out_get_id as extern "stdcall" fn(_, _) -> _),
         export("waveOutGetVolume", 8, wave_out::wave_out_get_volume as extern "stdcall" fn(_, _) -> _),
         export("waveOutSetVolume", 8, wave_out::wave_out_set_volume as extern "stdcall" fn(_, _) -> _),
-        export("waveOutGetNumDevs", 0, no_devices as extern "stdcall" fn() -> _),
+        export("waveOutGetNumDevs", 0, one_device as extern "stdcall" fn() -> _),
         export("waveOutClose", 4, wave_out::wave_out_close as extern "stdcall" fn(_) -> _),
         export("waveOutOpen", 24, wave_out::wave_out_open as extern "stdcall" fn(_, _, _, _, _, _) -> _),
         export("waveOutPrepareHeader", 12, wave_out::wave_out_prepare_header as extern "stdcall" fn(_, _, _) -> _),
         export("waveOutMessage", 16, ask_driver as extern "stdcall" fn(_, _, _, _) -> _),
+        export("waveOutPause", 4, wave_out::wave_out_pause as extern "stdcall" fn(_) -> _),
+        export("waveOutRestart", 4, wave_out::wave_out_restart as extern "stdcall" fn(_) -> _),
         export("waveOutReset", 4, wave_out::wave_out_reset as extern "stdcall" fn(_) -> _),
         export("waveOutUnprepareHeader", 12, wave_out::wave_out_unprepare_header as extern "stdcall" fn(_, _, _) -> _),
         export("waveOutWrite", 12, wave_out::wave_out_write as extern "stdcall" fn(_, _, _) -> _),
@@ -117,6 +119,11 @@ pub fn exports() -> Vec<Export> {
 /// There are no devices whose volume the game could change: the user changes it for all the sounds in the menu.
 extern "stdcall" fn no_devices() -> u32 {
     0
+}
+
+/// The one that `waveOutOpen` opens.
+extern "stdcall" fn one_device() -> u32 {
+    1
 }
 
 /// The drivers of Windows, such as `joystick.drv`, that some games open by themselves: there are none.

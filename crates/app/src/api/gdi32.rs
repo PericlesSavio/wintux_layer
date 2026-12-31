@@ -60,6 +60,8 @@ pub fn exports() -> Vec<Export> {
         export("GetSystemPaletteEntries", 16, get_system_palette_entries as extern "stdcall" fn(_, _, _, _) -> _),
         export("GetSystemPaletteUse", 4, get_system_palette_use as extern "stdcall" fn(_) -> _),
         export("RealizePalette", 4, realize_palette as extern "stdcall" fn(_) -> _),
+        export("GetLayout", 4, get_layout as extern "stdcall" fn(_) -> _),
+        export("SetLayout", 8, set_layout as extern "stdcall" fn(_, _) -> _),
         export("SelectPalette", 12, select_palette as extern "stdcall" fn(_, _, _) -> _),
         export("SetPaletteEntries", 16, set_palette_entries as extern "stdcall" fn(_, _, _, _) -> _),
     ];
@@ -925,6 +927,19 @@ pub fn invert_rect(context: u32, rect: [i32; 4]) -> Result<(), Error> {
     draw(&context, |canvas| canvas.invert(rect))
 }
 
+/// From left to right, as in English.
+extern "stdcall" fn get_layout(_context: u32) -> u32 {
+    0
+}
+
+/// There is no other. Returns the one before, which was that one.
+extern "stdcall" fn set_layout(_context: u32, layout: u32) -> u32 {
+    if layout != 0 {
+        state::get().report.add_not_found(format!("gdi32.dll: SetLayout to {layout:#x}"));
+    }
+    0
+}
+
 /// Returns the palette that was in use.
 extern "stdcall" fn select_palette(_context: u32, palette: u32, _is_background: i32) -> u32 {
     let mut gdi = state::get().gdi();
@@ -934,8 +949,10 @@ extern "stdcall" fn select_palette(_context: u32, palette: u32, _is_background: 
     gdi.chosen.replace(palette).unwrap_or(STOCK_PALETTE)
 }
 
-/// Returns how many colors of the screen changed: none, because DirectDraw has it.
+/// A screen of 256 colors that is not of DirectDraw gets the ones of the palette that was chosen. Returns how many
+/// changed: none, as the program would then draw everything again, and what is there already has the new ones.
 extern "stdcall" fn realize_palette(_context: u32) -> u32 {
+    screen::show_palette();
     0
 }
 

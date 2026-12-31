@@ -10,6 +10,7 @@
 //! the Depths of Win32 Structured Exception Handling" (1997).
 
 use std::arch::naked_asm;
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -21,6 +22,7 @@ use crate::fixes;
 use crate::guest::{self, Address, BadAddress};
 use crate::linux;
 use crate::report;
+use crate::state;
 use crate::teb;
 
 /// The registers in a signal of Linux, from `asm/sigcontext.h`.
@@ -354,13 +356,23 @@ fn raise(record: Address, context: Address) -> Result<(), Damaged> {
     deliver(record, context)
 }
 
+thread_local! {
+    /// The record and the context of the exception that the handlers are being asked about.
+    static DELIVERED: Cell<Option<(Address, Address)>> = const { Cell::new(None) };
+}
+
 /// Offers the exception to each handler, from the newest. Returns when the game must continue.
 fn deliver(record: Address, context: Address) -> Result<(), Damaged> {
+    let outer = DELIVERED.replace(Some((record, context)));
     let mut frame = teb::get(teb::HANDLERS);
     while frame != teb::NO_HANDLER {
         let (next, handler) = read_frame(frame)?;
         match call_handler(handler, record, frame, context).0 {
-            CONTINUE_EXECUTION => return check_continuable(record),
+            CONTINUE_EXECUTION => {
+                DELIVERED.set(outer);
+                add_handled(record, None);
+                return check_continuable(record);
+            }
             CONTINUE_SEARCH => frame = next,
             _ => return Err(Damaged),
         }
@@ -368,7 +380,10 @@ fn deliver(record: Address, context: Address) -> Result<(), Damaged> {
     let mut pointers = [record.0, context.0];
     let pointers = Address(address_of((&raw mut pointers).cast()));
     match unhandled(pointers) {
-        CONTINUE_GAME => check_continuable(record),
+        CONTINUE_GAME => {
+            DELIVERED.set(outer);
+            check_continuable(record)
+        }
         _ => report::end(record.after(RECORD_CODE)?.read_u32()?),
     }
 }
@@ -420,6 +435,15 @@ fn call_handler(handler: u32, record: Address, frame: u32, context: Address) -> 
 fn unwind(own_record: Address, context: Address) -> Result<(), Damaged> {
     let (caller, [target, _, given_record, result]) = return_from_call(context)?;
     field(context, EAX)?.write_u32(result)?;
+    // This is the end of the search: a handler wants the exception. The `__except` of C gives no record, and neither
+    // does `longjmp`, which comes with no exception.
+    // One that is below in the stack is over: its handler left in some other way.
+    let delivered = DELIVERED.take().filter(|(record, _)| record.0 > own_record.0);
+    if given_record != 0 {
+        add_handled(Address(given_record), delivered.map(|(_, context)| context));
+    } else if let Some((record, context)) = delivered {
+        add_handled(record, Some(context));
+    }
     let record = if given_record == 0 {
         own_record.write(&[0; 4 * RECORD_WORDS])?;
         own_record.after(RECORD_CODE)?.write_u32(UNWIND_CODE)?;
@@ -469,15 +493,36 @@ pub fn unhandled(pointers: Address) -> i32 {
             return answer;
         }
     }
-    match explain(pointers) {
+    if let Ok(trace) = trace_of(pointers) {
+        report::add_trace(trace);
+    }
+    match pointers.read_u32().and_then(|record| explain(Address(record))) {
         Ok(text) => report::fail(&format!("the program failed: {text}")),
         Err(BadAddress) => report::fail("the program failed, and did not say why"),
     }
     EXECUTE_HANDLER
 }
 
-fn explain(pointers: Address) -> Result<String, BadAddress> {
-    let record = Address(pointers.read_u32()?);
+/// Keeps for the report an error that the program handled: the one that ends it later may come from there. With the
+/// context, a use of invalid memory is told as the errors that end a program are, because the program abandoned what
+/// it was doing.
+fn add_handled(record: Address, context: Option<Address>) {
+    let Ok(text) = explain(record) else { return };
+    let report = &state::get().report;
+    report.add_handled(&text);
+    let is_access = record.after(RECORD_CODE).and_then(Address::read_u32) == Ok(code::ACCESS_VIOLATION);
+    let Some(context) = context.filter(|_| is_access) else { return };
+    if let Ok(instruction) = field(context, EIP).and_then(Address::read_u32)
+        && report.is_first_hidden(instruction)
+    {
+        let mut pointers = [record.0, context.0];
+        if let Ok(trace) = trace_of(Address(address_of((&raw mut pointers).cast()))) {
+            report.add_hidden(text, trace);
+        }
+    }
+}
+
+fn explain(record: Address) -> Result<String, BadAddress> {
     let code = record.after(RECORD_CODE)?.read_u32()?;
     let address = record.after(RECORD_ADDRESS)?.read_u32()?;
     let mut text = format!("{} ({code:#010x}) at {address:#010x}", exception::name(code));
@@ -533,23 +578,86 @@ fn is_after_call(address: u32) -> bool {
         || is_indirect(0, &|second| second == 0x94)
 }
 
-/// The registers, and each address of the kept stack that a function may return to, from the newest.
+/// Of the addresses that a function may return to, how many are told.
+const MOST_CALLERS: usize = 100;
+
+/// The registers of an exception, and the addresses that a function may return to, from the newest.
+fn trace_of(pointers: Address) -> Result<Vec<String>, BadAddress> {
+    let context = Address(pointers.after(4)?.read_u32()?);
+    let register = |word: usize| context.after(4 * u32::try_from(word).map_err(|_| BadAddress)?)?.read_u32();
+    let esp = register(ESP)?;
+    let values = [
+        register(EIP)?,
+        esp,
+        register(EBP)?,
+        register(EAX)?,
+        register(EBX)?,
+        register(ECX)?,
+        register(EDX)?,
+        register(ESI)?,
+        register(EDI)?,
+    ];
+    let top = teb::get(teb::STACK_BASE).min(esp.saturating_add(0x1_0000));
+    let words =
+        (esp..top).step_by(4).map_while(|address| Some(((address - esp) as usize, Address(address).read_u32().ok()?)));
+    let callers: Vec<_> = words.filter_map(caller).take(MOST_CALLERS).collect();
+    Ok(told(values, &callers))
+}
+
+/// What a word of the stack tells, when a function may return to it.
+fn caller((at, word): (usize, u32)) -> Option<(usize, u32)> {
+    is_after_call(word).then_some((at, word))
+}
+
+/// The registers and each address of the kept stack that a function may return to, from the newest.
 fn trace() -> Vec<String> {
-    const MOST: usize = 400;
-    let [eip, esp, ebp, eax, ebx, ecx, edx, esi, edi] = REGISTERS.each_ref().map(|place| place.load(Ordering::Relaxed));
+    let values @ [eip, esp, ..] = REGISTERS.each_ref().map(|place| place.load(Ordering::Relaxed));
     // The stack was only kept if it was the one found damaged, and not the list of handlers.
     if [eip, esp] == [0, 0] {
         return Vec::new();
     }
-    let registers = format!(
-        "eip {eip:08x}  esp {esp:08x}  ebp {ebp:08x}  eax {eax:08x}  ebx {ebx:08x}  ecx {ecx:08x}  edx {edx:08x}  \
-         esi {esi:08x}  edi {edi:08x}"
-    );
     let words = STACK.iter().enumerate().map(|(at, word)| (at * 4, word.load(Ordering::Relaxed)));
-    let callers = words.filter(|&(_, word)| is_after_call(word)).map(|(at, word)| format!("+{at:04x}: {word:08x}"));
-    let mut callers: Vec<String> = callers.collect();
-    callers.drain(..callers.len().saturating_sub(MOST));
-    std::iter::once(registers).chain(callers.chunks(8).map(|some| some.join("  "))).collect()
+    let mut callers: Vec<_> = words.filter_map(caller).collect();
+    callers.drain(..callers.len().saturating_sub(MOST_CALLERS));
+    told(values, &callers)
+}
+
+fn told(values: [u32; 9], callers: &[(usize, u32)]) -> Vec<String> {
+    const NAMES: [&str; 9] = ["eip", "esp", "ebp", "eax", "ebx", "ecx", "edx", "esi", "edi"];
+    let places = report::attempt(|| state::get().try_modules()).map(|modules| modules.places()).unwrap_or_default();
+    let registers = NAMES.iter().zip(values);
+    let mut lines =
+        vec![registers.clone().map(|(name, value)| format!("{name} {value:08x}")).collect::<Vec<_>>().join("  ")];
+    lines.extend(callers.iter().map(|(at, word)| format!("+{at:04x}: {word:08x}{}", places.tell(*word))));
+    for (name, value) in registers {
+        // The code before the instruction is also told, and more of the stack.
+        let (start, size) = match *name {
+            "eip" => (value.saturating_sub(0x20), 0x40),
+            "esp" => (value, 0x100),
+            _ => (value, 0x40),
+        };
+        let memory = memory_at(start & !3, size);
+        if !memory.is_empty() {
+            lines.push(format!("Memory at {name}:{}", places.tell(value)));
+            lines.extend(memory);
+        }
+    }
+    lines
+}
+
+/// The memory of the game, 16 bytes in each line, as numbers and as text. It ends where there is no memory.
+fn memory_at(start: u32, size: u32) -> Vec<String> {
+    let line = |at: u32| {
+        let address = Address(start).after(at).ok()?;
+        let mut bytes = [0; 16];
+        address.read(&mut bytes).ok()?;
+        let (words, _) = bytes.as_chunks::<4>();
+        let words: Vec<String> = words.iter().map(|word| format!("{:08x}", u32::from_le_bytes(*word))).collect();
+        let text: String =
+            bytes.iter().map(|&byte| if matches!(byte, 0x20..=0x7E) { char::from(byte) } else { '.' }).collect();
+        Some(format!("  {:08x}: {}  {text}", address.0, words.join(" ")))
+    };
+    (0..size).step_by(16).map_while(line).collect()
 }
 
 extern "C" fn stack_failure(instruction: u32, stack: u32) -> ! {

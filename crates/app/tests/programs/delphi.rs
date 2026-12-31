@@ -26,6 +26,8 @@ unsafe extern "stdcall" {
     fn GetClassInfoA(module: u32, name: *const i8, to: *mut [u32; 10]) -> i32;
     fn GetFocus() -> u32;
     fn GetKeyboardType(what: i32) -> i32;
+    fn GetMenu(window: u32) -> u32;
+    fn SetMenu(window: u32, menu: u32) -> i32;
     fn GetMenuItemCount(menu: u32) -> i32;
     fn GetMenuItemID(menu: u32, place: i32) -> u32;
     fn GetScrollInfo(window: u32, kind: i32, to: *mut [u32; 7]) -> i32;
@@ -193,6 +195,14 @@ unsafe fn menus(window: u32) {
         check("before", InsertMenuA(menu, 3, 0, 2, c"Two".as_ptr()) == 1);
         check("at the end", InsertMenuA(menu, u32::MAX, BY_PLACE, 4, c"Four".as_ptr()) == 1);
         check("order", (0..4).all(|place| GetMenuItemID(menu, place) == place as u32 + 1));
+        check("no menu", GetMenu(window) == 0 && SetMenu(window, menu + 1) == 0 && GetMenu(window) == 0);
+        check("its menu", SetMenu(window, menu) == 1 && GetMenu(window) == menu);
+        check("taken out", SetMenu(window, 0) == 1 && GetMenu(window) == 0 && GetMenuItemCount(menu) == 4);
+        // `SC_MOUSEMENU`, with nothing open, does not wait.
+        check("nobody opened it", DefWindowProcA(window, 0x112, 0xF090, 0) == 0);
+        // `SC_KEYMENU` and Alt, without a menu to open.
+        check("no menu to open", DefWindowProcA(window, 0x112, 0xF100, 0) == 0);
+        check("Alt", DefWindowProcA(window, 0x105, 0x12, 0) == 0);
     }
 }
 

@@ -14,7 +14,7 @@ use wintux_core::sound::{self, CHANNELS, RATE, Voice, Volume, WaveFormat, WaveVo
 use wintux_core::wave::Wave;
 
 use crate::guest::Address;
-use crate::music;
+use crate::music::{self, Notice};
 use crate::signal::Signal;
 use crate::state;
 use crate::thread;
@@ -36,6 +36,8 @@ pub struct Sound {
     pub wave_volume: WaveVolume,
     /// The one of `sndPlaySound`.
     pub announced: Option<Wave>,
+    /// What the windows are to be told of the devices of `waveOutOpen`, when the sounds are free.
+    told: Vec<Notice>,
     /// All that was heard, when it is to be saved.
     heard: Vec<u8>,
 }
@@ -48,18 +50,18 @@ pub struct Buffer {
     pub memory: u32,
     pub size: u32,
     pub voice: Voice,
-    pub notices: Vec<Notice>,
+    pub notices: Vec<Mark>,
 }
 
 /// An event that is set when a sound reaches a place, in bytes, or, without a place, when it stops.
-pub struct Notice {
+pub struct Mark {
     pub place: Option<u32>,
     pub event: Arc<Signal>,
 }
 
 impl Buffer {
     fn mix(&mut self, sums: &mut [[f32; CHANNELS]]) {
-        let reached = |notice: &&Notice| notice.place.is_some_and(|place| self.voice.will_reach(place, sums.len()));
+        let reached = |notice: &&Mark| notice.place.is_some_and(|place| self.voice.will_reach(place, sums.len()));
         self.notices.iter().filter(reached).for_each(|notice| notice.event.set());
         let was_playing = self.voice.is_playing;
         let memory = Address(self.memory);
@@ -80,10 +82,43 @@ impl Buffer {
 /// A device of `waveOut`: the blocks that the game wrote, played one after the other.
 pub struct WaveOut {
     pub format: WaveFormat,
-    /// Set when the device opens, closes and finishes a block (`CALLBACK_EVENT`).
-    pub event: Option<Arc<Signal>>,
+    pub listener: Listener,
     pub blocks: VecDeque<Block>,
     pub volume: WaveVolume,
+    /// Its blocks wait, and nothing of them is heard (`waveOutPause`).
+    pub is_paused: bool,
+}
+
+/// Who is told that a device opens, closes and finishes a block.
+pub enum Listener {
+    Nobody,
+    /// `CALLBACK_EVENT`: it is set.
+    Event(Arc<Signal>),
+    /// `CALLBACK_WINDOW`: it receives a message.
+    Window(u32),
+}
+
+/// What happened to a device, by the message that tells it: `MM_WOM_OPEN`, `MM_WOM_CLOSE` and `MM_WOM_DONE`.
+#[derive(Clone, Copy)]
+pub enum Moment {
+    Opens = 0x3BB,
+    Closes = 0x3BC,
+    EndsBlock = 0x3BD,
+}
+
+impl Listener {
+    /// Sets the event, or returns the message, which must be posted with the sounds free.
+    #[must_use]
+    pub fn tell(&self, moment: Moment, device: u32, block: Address) -> Option<Notice> {
+        match self {
+            Self::Nobody => None,
+            Self::Event(event) => {
+                event.set();
+                None
+            }
+            &Self::Window(window) => Some(Notice { window, number: moment as u32, first: device, second: block.0 }),
+        }
+    }
 }
 
 /// A block of `waveOutWrite`: its `WAVEHDR`, and what of it is still to be heard.
@@ -100,7 +135,10 @@ pub const BLOCK_FLAGS_AT: u32 = 16;
 
 impl WaveOut {
     /// Adds the next moments of the blocks, one after the other, and gives back the ones that end.
-    fn mix(&mut self, sums: &mut [[f32; CHANNELS]]) {
+    fn mix(&mut self, handle: u32, sums: &mut [[f32; CHANNELS]], told: &mut Vec<Notice>) {
+        if self.is_paused {
+            return;
+        }
         let mut at = 0;
         while at < sums.len() {
             let Some(block) = self.blocks.front_mut() else { return };
@@ -112,20 +150,18 @@ impl WaveOut {
             });
             at += now;
             if !block.voice.is_playing || now == 0 {
-                self.give_back();
+                told.extend(self.give_back(handle));
             }
         }
     }
 
-    /// The first block is done, and the game is told.
-    pub fn give_back(&mut self) {
-        if let Some(block) = self.blocks.pop_front() {
-            // The game may have taken the memory back, as it should not: then it cannot be told.
-            let _ = mark_done(block.header);
-        }
-        if let Some(event) = &self.event {
-            event.set();
-        }
+    /// The first block is done, and the game is told, by an event or by this message.
+    #[must_use]
+    pub fn give_back(&mut self, handle: u32) -> Option<Notice> {
+        let header = self.blocks.pop_front()?.header;
+        // The game may have taken the memory back, as it should not: then it cannot be told.
+        let _ = mark_done(header);
+        self.listener.tell(Moment::EndsBlock, handle, header)
     }
 }
 
@@ -149,9 +185,9 @@ impl Sound {
         let mut sums = vec![[0.0; CHANNELS]; frames];
         // `waveOut` is apart from DirectSound and from its volume, as the music.
         let mut waves = vec![[0.0; CHANNELS]; frames];
-        for device in self.wave_outs.values_mut() {
+        for (&handle, device) in &mut self.wave_outs {
             let mut wave = vec![[0.0; CHANNELS]; frames];
-            device.mix(&mut wave);
+            device.mix(handle, &mut wave, &mut self.told);
             device.volume.apply(&mut wave);
             for (all, one) in waves.as_flattened_mut().iter_mut().zip(wave.as_flattened()) {
                 *all += one;
@@ -227,13 +263,21 @@ fn pass_in_silence() -> ! {
         if is_kept {
             sound.heard.extend(data);
         }
+        let told = std::mem::take(&mut sound.told);
+        drop(sound);
+        told.into_iter().for_each(Notice::post);
     }
 }
 
 /// The next moments to be heard. The music is read before the sounds are locked, because the disc may be slow.
 fn next(frames: usize) -> Vec<u8> {
     let music = music::next(frames);
-    state::get().sound().mix(frames, &music)
+    let mut sound = state::get().sound();
+    let data = sound.mix(frames, &music);
+    let told = std::mem::take(&mut sound.told);
+    drop(sound);
+    told.into_iter().for_each(Notice::post);
+    data
 }
 
 struct Server {

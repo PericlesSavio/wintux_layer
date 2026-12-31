@@ -779,7 +779,11 @@ fn paint_list(handle: u32, context: u32, look: &Look) {
         ask_height(handle, look, OF_LIST);
     }
     gdi32::choose_letters(context, look.font, super::system_color(8));
-    let brush = send(look.parent, WM_CTLCOLORLISTBOX, context, handle);
+    // The list of a box with choices has no parent to ask.
+    let brush = match send(look.parent, WM_CTLCOLORLISTBOX, context, handle) {
+        0 => gdi32::box_colors(context),
+        brush => brush,
+    };
     let color = gdi32::text_color(context);
     let _ = gdi32::fill_rect(context, [0, 0, look.width, look.height], brush);
     let ((items, chosen), (height, seen)) = (lists::contents(handle), lines(handle, look));
@@ -825,6 +829,20 @@ extern "stdcall" fn choice(handle: u32, number: u32, first: u32, second: u32) ->
     match number {
         WM_GETDLGCODE => 0x81,
         WM_ERASEBKGND => 1,
+        // While the list is closed, the window is only the box, or it would be over what is below.
+        frames::WM_WINDOWPOSCHANGING => {
+            if let Ok(numbers) = Address(second).read_numbers::<7>() {
+                let mut numbers = numbers;
+                numbers[5] = numbers[5].min(closed_height(look.font).cast_unsigned());
+                let _ = Address(second).write_numbers(&numbers);
+            }
+            0
+        }
+        WM_SETFONT => {
+            common(handle, number, first, second);
+            frames::measure_again(handle);
+            0
+        }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             frames::focus(handle);
             if control(handle).other == 0 {
@@ -910,9 +928,13 @@ fn paint_choice(handle: u32, context: u32, look: &Look) {
     }
 }
 
-/// The window is as tall as the box and its list together: only the box is seen while the list is closed.
 fn choice_height(look: &Look) -> i32 {
-    (gdi32::letter_size(look.font)[1] + 8).min(look.height.max(1))
+    closed_height(look.font).min(look.height.max(1))
+}
+
+/// The program gives the height of the box and its list together: this is the one of the box.
+fn closed_height(font: u32) -> i32 {
+    gdi32::letter_size(font)[1] + 8
 }
 
 fn open_choices(handle: u32, look: &Look) {
@@ -922,12 +944,16 @@ fn open_choices(handle: u32, look: &Look) {
     let Some([left, top, right, _]) = state::get().windows().place(handle) else { return };
     let line = gdi32::letter_size(look.font)[1];
     let height = i32::try_from(items.len()).unwrap_or(1).clamp(1, MOST) * line + 2;
-    let top = top + choice_height(look);
+    let below = top + choice_height(look);
+    let (_, inside) = frames::inside_game([left, below, right - left, height]);
+    // Without room below, it is above.
+    let top = if inside < below { top - height } else { below };
     let place = [left, top, right - left, height].map(i32::cast_unsigned);
     let owner = state::get().windows().outermost(handle);
     let [x, y, width, height] = place;
     let class = crate::messages::ClassName::Text("listbox".to_owned());
-    let details = [0, 0, 0, owner, height, width, y, x, 0x8000_0000 | BORDER, 0, 0, 0x88];
+    let bar = if items.len() > MOST as usize { HAS_BAR } else { 0 };
+    let details = [0, 0, 0, owner, height, width, y, x, 0x8000_0000 | BORDER | bar, 0, 0, 0x88];
     let list = super::windows::create(Ok(class), Vec::new(), details);
     if list == 0 {
         return;

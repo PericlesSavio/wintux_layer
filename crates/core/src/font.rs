@@ -1,6 +1,6 @@
 //! The letters: Spleen 8x16 and 6x12, for the menu of the program and for the fonts of Windows with letters of one
-//! width, and Liberation Sans, which has the sizes of Arial, for its TrueType fonts. A game may also bring fonts of its
-//! own, TrueType or made of dots.
+//! width, Helvetica for "MS Sans Serif", which was made of dots too, and Liberation Sans, which has the sizes of Arial,
+//! for its TrueType fonts. A game may also bring fonts of its own, TrueType or made of dots.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -38,6 +38,36 @@ pub fn is_set(letter: u8, x: u32, y: u32) -> bool {
 const SANS: &[u8] = include_bytes!("../../../assets/fonts/LiberationSans-Regular.ttf");
 const SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/LiberationSans-Bold.ttf");
 
+/// The names of the font of the boxes of Windows.
+const OF_BOXES: [&str; 3] = ["MS Sans Serif", "MS Shell Dlg", "Helv"];
+
+/// Its sizes, usual and bold, made of dots.
+fn of_boxes(is_bold: bool) -> &'static [DotFont] {
+    const USUAL: [(u32, &[u8]); 6] = [
+        (8, include_bytes!("../../../assets/fonts/helvetica-12.bin")),
+        (10, include_bytes!("../../../assets/fonts/helvetica-16.bin")),
+        (12, include_bytes!("../../../assets/fonts/helvetica-18.bin")),
+        (14, include_bytes!("../../../assets/fonts/helvetica-20.bin")),
+        (18, include_bytes!("../../../assets/fonts/helvetica-27.bin")),
+        (24, include_bytes!("../../../assets/fonts/helvetica-35.bin")),
+    ];
+    const BOLD: [(u32, &[u8]); 6] = [
+        (8, include_bytes!("../../../assets/fonts/helvetica-bold-13.bin")),
+        (10, include_bytes!("../../../assets/fonts/helvetica-bold-16.bin")),
+        (12, include_bytes!("../../../assets/fonts/helvetica-bold-18.bin")),
+        (14, include_bytes!("../../../assets/fonts/helvetica-bold-21.bin")),
+        (18, include_bytes!("../../../assets/fonts/helvetica-bold-27.bin")),
+        (24, include_bytes!("../../../assets/fonts/helvetica-bold-35.bin")),
+    ];
+    static FONTS: OnceLock<[Vec<DotFont>; 2]> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        [(USUAL, false), (BOLD, true)].map(|(sizes, is_bold)| {
+            sizes.iter().map(|(points, data)| DotFont::of_program(OF_BOXES[0], *points, is_bold, data)).collect()
+        })
+    });
+    &fonts[usize::from(is_bold)]
+}
+
 /// Which letters a font draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
@@ -49,6 +79,8 @@ pub enum Family {
     File(usize),
     /// A font of dots that the game brought: its place in the list, and which of the sizes that it has.
     Dots(usize, usize),
+    /// The font of the boxes of Windows: which of its sizes.
+    Boxes(usize),
 }
 
 /// A font that a game asked for. Its height is the one of its whole letters, with the space above them.
@@ -215,8 +247,13 @@ impl Font {
         if file.is_none() && JAPANESE.iter().any(|one| text::same_name(one, name)) {
             return Self::asked(height.saturating_abs(), width, weight);
         }
+        if file.is_none() && OF_BOXES.iter().any(|one| text::same_name(one, name)) {
+            return Self::of_dots(Family::Boxes, of_boxes(is_bold), height, is_bold);
+        }
         let family = match file {
-            Some((place, FileKind::Dots(sizes))) => return Self::of_dots(place, sizes, height, is_bold),
+            Some((place, FileKind::Dots(sizes))) => {
+                return Self::of_dots(|size| Family::Dots(place, size), sizes, height, is_bold);
+            }
             Some((place, FileKind::TrueType(_))) => Family::File(place),
             None => Family::Sans,
         };
@@ -231,7 +268,7 @@ impl Font {
     }
 
     /// The largest size that fits in the height, or the smallest one. Windows makes it larger only by whole times.
-    fn of_dots(place: usize, sizes: &[DotFont], height: i32, is_bold: bool) -> Self {
+    fn of_dots(family: impl Fn(usize) -> Family, sizes: &[DotFont], height: i32, is_bold: bool) -> Self {
         const LARGEST: u32 = 128;
         let wanted = |font: &DotFont| match height {
             0 => LETTER_HEIGHT,
@@ -245,13 +282,20 @@ impl Font {
         });
         // There is at least one.
         let (size, height) = best.map_or((0, LETTER_HEIGHT), |(size, font)| (size, font.height * times(font)));
-        Self { width: 0, height, is_bold, family: Family::Dots(place, size) }
+        Self { width: 0, height, is_bold, family: family(size) }
     }
 
     /// The font of dots, and how many times larger it is drawn.
     fn dot_font(&self) -> Option<(&'static DotFont, u32)> {
-        let Family::Dots(place, size) = self.family else { return None };
-        let FileKind::Dots(sizes) = files().get(place)?.kind else { return None };
+        let (sizes, size) = match self.family {
+            Family::Boxes(size) => (of_boxes(self.is_bold), size),
+            Family::Dots(place, size) => {
+                let kind = files().get(place)?.kind;
+                let FileKind::Dots(sizes) = kind else { return None };
+                (sizes, size)
+            }
+            _ => return None,
+        };
         sizes.get(size).map(|font| (font, (self.height / font.height).max(1)))
     }
 
@@ -342,7 +386,7 @@ impl Font {
     pub fn width_of(&self, text: &[u8]) -> u32 {
         match self.family {
             Family::Spleen => self.advance().saturating_mul(u32::try_from(text.len()).unwrap_or(u32::MAX)),
-            Family::Sans | Family::File(_) | Family::Dots(..) => {
+            Family::Sans | Family::File(_) | Family::Dots(..) | Family::Boxes(_) => {
                 text.iter().map(|&letter| self.letter(letter).advance).sum()
             }
         }
@@ -356,7 +400,7 @@ impl Font {
         }
         match self.family {
             Family::Spleen => 0,
-            Family::Sans | Family::File(_) | Family::Dots(..) => {
+            Family::Sans | Family::File(_) | Family::Dots(..) | Family::Boxes(_) => {
                 let face = face(self.family, self.is_bold);
                 let whole = f32::from(face.ascent) + f32::from(face.descent);
                 self.height.saturating_sub(dots_of(float(self.height) * f32::from(face.units_per_em) / whole))
@@ -372,7 +416,7 @@ impl Font {
         }
         match self.family {
             Family::Spleen => (self.advance(), self.advance()),
-            Family::Sans | Family::File(_) | Family::Dots(..) => {
+            Family::Sans | Family::File(_) | Family::Dots(..) | Family::Boxes(_) => {
                 let face = face(self.family, self.is_bold);
                 let average = dots_of(f32::from(face.average_width) * self.scale().0);
                 (average, (b' '..=b'~').map(|letter| self.letter(letter).advance).max().unwrap_or(average))
@@ -394,7 +438,7 @@ impl Font {
         }
         let ascent = match self.family {
             Family::Spleen => (self.height * ASCENT).div_ceil(LETTER_HEIGHT),
-            Family::Sans | Family::File(_) | Family::Dots(..) => {
+            Family::Sans | Family::File(_) | Family::Dots(..) | Family::Boxes(_) => {
                 let face = face(self.family, self.is_bold);
                 let whole = f32::from(face.ascent) + f32::from(face.descent);
                 dots_of(float(self.height) * f32::from(face.ascent) / whole).min(self.height)

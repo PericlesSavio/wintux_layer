@@ -12,7 +12,7 @@ use wintux_core::text;
 use wintux_core::view;
 use wintux_core::x11::{self, KEY_PRESS, KEY_RELEASE, Server, pair, request};
 
-use super::{Event, FIRST_SIZE, Part, Screen, failure};
+use super::{Event, FIRST_SIZE, POPUPS, Part, Screen, failure};
 
 pub(super) struct X11 {
     server: Server,
@@ -43,6 +43,7 @@ const NO_CURSOR: u32 = 6;
 const DOT: u32 = 7;
 const DOT_CONTEXT: u32 = 8;
 const BAR: u32 = 9;
+/// The first one.
 const POPUP: u32 = 10;
 
 const CREATE_WINDOW: u8 = 1;
@@ -164,7 +165,8 @@ impl X11 {
         const DRAW_AGAIN: u32 = 0x8000;
         const INPUT_OUTPUT: u32 = 1;
         let (window, root) = (self.id(WINDOW), self.server.root);
-        let (bar, popup) = (self.id(BAR), self.id(POPUP));
+        let bar = self.id(BAR);
+        let popups: Vec<u32> = (POPUP..).take(POPUPS).map(|popup| self.id(popup)).collect();
         let mut make = |window, parent, size, events| {
             let kind = pair(0, INPUT_OUTPUT);
             let same_as_parent = 0;
@@ -172,9 +174,9 @@ impl X11 {
             self.send(&request(CREATE_WINDOW, 0, &words))
         };
         make(window, root, pair(size.0, size.1), EVENTS)?;
-        // The menu has two windows inside of the one of the game, which never draws over them.
+        // The menus have windows inside of the one of the game, which never draws over them.
         make(bar, window, pair(size.0, menu), DRAW_AGAIN)?;
-        make(popup, window, pair(1, 1), DRAW_AGAIN)?;
+        popups.into_iter().try_for_each(|popup| make(popup, window, pair(1, 1), DRAW_AGAIN))?;
         self.send(&request(CREATE_CONTEXT, 0, &[self.id(CONTEXT), window, 0]))?;
         let picture = [self.id(TARGET), window, self.format, 0];
         self.send(&request(self.render, RENDER_CREATE_PICTURE, &picture))?;
@@ -373,7 +375,7 @@ impl Screen for X11 {
         const PLACE_AND_SIZE: u32 = 0x0F;
         let window = self.id(match part {
             Part::Bar => BAR,
-            Part::Popup => POPUP,
+            Part::Popup(number) => (POPUP..).nth(number).unwrap_or(POPUP),
         });
         let Some((place, picture)) = shown else {
             return self.send(&request(UNMAP_WINDOW, 0, &[window]));

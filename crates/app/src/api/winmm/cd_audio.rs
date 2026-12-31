@@ -201,9 +201,17 @@ fn command(device: u32, message: u32, flags: u32, parameters: Address) -> Result
     Ok(())
 }
 
+/// Whether the program gave a file in the place of the kind of device, which its extension then tells.
+fn is_file_as_kind(flags: u32, kind: u32) -> bool {
+    flags & (OPEN_TYPE | OPEN_TYPE_ID | midi::OPEN_ELEMENT) == OPEN_TYPE
+        && Address(kind).read_text(260).ok().flatten().is_some_and(|name| name.contains(&b'.'))
+}
+
 /// Only the drive of music is there.
 fn open(flags: u32, parameters: Address) -> Result<(), u32> {
     let [_, _, kind, element] = parameters.read_numbers().map_err(|_| OUT_OF_RANGE)?;
+    let (flags, element) =
+        if is_file_as_kind(flags, kind) { (flags & !OPEN_TYPE | midi::OPEN_ELEMENT, kind) } else { (flags, element) };
     if midi::is_for_sequencer(flags, kind, element) {
         return midi::open(flags, parameters, element);
     }

@@ -1,6 +1,8 @@
 //! The dialog boxes that programs carry among their resources (`DLGTEMPLATE` and `DLGTEMPLATEEX`). Only what a simple
 //! box needs is read: its title, its texts and its push buttons.
 
+use std::collections::BTreeMap;
+
 use crate::bytes::{self, OutOfBounds};
 
 pub const KIND: u32 = 5;
@@ -38,6 +40,35 @@ pub enum Kind {
     Other,
 }
 
+impl Item {
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        self.style & WS_VISIBLE != 0
+    }
+}
+
+/// The texts of a box that are seen, together. When some are side by side, as in a table, each row is a line.
+#[must_use]
+pub fn whole_text(items: &[Item]) -> String {
+    let shown =
+        items.iter().filter(|item| item.kind == Kind::Text && item.is_visible() && !item.text.trim().is_empty());
+    let mut rows: BTreeMap<i16, Vec<&Item>> = BTreeMap::new();
+    let mut texts = Vec::new();
+    for item in shown {
+        rows.entry(item.place.0).or_default().push(item);
+        texts.push(item.text.trim());
+    }
+    if rows.values().all(|row| row.len() == 1) {
+        return texts.join("\n\n");
+    }
+    let line = |mut row: Vec<&Item>| {
+        row.sort_by_key(|item| item.place.1);
+        row.into_iter().map(|item| item.text.trim()).collect::<Vec<_>>().join("    ")
+    };
+    rows.into_values().map(line).collect::<Vec<_>>().join("\n")
+}
+
+const WS_VISIBLE: u32 = 0x1000_0000;
 const BUTTON: u16 = 0x80;
 const EDIT: u16 = 0x81;
 const STATIC: u16 = 0x82;
@@ -338,6 +369,23 @@ mod tests {
             (0x5002_0000, 0xFFFF, STATIC, "Por favor verifique o disco."),
             (0x5001_0003, 3, BUTTON, "Marque"),
         ]
+    }
+
+    #[test]
+    fn texts_side_by_side_are_a_table() {
+        let item = |place, text: &str, style| Item { id: 1, kind: Kind::Text, style, text: text.to_owned(), place };
+        let shown = |place, text| item(place, text, WS_VISIBLE);
+        let apart = [shown((20, 0), "One"), shown((8, 5), " Two ")];
+        assert_eq!(whole_text(&apart), "One\n\nTwo");
+        let table = [
+            shown((7, 49), "Name"),
+            shown((7, 13), "Rank"),
+            shown((31, 13), "1"),
+            item((31, 30), "hidden", 0),
+            shown((31, 49), "Ana"),
+            shown((47, 49), ""),
+        ];
+        assert_eq!(whole_text(&table), "Rank    Name\n1    Ana");
     }
 
     #[test]

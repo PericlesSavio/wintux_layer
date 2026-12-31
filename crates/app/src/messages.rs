@@ -59,6 +59,7 @@ pub const WM_SYSKEYDOWN: u32 = 0x104;
 pub const WM_SYSKEYUP: u32 = 0x105;
 pub const WM_INITDIALOG: u32 = 0x110;
 pub const WM_COMMAND: u32 = 0x111;
+pub const WM_SYSCOMMAND: u32 = 0x112;
 pub const WM_TIMER: u32 = 0x113;
 pub const WM_CTLCOLOREDIT: u32 = 0x133;
 /// From a key pressed together with Alt to the usual one.
@@ -446,6 +447,20 @@ impl Windows {
         Some(found)
     }
 
+    /// The window that receives the mouse at a point when one inside another leaves it to the others: the next one
+    /// behind it in the same window, or that window.
+    pub fn below_at(&self, handle: u32, (x, y): (i32, i32)) -> Option<u32> {
+        let parent = self.windows.get(&handle).filter(|window| window.style & WS_CHILD != 0)?.parent;
+        let has_point = |other: u32| {
+            let place = self
+                .place(other)
+                .filter(|_| self.style(other).is_some_and(|style| style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE));
+            place.is_some_and(|[left, top, right, bottom]| (left..right).contains(&x) && (top..bottom).contains(&y))
+        };
+        let behind = self.children(parent).into_iter().rev().skip_while(|&other| other != handle).skip(1);
+        behind.into_iter().find(|&other| has_point(other)).or(Some(parent)).filter(|&found| found != 0)
+    }
+
     /// The windows of the screen that a thread made.
     pub fn of_thread(&self, thread: u32) -> Vec<u32> {
         let is_it = |window: &Window| window.thread == thread && window.style & WS_CHILD == 0;
@@ -484,6 +499,17 @@ impl Windows {
         let [left, top, right, bottom] = self.place(handle).filter(|_| shown.next().is_none())?;
         let edges = self.empty_edges(handle, [left, top, right, bottom]);
         Some([left, top, right - edges, bottom - edges])
+    }
+
+    pub fn style(&self, handle: u32) -> Option<u32> {
+        self.windows.get(&handle).map(|window| window.style)
+    }
+
+    /// Where the largest window on the screen is.
+    pub fn widest_place(&self) -> Option<[i32; 4]> {
+        let shown = self.of_screen().into_iter().filter(|&handle| self.is_seen(handle));
+        let places = shown.filter_map(|handle| self.place(handle));
+        places.max_by_key(|[left, top, right, bottom]| i64::from(right - left) * i64::from(bottom - top))
     }
 
     /// The edges of the windows inside another one are not drawn, as no frame is. When one of them fills its window,

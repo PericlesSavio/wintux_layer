@@ -2,6 +2,7 @@
 //! ones is in `msvcr120.rs`. It uses the "C" locale, where only the letters of English have two cases.
 
 mod mingw;
+mod windows;
 
 use std::cmp::Ordering as Order;
 use std::collections::BTreeMap;
@@ -102,6 +103,7 @@ pub fn exports() -> Vec<Export> {
     ];
     all.extend(numbers());
     all.extend(mingw::exports());
+    all.extend(windows::exports());
     all
 }
 

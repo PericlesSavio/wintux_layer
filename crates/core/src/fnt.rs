@@ -36,6 +36,50 @@ impl DotFont {
         own.unwrap_or(&self.letters[usize::from(self.other)])
     }
 
+    /// One of the fonts inside the program, whose letters are the ones of Windows-1252 from the space on. Its file has the
+    /// rows above the line on which letters stand and the ones below it. Then each letter has its advance, its left,
+    /// its width, its height, its top, one byte of nothing, and where its dots start after all of these.
+    #[must_use]
+    pub(crate) fn of_program(name: &str, points: u32, is_bold: bool, data: &[u8]) -> Self {
+        const FIRST: u8 = 32;
+        const DETAILS: usize = 8;
+        let count = 256 - usize::from(FIRST);
+        let (sizes, dots) = data[2..].split_at(count * DETAILS);
+        let (ascent, height) = (u32::from(data[0]), u32::from(data[0]) + u32::from(data[1]));
+        let letters = sizes.as_chunks::<DETAILS>().0.iter().map(|&[advance, left, width, rows, top, _, low, high]| {
+            let bytes_in_row = usize::from(width).div_ceil(8);
+            let start = usize::from(u16::from_le_bytes([low, high]));
+            let first_row = ascent.cast_signed() - i32::from(top.cast_signed());
+            let is_set = |row: u8, column: u8| {
+                let byte = start + usize::from(row) * bytes_in_row + usize::from(column / 8);
+                dots.get(byte).is_some_and(|byte| byte & 0x80 >> (column % 8) != 0)
+            };
+            let set = (0..rows).flat_map(|row| (0..width).map(move |column| (row, column)));
+            let place = |(row, column)| {
+                let x = i32::from(left.cast_signed()) + i32::from(column);
+                (x.max(0).cast_unsigned(), (first_row + i32::from(row)).max(0).cast_unsigned())
+            };
+            Letter {
+                width: advance.into(),
+                dots: set.filter(|&(row, column)| is_set(row, column)).map(place).collect(),
+            }
+        });
+        let letters: Vec<Letter> = letters.collect();
+        let width = |letter: u8| letters[usize::from(letter - FIRST)].width;
+        Self {
+            name: name.to_owned(),
+            height,
+            ascent,
+            leading: height.saturating_sub((points * 96 + 36) / 72),
+            average_width: width(b'x'),
+            widest: letters.iter().map(|letter| letter.width).max().unwrap_or(0),
+            is_bold,
+            first: FIRST,
+            other: b'?' - FIRST,
+            letters,
+        }
+    }
+
     /// Reads one font (FNT). Those of lines instead of dots are not known.
     #[must_use]
     pub fn read(data: &[u8]) -> Option<Self> {

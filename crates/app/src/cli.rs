@@ -18,8 +18,8 @@ Usage: wintux
        wintux OPTION
 
 Runs Windows games on Linux. The list of the ones that were tested is in docs/COMPATIBILITY.md, in the source.
-'--cd' and '--report' do not work with games of Windows 3.x (16 bits). They are inside the window or, by a choice in the
-menu, have their own windows on the desktop.
+'--report' does not work with games of Windows 3.x (16 bits). They are inside the window or, by a choice in the menu,
+have their own windows on the desktop.
 The game sees its own folder as drive C:. Without a game, a window opens with the ones that were already played, where
 one can be chosen and its options changed.
 The options to run a game may also come after it. The other arguments, and all of them after '--', are for the game.

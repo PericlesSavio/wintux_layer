@@ -4,8 +4,9 @@
 
 use wintux_core::text;
 
-use crate::api::error::success;
+use crate::api::error::{TRUE, success};
 use crate::api::kernel32::make_folders;
+use crate::api::user32::tell_about;
 use crate::api::wide::{narrow, widen};
 use crate::api::{Error, Export, export};
 use crate::guest::Address;
@@ -13,6 +14,7 @@ use crate::state;
 
 pub fn exports() -> Vec<Export> {
     vec![
+        export("ShellAboutA", 16, shell_about as extern "stdcall" fn(_, _, _, _) -> _),
         export("SHChangeNotify", 16, change_notify as extern "stdcall" fn(_, _, _, _)),
         export("SHGetFileInfoW", 20, get_file_info as extern "stdcall" fn(_, _, _, _, _) -> _),
         export("SHGetFolderPathA", 20, get_folder as extern "stdcall" fn(_, _, _, _, _) -> _),
@@ -25,6 +27,16 @@ pub fn exports() -> Vec<Export> {
         export("ShellExecuteExA", 4, shell_execute_ex as extern "stdcall" fn(_) -> _),
         export("ShellExecuteExW", 4, shell_execute_ex_wide as extern "stdcall" fn(_) -> _),
     ]
+}
+
+/// The box that tells what a program is: its name, up to a `#`, and what it says of itself.
+extern "stdcall" fn shell_about(window: u32, title: Address, text: Address, _icon: u32) -> i32 {
+    const LONGEST: u32 = 4096;
+    let read =
+        |from: Address| from.read_text(LONGEST).ok().flatten().map(|text| text::decode(&text)).unwrap_or_default();
+    let (title, text) = (read(title), read(text));
+    tell_about(window, title.split('#').next().unwrap_or_default(), &text);
+    TRUE
 }
 
 /// `E_FAIL`: the game only has its own folder.

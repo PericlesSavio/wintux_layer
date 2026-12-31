@@ -22,7 +22,7 @@ use crate::api::kernel32::child;
 use crate::cli::Options;
 use crate::folder::Disc;
 use crate::settings::Section;
-use crate::{report, run, settings, state};
+use crate::{report, run, settings, state, time_played};
 
 #[derive(Clone, Copy)]
 pub(super) enum Wanted {
@@ -405,8 +405,9 @@ pub(super) fn forget_played(game: &Section) {
     }
 }
 
-/// Puts the game that runs at the top of the ones played last.
+/// Puts the game that runs at the top of the ones played last, and starts to count its time.
 pub fn remember_played() {
+    time_played::start(&child::first_program(), child::is_child());
     if child::is_child() {
         return;
     }
@@ -436,7 +437,8 @@ pub fn tell_copied_from_disc(asked: &str, short: &str) {
     _ = std::thread::Builder::new().stack_size(0x4_0000).spawn(move || _ = show(Message::Warning, &text));
 }
 
-/// Shows a box of the game with its buttons, and waits for the user to choose one. `None` without a program for this.
+/// Shows a box of the game with its buttons, and waits for the user to choose one. `Esc` is the last one. `None` without a
+/// program for this.
 pub fn ask_buttons(title: &str, text: &str, buttons: &[String]) -> Option<usize> {
     let mut kdialog = Command::new("kdialog");
     let mut zenity = Command::new("zenity");
@@ -453,21 +455,22 @@ pub fn ask_buttons(title: &str, text: &str, buttons: &[String]) -> Option<usize>
         }
         [first, second, third, ..] => {
             kdialog.args(["--yes-label", first, "--no-label", second, "--cancel-label", third, "--yesnocancel", text]);
-            zenity.args(["--question", "--ok-label", first, "--cancel-label", second, "--extra-button", third]);
+            zenity.args(["--question", "--ok-label", first, "--cancel-label", third, "--extra-button", second]);
         }
     }
     let is_kde = env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("KDE"));
     let [first, second] = if is_kde { [kdialog, zenity] } else { [zenity, kdialog] };
-    let output = match output_until_stopped(first) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => output_until_stopped(second),
-        output => output,
+    let (output, is_first) = match output_until_stopped(first) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (output_until_stopped(second), false),
+        output => (output, true),
+    };
+    let output = output.ok()?;
+    let mut chosen = usize::try_from(output.status.code()?).ok()?;
+    // `zenity` writes the extra button, and ends as with the one that cancels.
+    let is_zenity = is_first != is_kde;
+    if is_zenity && buttons.len() > 2 && chosen == 1 {
+        chosen = if output.stdout.starts_with(buttons[1].as_bytes()) { 1 } else { 2 };
     }
-    .ok()?;
-    // `zenity` writes the extra button, and ends as with the second.
-    if buttons.len() > 2 && output.stdout.starts_with(buttons[2].as_bytes()) {
-        return Some(2);
-    }
-    let chosen = usize::try_from(output.status.code()?).ok()?;
     Some(chosen.min(buttons.len().saturating_sub(1)))
 }
 

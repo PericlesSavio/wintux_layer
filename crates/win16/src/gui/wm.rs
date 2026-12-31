@@ -1,5 +1,6 @@
 //! The numbers of the messages of windows, the same in Windows 3.1 and in Win32.
 
+pub const WM_NULL: u32 = 0x00;
 pub const WM_CREATE: u32 = 0x01;
 pub const WM_DESTROY: u32 = 0x02;
 pub const WM_SIZE: u32 = 0x05;

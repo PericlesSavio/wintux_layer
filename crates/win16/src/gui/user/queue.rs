@@ -169,11 +169,26 @@ pub unsafe extern "stdcall" fn PeekMessageA(out: *mut u32, hwnd: u32, min: u32, 
     }
 }
 
+/// Whether GetMessage already gave some message to the program.
+static HAS_GIVEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What the first GetMessage of a program with a window gives instead of waiting: a message for no window, that does
+/// nothing. On Windows, opening a window always leaves some message in the queue, such as the place of the mouse. Games
+/// that take their first step after it, such as SkiFree, would stay empty until a key or the mouse.
+pub(super) fn first_message() -> Option<Msg> {
+    let has_window = STATE.lock().unwrap().windows.values().any(|w| w.visible);
+    let is_first = has_window && !HAS_GIVEN.swap(true, std::sync::atomic::Ordering::Relaxed);
+    is_first.then_some(Msg { hwnd: 0, message: WM_NULL, wparam: 0, lparam: 0 })
+}
+
 /// GetMessage: waits for the next message; 0 when it is WM_QUIT.
 pub unsafe fn get_message(out: *mut u32, hwnd: u32, min: u32, max: u32) -> i32 {
     unsafe {
+        let takes_any = (hwnd, min, max) == (0, 0, 0);
         loop {
-            if let Some(m) = next_message_filtered(true, hwnd, min, max) {
+            let next = next_message_filtered(true, hwnd, min, max);
+            if let Some(m) = next.or_else(|| if takes_any { first_message() } else { None }) {
+                HAS_GIVEN.store(true, std::sync::atomic::Ordering::Relaxed);
                 write_msg(out, m);
                 return (m.message != WM_QUIT) as i32;
             }
@@ -202,5 +217,21 @@ pub(super) fn deliver(m: Msg) {
         call_proc(true, m.lparam, m.hwnd, WM_TIMER, m.wparam, now_ms()); // SetTimer with a procedure
     } else {
         send(m.hwnd, m.message, m.wparam, m.lparam);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_wait_of_a_program_with_a_window_ends_at_once() {
+        let _alone = alone();
+        HAS_GIVEN.store(false, std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: the window is destroyed here.
+        let hwnd = unsafe { create_window("static".into(), String::new(), WS_VISIBLE, 0, 0, 9, 9, 0, 0, 0, 0, 0) };
+        assert_eq!(first_message().map(|m| (m.hwnd, m.message)), Some((0, WM_NULL)));
+        assert!(first_message().is_none());
+        DestroyWindow(hwnd);
     }
 }

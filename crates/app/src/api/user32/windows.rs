@@ -3,7 +3,7 @@
 use super::classes::{CW_USEDEFAULT, read_class_name};
 use super::places::show;
 use super::queue::{send, send_message};
-use super::{desktop, dialogs, edit, exists, frames, thread};
+use super::{desktop, dialogs, edit, exists, frames, menus, thread};
 use crate::api::error::{Error, FALSE, TRUE, success, value_or};
 use crate::api::{Export, export};
 use crate::guest::Address;
@@ -57,9 +57,11 @@ pub(super) fn create(name: Result<ClassName, Error>, text: Vec<u8>, mut details:
     let place = choose_place([x, y, width, height].map(u32::cast_signed));
     let created = name.and_then(|name| {
         let [x, y, width, height] = place;
+        let mut class_name = String::new();
         let handle = {
             let mut windows = state::get().windows();
             let class = windows.class(&name).or_else(|| edit::class(&name)).ok_or(Error::CANNOT_FIND_WND_CLASS)?;
+            class_name.clone_from(&class.name);
             windows.add(Window {
                 thread: thread(),
                 procedure: class.procedure,
@@ -93,6 +95,9 @@ pub(super) fn create(name: Result<ClassName, Error>, text: Vec<u8>, mut details:
             if let Some(window) = windows.get(handle) {
                 window.whole.owner = owner;
             }
+        }
+        if style & WS_CHILD == 0 {
+            details[2] = menus::start(handle, menu, &class_name);
         }
         let [x, y, width, height] = place.map(i32::cast_unsigned);
         details[4..8].copy_from_slice(&[height, width, y, x]);

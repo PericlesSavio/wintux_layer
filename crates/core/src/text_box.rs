@@ -4,6 +4,8 @@
 #[derive(Debug, PartialEq, Eq)]
 pub struct Placed {
     pub lines: Vec<(i32, i32, Vec<u8>)>,
+    /// The letters with a line under them: in which of the lines, and which of its letters.
+    pub marks: Vec<(usize, usize)>,
     /// The rectangle that the text takes, which `DT_CALCRECT` gives back.
     pub taken: [i32; 4],
     /// How much of the text is in these lines, with the ends of the lines and the marks: a game shows the rest later.
@@ -19,6 +21,7 @@ const SINGLE_LINE: u32 = 0x20;
 const NO_CLIP: u32 = 0x100;
 const CALCULATE: u32 = 0x400;
 const NO_PREFIX: u32 = 0x800;
+const HIDE_PREFIX: u32 = 0x10_0000;
 /// As a box where one writes: no line is shown in part, and a word that does not fit alone is broken.
 const EDIT_CONTROL: u32 = 0x2000;
 
@@ -34,6 +37,7 @@ pub fn place(
 ) -> Placed {
     let has = |flag: u32| flags & flag != 0;
     let (letters, ends) = if has(NO_PREFIX) { (text.to_vec(), Vec::new()) } else { without_marks(text) };
+    let mut starts = vec![0];
     let mut lines: Vec<Vec<u8>> = Vec::new();
     let mut used = text.len();
     if has(SINGLE_LINE) {
@@ -57,6 +61,18 @@ pub fn place(
                 break;
             }
             y = y.saturating_add(height);
+            starts.push(at);
+        }
+    }
+    let mut marks = Vec::new();
+    if !has(NO_PREFIX | HIDE_PREFIX) {
+        for (row, (&start, line)) in starts.iter().zip(&lines).enumerate() {
+            // A marked letter ends two bytes after the one before it, and is not a `&` itself.
+            let is_marked = |place: usize| {
+                let before = if place == 0 { 0 } else { ends[place - 1] };
+                ends[place] - before == 2 && letters[place] != b'&'
+            };
+            marks.extend((0..line.len()).filter(|&column| is_marked(start + column)).map(|column| (row, column)));
         }
     }
     let total = height.saturating_mul(i32::try_from(lines.len()).unwrap_or(i32::MAX));
@@ -78,7 +94,7 @@ pub fn place(
         .into_iter()
         .zip((0..).map(|row: i32| first + row * height))
         .map(|(line, y)| (x_of(width(&line)), y, line));
-    Placed { lines: lines.collect(), taken, used }
+    Placed { lines: lines.collect(), marks, taken, used }
 }
 
 /// The text without its marks, and where each of its letters ends in the one with them.
@@ -134,6 +150,17 @@ mod tests {
         let placed = place(b"a&&b", RIGHT | BOTTOM | SINGLE_LINE | NO_PREFIX, [0, 0, 100, 40], same, 16);
         assert_eq!(placed.lines, [(68, 24, b"a&&b".to_vec())]);
         assert_eq!(place(b"a&&b", SINGLE_LINE, [0, 0, 100, 40], same, 16).lines[0].2, b"a&b");
+    }
+
+    #[test]
+    fn marked_letters_are_told() {
+        let marks = |text: &[u8], flags| place(text, flags, [0, 0, 60, 90], same, 16).marks;
+        assert_eq!(marks(b"E&xit", SINGLE_LINE), [(0, 1)]);
+        assert_eq!(marks(b"&one two &three", WORD_BREAK), [(0, 0), (1, 0)]);
+        assert!(marks(b"a&&b", SINGLE_LINE).is_empty());
+        assert!(marks(b"E&xit", SINGLE_LINE | NO_PREFIX).is_empty());
+        assert!(marks(b"E&xit", SINGLE_LINE | HIDE_PREFIX).is_empty());
+        assert!(marks(b"end&", SINGLE_LINE).is_empty());
     }
 
     #[test]

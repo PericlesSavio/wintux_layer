@@ -24,6 +24,7 @@ use crate::cli::Options;
 use crate::linux;
 use crate::run;
 use crate::settings::{self, Section};
+use crate::time_played;
 
 pub(super) struct Shelf {
     pub(super) grid: Grid,
@@ -154,7 +155,7 @@ pub(super) fn name_of(file: Option<&settings::File>, game: &Section) -> String {
     given.unwrap_or_else(|| shown_name(&folder_name(&game.written)).to_owned())
 }
 
-pub(super) fn icon_of(program: &Path) -> Option<Icon> {
+pub fn icon_of(program: &Path) -> Option<Icon> {
     let file = File::open(program).ok()?;
     icon::of_program(|start, size| {
         let mut data = vec![0; size];
@@ -451,6 +452,7 @@ impl Window {
         let file = open_settings();
         let name = name_of(file.as_ref(), &section);
         let profile = file.map(|file| file.settings(&section)).unwrap_or_default();
+        let time = time_played::shown(&section);
         let program = section.written;
         let folder = program.parent().unwrap_or(&program).to_owned();
         let yes_or_no = |is_so| if is_so { texts.yes } else { texts.no }.to_owned();
@@ -460,6 +462,7 @@ impl Window {
             (texts.folder_is, folder.display().to_string()),
             (texts.changed_on, NOT_YET.to_owned()),
             (texts.folder_size, NOT_YET.to_owned()),
+            (texts.time_played, time),
             ("CD", profile.cd.map_or_else(|| texts.no_cd.to_owned(), |cd| cd.text)),
             (texts.volume, format!("{}%", profile.volume.map(Volume::new).unwrap_or_default().percent())),
             (texts.screen_is, if profile.window == Some(false) { texts.full_screen } else { texts.in_window }.into()),

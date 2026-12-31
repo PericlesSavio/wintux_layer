@@ -5,6 +5,7 @@ use crate::font::{LETTER_HEIGHT, LETTER_WIDTH};
 use crate::grid::{BACKGROUND, BOX, BOX_BORDER, BOX_NAMES, LETTERS, THUMB, cut, fill, lines_of_words, width_of, write};
 use crate::keys::{ENTER, ESCAPE, TAB};
 use crate::pixels::Picture;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -14,27 +15,47 @@ pub enum Part {
 }
 
 /// The order in which the items of a box are shown, one below the other, from their places: from the top and from the
-/// left. Lists that are side by side have their titles above them, so each list takes the nearest one along.
+/// left. A list has its title at its left or, as the lists that are side by side, above it: then each one takes the
+/// nearest title along.
 #[must_use]
 pub fn order(items: &[(bool, (i16, i16))]) -> Vec<usize> {
     let mut waiting: Vec<usize> = (0..items.len()).collect();
     waiting.sort_by_key(|&item| items[item].1);
+    let beside = titles_beside(items, &waiting);
+    waiting.retain(|item| !beside.values().any(|title| title == item));
     let mut ordered = Vec::new();
     while let Some(at) = waiting.iter().position(|&item| items[item].0) {
         let left = |item: usize| items[item].1.1;
         let list = waiting.remove(at);
+        let own = beside.get(&list).copied();
         // Of two that are as near, the last one.
-        let title = (0..at).rev().min_by_key(|&text| left(waiting[text]).abs_diff(left(list)));
-        let title = title.map(|title| waiting.remove(title));
+        let above = (0..at).rev().min_by_key(|&text| left(waiting[text]).abs_diff(left(list)));
+        let title = own.or_else(|| above.map(|title| waiting.remove(title)));
         // The other ones wait for their lists, if there are as many lists as that.
-        let lists = waiting.iter().filter(|&&item| items[item].0).count();
-        let texts = at.saturating_sub(1).saturating_sub(lists);
-        ordered.extend(waiting.drain(..texts));
+        let lists = waiting.iter().filter(|&item| items[*item].0 && !beside.contains_key(item)).count();
+        let before = if own.is_some() { at } else { at.saturating_sub(1) };
+        ordered.extend(waiting.drain(..before.saturating_sub(lists)));
         ordered.extend(title);
         ordered.push(list);
     }
     ordered.extend(waiting);
     ordered
+}
+
+/// The title of each list that has it at its left: the nearest text there, almost at the same height.
+fn titles_beside(items: &[(bool, (i16, i16))], sorted: &[usize]) -> BTreeMap<usize, usize> {
+    /// Less than a line of text, in the units of the box.
+    const SAME_ROW: u16 = 6;
+    let mut found = BTreeMap::new();
+    for &list in sorted.iter().filter(|&&item| items[item].0) {
+        let (top, left) = items[list].1;
+        let title = (0..items.len())
+            .filter(|&item| !items[item].0 && items[item].1.1 < left && items[item].1.0.abs_diff(top) <= SAME_ROW)
+            .filter(|item| !found.values().any(|title| title == item))
+            .max_by_key(|&item| items[item].1.1);
+        found.extend(title.map(|title| (list, title)));
+    }
+    found
 }
 
 /// What the user did in the box.
@@ -369,7 +390,21 @@ mod tests {
         assert_eq!(order(&items), [3, 2, 1, 0]);
         // What is told first, a title at the left of its list, and what comes after.
         let items = [(false, (1, 7)), (false, (30, 7)), (true, (28, 50)), (false, (90, 7))];
-        assert_eq!(order(&items), [0, 2, 1, 3]);
+        assert_eq!(order(&items), [0, 1, 2, 3]);
+        // In two columns, each one with its titles at the left, as the keys of 3D Pinball.
+        let items = [
+            (true, (85, 66)),
+            (true, (85, 192)),
+            (true, (108, 66)),
+            (true, (108, 192)),
+            (false, (87, 20)),
+            (false, (87, 146)),
+            (false, (107, 20)),
+            (false, (107, 146)),
+            (false, (17, 14)),
+            (false, (38, 14)),
+        ];
+        assert_eq!(order(&items), [8, 9, 4, 0, 5, 1, 6, 2, 7, 3]);
         assert_eq!(order(&[(false, (9, 0)), (false, (1, 0))]), [1, 0]);
     }
 

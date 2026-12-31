@@ -88,7 +88,19 @@ fn read_colors(from: Address, first: usize, count: u32, to: &mut Palette) -> Res
     Ok(u32::try_from(count).unwrap_or(0))
 }
 
-/// With `usage` 1, the colors are numbers of the palette of the context, which is taken as it is.
+/// The colors of a picture that has, instead of them, their numbers in the palette that the program chose.
+fn read_numbers_of_colors(from: Address, count: u32, to: &mut Palette) -> Result<(), Error> {
+    let chosen = colors_for(8);
+    let mut bytes = vec![0; count as usize * 2];
+    from.read(&mut bytes)?;
+    for (color, &number) in to.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        *color = chosen.get(usize::from(u16::from_le_bytes(number))).copied().unwrap_or(0);
+    }
+    Ok(())
+}
+
+/// With `usage` 1, the colors are numbers of the palette of the context, and a screen with a palette takes the points
+/// as they are.
 fn read(info: Address, usage: u32) -> Result<Description, Error> {
     const NORMAL: u32 = 0;
     const WITH_MASKS: u32 = 3;
@@ -114,10 +126,18 @@ fn read(info: Address, usage: u32) -> Result<Description, Error> {
         return Err(Error::INVALID_PARAMETER);
     };
     let mut colors = None;
-    if format == Format::Indexed && usage == 0 {
+    let has_palette = || {
+        let display = state::get().display();
+        display.mode.format == Format::Indexed && display.is_of_direct_draw()
+    };
+    if format == Format::Indexed && (usage == 0 || !has_palette()) {
         let mut palette = [0; 256];
-        let count = color_count(bits);
-        read_colors(info.after(size)?, 0, if used == 0 { count } else { used.min(count) }, &mut palette)?;
+        let count = if used == 0 { color_count(bits) } else { used.min(color_count(bits)) };
+        if usage == 0 {
+            read_colors(info.after(size)?, 0, count, &mut palette)?;
+        } else {
+            read_numbers_of_colors(info.after(size)?, count, &mut palette)?;
+        }
         repeat_colors(&mut palette, bits);
         colors = Some(Box::new(palette));
     }

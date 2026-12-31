@@ -5,6 +5,7 @@ compile_error!("wintux shares its process with 32-bit code that does not align t
 
 mod api;
 mod call;
+mod calls;
 mod capture;
 mod check;
 mod cli;
@@ -35,6 +36,7 @@ mod state;
 mod stubs;
 mod teb;
 mod thread;
+mod time_played;
 mod timers;
 mod win16;
 mod window;

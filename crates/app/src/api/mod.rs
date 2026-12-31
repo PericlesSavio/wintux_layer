@@ -139,6 +139,7 @@ c_functions!(A);
 c_functions!(A B);
 c_functions!(A B C);
 c_functions!(A B C D);
+c_functions!(A B C D E);
 c_functions!(A B C D E F);
 
 fn export_c<F: CFunction>(name: &'static str, function: F) -> Export {

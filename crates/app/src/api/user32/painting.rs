@@ -82,7 +82,7 @@ extern "stdcall" fn get_whole_dc(window: u32) -> u32 {
 }
 
 /// Where the drawings of a window go: nowhere when it is hidden.
-fn drawn_place(window: u32) -> Option<[i32; 4]> {
+pub(super) fn drawn_place(window: u32) -> Option<[i32; 4]> {
     let is_shown = is_window_visible(window) != FALSE;
     let [left, top, right, bottom] = state::get().windows().place(window)?;
     Some(if is_shown { [left, top, right, bottom] } else { [left, top, left, top] })

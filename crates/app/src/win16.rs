@@ -25,7 +25,7 @@ use crate::folder::GameFolder;
 use crate::report::Report;
 use crate::settings::Section;
 use crate::state::{self, Program};
-use crate::{pads, run, settings, window};
+use crate::{pads, run, settings, time_played, window};
 
 /// Whether a file is a 16-bit program. A file that cannot be read is not: the error is told by who opens it next.
 pub fn is_program(program: &Path) -> bool {
@@ -106,6 +106,7 @@ pub fn run(program: &Path, arguments: &[OsString], options: &Options) -> Result<
 
 /// The program ended. Returns when `wintux` must end too.
 fn end(code: u32) {
+    time_played::end();
     // After an error, what saving needs may be in use forever.
     if is_inside()
         && code != wintux_win16::FAILED
